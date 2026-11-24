@@ -93,8 +93,9 @@ class NativePlayerHost(
     }
     private var pendingFullscreen: Pair<Boolean, Boolean>? = null
     private var originalRotationAnimation: Int? = null
-    // 当前先比较 Android/OEM 默认窗口旋转。自定义 320ms 单画面方案保留，暂不启用。
-    private val useCustomFullscreenTransition = false
+    // 此分支试用 320ms 单画面旋转缩放；默认系统旋转版保留在原分支。
+    // 页面左右进出动画独立，不叠加在这段播放器横竖屏交接上。
+    private val useCustomFullscreenTransition = true
     private var transition: NativePlayerTransition? = null
     private var transitionResult: MethodChannel.Result? = null
     private var transitionPreDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -117,6 +118,8 @@ class NativePlayerHost(
         transition?.let { it.dispose(); content.removeView(it) }; transition = null
         page?.alpha = 1f
         page?.setPageActionsTransitioning(false)
+        // 方向请求失败后不能保留旧请求，避免下一次配置变化误应用已失败的全屏状态。
+        if (error != null) pendingFullscreen = null
         val result = transitionResult; transitionResult = null
         if (error == null) result?.success(null) else result?.error("PLAYER_TRANSITION", error, null)
     }
@@ -202,8 +205,15 @@ class NativePlayerHost(
         finishNavigation()
         val targetLandscape = value && landscape
         val currentLandscape = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        if (!useCustomFullscreenTransition) {
-            // 仅请求目标布局、系统栏和方向；不截帧、不盖过渡层、不设置动画或隐藏操作栏。
+        if (roomPage.fullscreen == value && currentLandscape == targetLandscape) {
+            result.success(null)
+            return
+        }
+        val captured = if (useCustomFullscreenTransition && !background) {
+            runCatching { roomPage.video.captureFrame() }.getOrNull()
+        } else null
+        if (captured == null || content.width <= 0 || content.height <= 0) {
+            // 首帧尚未到达/后台/默认模式直接切布局，不用空截图盖住播放器等动画。
             pendingFullscreen = if (currentLandscape != targetLandscape) Pair(value, targetLandscape) else null
             if (pendingFullscreen == null) roomPage.setFullscreen(value)
             onBars(value)
@@ -211,7 +221,6 @@ class NativePlayerHost(
             result.success(null)
             return
         }
-        val captured = roomPage.video.captureFrame()
         transitionResult = result
         val animation = NativePlayerTransition(activity, captured, videoRect(roomPage),
             content.width, content.height, content.display?.rotation ?: 0, value)
@@ -231,8 +240,10 @@ class NativePlayerHost(
                 transitionPreDraw = null
                 if (!value) roomPage.alpha = 1f
                 animation.start(videoRect(roomPage), content.display?.rotation ?: 0) {
-                    // Animator 回调不在绘制遍历中，下一帧一起移除遮罩与显示控件。
-                    finishTransition()
+                    // 同一帧一起移除快照与恢复实时视频/底栏；旧动画不能结束新页面的交接。
+                    content.post {
+                        if (page === roomPage && transition === animation) finishTransition()
+                    }
                 }
                 return true
             }
