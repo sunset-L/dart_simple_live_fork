@@ -32,11 +32,14 @@ class DouyinAccountService extends GetxService {
     setSite();
   }
 
-  void clearCookie() {
-    cookie = "";
-    LocalStorageService.instance
+  Future<bool> restoreDefaultTtwid() async {
+    await LocalStorageService.instance
         .setValue(LocalStorageService.kDouyinCookie, "");
+    cookie = "";
     hasCookie.value = false;
-    setSite();
+
+    final site = Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite;
+    site.cookie = "";
+    return await site.refreshGuestTtwid() != null;
   }
 }

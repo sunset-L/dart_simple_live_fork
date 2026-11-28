@@ -37,6 +37,7 @@ class DouyinSite implements LiveSite {
   String? _cachedGuestTtwid;
   DateTime? _guestTtwidFetchedAt;
   Future<String?>? _guestTtwidRequest;
+  int _guestTtwidGeneration = 0;
 
   void _logDebug(String msg) {
     // 同时使用 print 和 CoreLog 确保日志输出
@@ -64,7 +65,7 @@ class DouyinSite implements LiveSite {
     return requestHeaders;
   }
 
-  Future<String?> _getGuestTtwid({bool forceRefresh = false}) async {
+  Future<String?> _getGuestTtwid({bool forceRefresh = false}) {
     final now = DateTime.now();
     final cachedAt = _guestTtwidFetchedAt;
     final cacheDuration = _cachedGuestTtwid == null
@@ -73,7 +74,7 @@ class DouyinSite implements LiveSite {
     if (!forceRefresh &&
         cachedAt != null &&
         now.difference(cachedAt) < cacheDuration) {
-      return _cachedGuestTtwid;
+      return Future.value(_cachedGuestTtwid);
     }
 
     final pendingRequest = _guestTtwidRequest;
@@ -81,23 +82,50 @@ class DouyinSite implements LiveSite {
       return pendingRequest;
     }
 
-    final request = _fetchGuestTtwid();
+    final generation = _guestTtwidGeneration;
+    late final Future<String?> request;
+    request = _fetchGuestTtwid()
+        .then((ttwid) {
+          // A manual reset may supersede this request while it is in flight.
+          // Do not let that older result repopulate the cleared cache.
+          if (generation == _guestTtwidGeneration) {
+            _cachedGuestTtwid = ttwid;
+            _guestTtwidFetchedAt = DateTime.now();
+          }
+          if (ttwid == null) {
+            _logDebug("未获取到访客 ttwid，将尝试无 Cookie 请求");
+          } else {
+            _logDebug("已自动获取抖音访客 ttwid");
+          }
+          return ttwid;
+        })
+        .whenComplete(() {
+          if (identical(_guestTtwidRequest, request)) {
+            _guestTtwidRequest = null;
+          }
+        });
     _guestTtwidRequest = request;
-    try {
-      final ttwid = await request;
-      _cachedGuestTtwid = ttwid;
-      _guestTtwidFetchedAt = DateTime.now();
-      if (ttwid == null) {
-        _logDebug("未获取到访客 ttwid，将尝试无 Cookie 请求");
-      } else {
-        _logDebug("已自动获取抖音访客 ttwid");
-      }
-      return ttwid;
-    } finally {
-      if (identical(_guestTtwidRequest, request)) {
-        _guestTtwidRequest = null;
+    return request;
+  }
+
+  /// 清除内存中的访客凭证并立即重新获取。
+  ///
+  /// 等待已开始的请求结束，避免它在刷新后把旧凭证写回缓存。
+  Future<String?> refreshGuestTtwid() async {
+    _guestTtwidGeneration++;
+    _cachedGuestTtwid = null;
+    _guestTtwidFetchedAt = null;
+
+    final pendingRequest = _guestTtwidRequest;
+    if (pendingRequest != null) {
+      try {
+        await pendingRequest;
+      } catch (_) {
+        // 即使旧请求失败，也继续执行新的凭证获取。
       }
     }
+
+    return _getGuestTtwid(forceRefresh: true);
   }
 
   Future<String?> _fetchGuestTtwid() async {

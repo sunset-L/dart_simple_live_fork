@@ -129,24 +129,37 @@ class AccountController extends GetxController {
               doDouyinCookieConfig();
             },
           ),
-          if (DouyinAccountService.instance.hasCookie.value)
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text("清除已保存的 ttwid"),
-              subtitle: const Text("清除后自动获取访客凭证"),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                Get.back();
-                final result = await Utils.showAlertDialog(
-                  "确定要清除已保存的 ttwid 吗？",
-                  title: "清除配置",
+          ListTile(
+            leading: const Icon(Icons.restore),
+            title: const Text("恢复默认 ttwid"),
+            subtitle: const Text("清除手动填写值并重新获取游客凭证"),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              Get.back();
+              final service = DouyinAccountService.instance;
+              if (service.hasCookie.value) {
+                final confirmed = await Utils.showAlertDialog(
+                  "将清除手动填写的 ttwid，并切换为自动获取游客凭证。继续吗？",
+                  title: "恢复默认 ttwid",
                 );
-                if (result) {
-                  DouyinAccountService.instance.clearCookie();
-                  SmartDialog.showToast("已清除 ttwid，将自动获取访客凭证");
-                }
-              },
-            ),
+                if (!confirmed) return;
+              }
+
+              SmartDialog.showLoading(msg: "正在恢复默认 ttwid...");
+              try {
+                final refreshed = await service.restoreDefaultTtwid();
+                SmartDialog.dismiss(status: SmartStatus.loading);
+                SmartDialog.showToast(
+                  refreshed
+                      ? "已恢复默认 ttwid，游客凭证已刷新"
+                      : "已恢复自动获取，但当前无法获取游客凭证，请检查网络后重试",
+                );
+              } catch (_) {
+                SmartDialog.dismiss(status: SmartStatus.loading);
+                SmartDialog.showToast("恢复默认 ttwid 失败，请稍后重试");
+              }
+            },
+          ),
         ],
       ),
     );
