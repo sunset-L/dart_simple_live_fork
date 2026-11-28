@@ -448,6 +448,7 @@ class DouyinSite implements LiveSite {
   /// - [roomId] 直播间ID
   /// - 返回直播间信息
   Future<LiveRoomDetail> getRoomDetailByRoomId(String roomId) async {
+    final danmakuCookieFuture = cookie.isNotEmpty ? _getGuestTtwid() : null;
     // 读取房间信息
     var roomData = await _getRoomDataByRoomId(roomId);
 
@@ -473,7 +474,7 @@ class DouyinSite implements LiveSite {
 
     var roomStatus = status == 2;
     // 主要是为了获取cookie,用于弹幕websocket连接
-    final danmakuCookie = await _getGuestTtwid() ?? "";
+    final danmakuCookie = await (danmakuCookieFuture ?? _getGuestTtwid()) ?? "";
 
     return LiveRoomDetail(
       roomId: webRid,
@@ -502,8 +503,12 @@ class DouyinSite implements LiveSite {
   /// - [webRid] 直播间RID
   /// - 返回直播间信息
   Future<LiveRoomDetail> getRoomDetailByWebRid(String webRid) async {
+    final danmakuCookieFuture = cookie.isNotEmpty ? _getGuestTtwid() : null;
     try {
-      return await _getRoomDetailByWebRidApi(webRid);
+      return await _getRoomDetailByWebRidApi(
+        webRid,
+        danmakuCookieFuture: danmakuCookieFuture,
+      );
     } catch (e) {
       CoreLog.error(e);
     }
@@ -524,7 +529,10 @@ class DouyinSite implements LiveSite {
   /// 通过WebRid访问直播间API，从API中获取直播间信息
   /// - [webRid] 直播间RID
   /// - 返回直播间信息
-  Future<LiveRoomDetail> _getRoomDetailByWebRidApi(String webRid) async {
+  Future<LiveRoomDetail> _getRoomDetailByWebRidApi(
+    String webRid, {
+    Future<String?>? danmakuCookieFuture,
+  }) async {
     // 读取房间信息
     var data = await _getRoomDataByApi(webRid);
 
@@ -542,7 +550,7 @@ class DouyinSite implements LiveSite {
     var roomStatus = (asT<int?>(roomData["status"]) ?? 0) == 2;
 
     // 主要是为了获取cookie,用于弹幕websocket连接
-    final danmakuCookie = await _getGuestTtwid() ?? "";
+    final danmakuCookie = await (danmakuCookieFuture ?? _getGuestTtwid()) ?? "";
     return LiveRoomDetail(
       roomId: webRid,
       title: roomData["title"].toString(),
