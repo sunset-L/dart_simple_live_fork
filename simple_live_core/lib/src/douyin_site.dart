@@ -778,6 +778,7 @@ class DouyinSite implements LiveSite {
     required LiveRoomDetail detail,
   }) async {
     final qualities = <LivePlayQuality>[];
+    final resolutionPixels = <LivePlayQuality, int>{};
     final pullData = detail.data?["live_core_sdk_data"]?["pull_data"];
     if (pullData is! Map) return qualities;
     final options = pullData["options"]?["qualities"];
@@ -789,6 +790,7 @@ class DouyinSite implements LiveSite {
       final sdkKey = option["sdk_key"]?.toString() ?? "";
       final level = asT<int?>(option["level"]) ?? 0;
       final urls = <String>[];
+      dynamic sdkParams;
       void addUrl(dynamic value) {
         final url = value?.toString() ?? "";
         final uri = Uri.tryParse(url);
@@ -802,6 +804,9 @@ class DouyinSite implements LiveSite {
 
       if (streams is Map) {
         final stream = streams[sdkKey];
+        if (stream is Map && stream["main"] is Map) {
+          sdkParams = stream["main"]["sdk_params"];
+        }
         // 优先在同一种协议中切到备用 CDN，再尝试 HLS，保持原画不降档。
         for (final protocol in ['flv', 'hls']) {
           for (final role in ['main', 'backup']) {
@@ -821,19 +826,83 @@ class DouyinSite implements LiveSite {
         }
       }
       if (urls.isNotEmpty) {
-        qualities.add(
-          _DouyinPlayQuality(
-            sdkKey: sdkKey,
-            quality: option["name"]?.toString() ?? sdkKey,
-            sort: level,
-            data: urls,
-          ),
+        final quality = _DouyinPlayQuality(
+          sdkKey: sdkKey,
+          quality: option["name"]?.toString() ?? sdkKey,
+          sort: level,
+          data: urls,
         );
+        qualities.add(quality);
+        final pixels = _getDouyinResolutionPixels(
+          sdkParams,
+          option["resolution"],
+        );
+        if (pixels != null) resolutionPixels[quality] = pixels;
       }
     }
-    qualities.sort((a, b) => b.sort.compareTo(a.sort));
+    final originalOrder = {
+      for (var i = 0; i < qualities.length; i++) qualities[i]: i,
+    };
+    int compareOriginal(LivePlayQuality a, LivePlayQuality b) {
+      final levelOrder = b.sort.compareTo(a.sort);
+      return levelOrder != 0
+          ? levelOrder
+          : originalOrder[a]!.compareTo(originalOrder[b]!);
+    }
+
+    qualities.sort(compareOriginal);
+    // 只在已知分辨率的候选之间交换位置；未知候选保留原 level 顺序中的位置，
+    // 避免缺失信息时擅自降低原画，也避免混合像素和 level 比较导致非传递排序。
+    final knownQualities =
+        qualities.where(resolutionPixels.containsKey).toList()..sort((a, b) {
+          final pixelOrder = resolutionPixels[b]!.compareTo(
+            resolutionPixels[a]!,
+          );
+          return pixelOrder != 0 ? pixelOrder : compareOriginal(a, b);
+        });
+    var knownIndex = 0;
+    for (var i = 0; i < qualities.length; i++) {
+      if (resolutionPixels.containsKey(qualities[i])) {
+        qualities[i] = knownQualities[knownIndex++];
+      }
+    }
     _logDebug("获取到的画质列表: ${qualities.map((q) => q.quality).toList()}");
     return qualities;
+  }
+
+  /// 本次 profile 的尺寸优先于展示选项；解析失败时不参与像素排序。
+  int? _getDouyinResolutionPixels(dynamic sdkParams, dynamic optionResolution) {
+    int? parseResolution(dynamic value) {
+      if (value is! String) return null;
+      final match = RegExp(r'^\s*(\d+)\s*[xX×]\s*(\d+)\s*$').firstMatch(value);
+      if (match == null) return null;
+      final width = int.tryParse(match[1]!);
+      final height = int.tryParse(match[2]!);
+      if (width == null ||
+          height == null ||
+          width <= 0 ||
+          height <= 0 ||
+          width > 32768 ||
+          height > 32768) {
+        return null;
+      }
+      return width * height;
+    }
+
+    if (sdkParams is String) {
+      try {
+        sdkParams = json.decode(sdkParams);
+      } on FormatException {
+        sdkParams = null;
+      }
+    }
+    if (sdkParams is Map) {
+      final pixels =
+          parseResolution(sdkParams["resolution"]) ??
+          parseResolution('${sdkParams["vwidth"]}x${sdkParams["vheight"]}');
+      if (pixels != null) return pixels;
+    }
+    return parseResolution(optionResolution);
   }
 
   @override
