@@ -1522,6 +1522,183 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _failedLines.clear();
       _refreshFailCount = 0;
     });
+    _scheduleDouyinOriginal720Check(generation, revision, index, expectedUrl);
+  }
+
+  void _scheduleDouyinOriginal720Check(
+    int generation,
+    int revision,
+    int lineIndex,
+    String expectedUrl,
+  ) {
+    _douyinOriginal720CheckTimer?.cancel();
+    if (_douyinOriginal720RetryAttempted ||
+        _douyinOriginal720RetryInProgress ||
+        site.id != Constant.kDouyin ||
+        detail.value?.isRecord == true ||
+        !_isPlaybackCurrent(generation)) {
+      return;
+    }
+    _douyinOriginal720CheckTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(
+        _checkDouyinOriginal720(
+          generation,
+          revision,
+          lineIndex,
+          expectedUrl,
+        ),
+      );
+    });
+  }
+
+  Future<void> _checkDouyinOriginal720(
+    int generation,
+    int revision,
+    int lineIndex,
+    String expectedUrl,
+  ) async {
+    final douyin = site.liveSite;
+    if (douyin is! DouyinSite ||
+        douyin.cookie.isNotEmpty ||
+        !_isPlaybackCurrent(generation) ||
+        revision != _sourceRevision ||
+        lineIndex != currentLineIndex ||
+        playingLineIndex.value != lineIndex ||
+        expectedUrl != currentPlayUrl.value ||
+        currentQuality < 0 ||
+        currentQuality >= qualites.length ||
+        !douyin.isOriginalQuality(qualites[currentQuality])) {
+      return;
+    }
+
+    final metrics = await nativePlayer.getPlaybackMetrics();
+    final actualUrl = await nativePlayer.getCurrentUrl();
+    final playing = await nativePlayer.isPlaying();
+    if (!_isPlaybackCurrent(generation) ||
+        revision != _sourceRevision ||
+        lineIndex != currentLineIndex ||
+        playingLineIndex.value != lineIndex ||
+        expectedUrl != currentPlayUrl.value ||
+        actualUrl != expectedUrl ||
+        !playing ||
+        buffering.value ||
+        metrics == null ||
+        metrics.width <= 0 ||
+        metrics.height <= 0 ||
+        (metrics.url.isNotEmpty &&
+            _lineIdentity(metrics.url) != _lineIdentity(expectedUrl))) {
+      return;
+    }
+
+    final shortSide =
+        metrics.width < metrics.height ? metrics.width : metrics.height;
+    if (shortSide < 700 || shortSide > 740) return;
+
+    await _retryDouyinOriginalAfter720(
+      douyin,
+      generation,
+      revision,
+      lineIndex,
+      expectedUrl,
+    );
+  }
+
+  Future<void> _retryDouyinOriginalAfter720(
+    DouyinSite douyin,
+    int generation,
+    int revision,
+    int lineIndex,
+    String expectedUrl,
+  ) async {
+    if (_douyinOriginal720RetryAttempted ||
+        _douyinOriginal720RetryInProgress ||
+        _refreshingPlayUrl ||
+        !_isPlaybackCurrent(generation) ||
+        revision != _sourceRevision ||
+        lineIndex != currentLineIndex ||
+        expectedUrl != currentPlayUrl.value ||
+        currentQuality < 0 ||
+        currentQuality >= qualites.length ||
+        !douyin.isOriginalQuality(qualites[currentQuality])) {
+      return;
+    }
+
+    _douyinOriginal720RetryAttempted = true;
+    _douyinOriginal720RetryInProgress = true;
+    _showToast('抖音原画实际仅为 720p，正在刷新游客凭证并重试');
+    final lineSelection = _lineSelection ??
+        _PlaybackLineSelection.fromUrl(lineIndex, expectedUrl);
+
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        revision == _sourceRevision &&
+        lineIndex == currentLineIndex &&
+        expectedUrl == currentPlayUrl.value;
+
+    try {
+      final refreshed = await douyin.refreshGuestTtwid();
+      if (!isCurrent()) return;
+      if (!refreshed) {
+        _showToast('抖音游客凭证刷新失败，自动重试已停止');
+        return;
+      }
+
+      final refreshedDetail = await douyin.getRoomDetail(roomId: roomId);
+      if (!isCurrent()) return;
+      if (!refreshedDetail.status || refreshedDetail.isRecord) {
+        _showToast('抖音游客凭证已刷新，但无法重新获取原画，保持当前播放');
+        return;
+      }
+
+      final refreshedQualities =
+          await douyin.getPlayQualites(detail: refreshedDetail);
+      if (!isCurrent()) return;
+      final originalIndex =
+          refreshedQualities.indexWhere(douyin.isOriginalQuality);
+      if (originalIndex < 0) {
+        _showToast('刷新后仍未获取到抖音原画，保持当前播放');
+        return;
+      }
+
+      final originalQuality = refreshedQualities[originalIndex];
+      final refreshedPlayUrl = await douyin.getPlayUrls(
+        detail: refreshedDetail,
+        quality: originalQuality,
+      );
+      if (!isCurrent()) return;
+      if (refreshedPlayUrl.urls.isEmpty) {
+        _showToast('刷新后抖音原画地址为空，保持当前播放');
+        return;
+      }
+
+      final refreshedLine =
+          _resolveSelectedLine(refreshedPlayUrl.urls, lineSelection);
+      if (refreshedLine < 0) {
+        _showToast('刷新后抖音原画线路不可用，保持当前播放');
+        return;
+      }
+
+      detail.value = refreshedDetail;
+      qualites.value = refreshedQualities;
+      currentQuality = originalIndex;
+      _requestedQuality = originalQuality;
+      currentQualityInfo.value = originalQuality.quality;
+      playUrls.value = List<String>.from(refreshedPlayUrl.urls);
+      playHeaders = refreshedPlayUrl.headers;
+      currentLineIndex = refreshedLine;
+      _markUrlRefreshed();
+      _syncFloatingLine();
+      await _switchToCurrentLine();
+    } catch (e) {
+      Log.logPrint(e);
+      if (isCurrent()) {
+        _showToast('刷新抖音游客凭证或重取原画失败，自动重试已停止');
+      }
+    } finally {
+      if (generation == _playbackGeneration) {
+        _douyinOriginal720RetryInProgress = false;
+      }
+    }
   }
 
   void _syncFloatingLine() {
@@ -1792,6 +1969,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   final Set<String> _failedLines = {};
   Timer? _stablePlaybackTimer;
 
+  /// Only retry the anonymous Douyin original stream once per room session.
+  Timer? _douyinOriginal720CheckTimer;
+  bool _douyinOriginal720RetryAttempted = false;
+  bool _douyinOriginal720RetryInProgress = false;
+
   void _resetPlaybackRecovery() {
     _sourceRevision++;
     _refreshRequestId++;
@@ -1813,6 +1995,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _recoveryStopped = true;
     _pendingRecoveryReason = null;
     _stablePlaybackTimer?.cancel();
+    _douyinOriginal720CheckTimer?.cancel();
     _retryTimer?.cancel();
     _cancelUrlRefresh();
     stopHealthCheck();
@@ -2253,6 +2436,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     final generation = ++_playbackGeneration;
     _cancelUrlRefresh();
+    _douyinOriginal720CheckTimer?.cancel();
+    _douyinOriginal720CheckTimer = null;
+    _douyinOriginal720RetryAttempted = false;
+    _douyinOriginal720RetryInProgress = false;
     rxSite.value = site;
     rxRoomId.value = roomId;
 
@@ -2411,6 +2598,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     _nativeMessageTimer?.cancel();
     _pendingNativeMessages.clear();
     _stablePlaybackTimer?.cancel();
+    _douyinOriginal720CheckTimer?.cancel();
     _retryTimer?.cancel();
     _cancelUrlRefresh();
     WidgetsBinding.instance.removeObserver(this);

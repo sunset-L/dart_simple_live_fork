@@ -100,6 +100,19 @@ class DouyinSite implements LiveSite {
     }
   }
 
+  /// Identify Douyin's original-stream quality option.
+  bool isOriginalQuality(LivePlayQuality quality) =>
+      quality is _DouyinPlayQuality && quality.sdkKey == "origin";
+
+  /// Force-refresh the anonymous guest credential, bypassing its cache.
+  /// A manually configured ttwid is never overwritten.
+  Future<bool> refreshGuestTtwid() async {
+    if (cookie.isNotEmpty) return false;
+    _guestTtwidFetchedAt = null;
+    final ttwid = await _getGuestTtwid(forceRefresh: true);
+    return ttwid != null && ttwid.isNotEmpty;
+  }
+
   Future<String?> _fetchGuestTtwid() async {
     String? parseTtwid(dynamic setCookies) {
       if (setCookies is! Iterable) return null;
