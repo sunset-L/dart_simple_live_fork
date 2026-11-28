@@ -100,6 +100,25 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 线路数据
   RxList<String> playUrls = RxList<String>();
 
+  int? _douyinWebLineStart;
+  bool _douyinWebLinesRequested = false;
+  Future<void>? _douyinWebLinesRequest;
+
+  bool _isDouyinWebLine(int index) =>
+      site.id == Constant.kDouyin &&
+      _douyinWebLineStart != null &&
+      index >= _douyinWebLineStart! &&
+      index < playUrls.length;
+
+  String _lineLabel(int index) {
+    if (_isDouyinWebLine(index)) {
+      return '网页线路 ${index - _douyinWebLineStart! + 1}';
+    }
+    return site.id == Constant.kDouyin
+        ? '默认线路 ${index + 1}'
+        : '线路 ${index + 1}';
+  }
+
   Map<String, String>? playHeaders;
 
   /// 当前线路
@@ -212,6 +231,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         'lineCount':
             currentLineIndex >= 0 ? effectiveLineCount : playUrls.length,
         'lineIndex': playingLineIndex.value,
+        'lineLabels': List.generate(effectiveLineCount, _lineLabel),
         'floatingEnabled': floatingEnabled,
         'superChatEnabled':
             AppSettingsController.instance.playershowSuperChat.value,
@@ -1209,7 +1229,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void _rememberCurrentLine() {
     if (currentLineIndex >= 0 && currentLineIndex < playUrls.length) {
       _lineSelection = _PlaybackLineSelection.fromUrl(
-          currentLineIndex, playUrls[currentLineIndex]);
+          currentLineIndex, playUrls[currentLineIndex],
+          webSource: _isDouyinWebLine(currentLineIndex));
     }
   }
 
@@ -1220,11 +1241,20 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 列表重排或画质改变时按 CDN + 协议找回，不能让旧下标指向另一条线路。
     if (selection.index >= 0 &&
         selection.index < urls.length &&
+        selection.webSource == _isDouyinWebLine(selection.index) &&
         selection.matches(urls[selection.index])) {
       return selection.index;
     }
-    final matchedIndex = urls.indexWhere(selection.matches);
-    return matchedIndex >= 0 ? matchedIndex : 0;
+    final start = selection.webSource ? (_douyinWebLineStart ?? 0) : 0;
+    final end = !selection.webSource &&
+            _douyinWebLineStart != null &&
+            _douyinWebLineStart! > 0
+        ? _douyinWebLineStart!
+        : urls.length;
+    for (var index = start; index < end && index < urls.length; index++) {
+      if (selection.matches(urls[index])) return index;
+    }
+    return start < urls.length ? start : 0;
   }
 
   void changePlayQuality(int index) {
@@ -1269,16 +1299,46 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _resetPlaybackRecovery();
     final sourceRevision = _sourceRevision;
     _beginLineConnection();
+    _douyinWebLineStart = null;
+    _douyinWebLinesRequested = false;
+    _douyinWebLinesRequest = null;
     playUrls.clear();
     currentQualityInfo.value = qualites[currentQuality].quality;
     try {
-      final playUrl = await site.liveSite
+      var playUrl = await site.liveSite
           .getPlayUrls(detail: detail.value!, quality: selectedQuality);
       if (!_isPlaybackCurrent(generation) ||
           sourceRevision != _sourceRevision) {
         return;
       }
       if (playUrl.urls.isEmpty) throw StateError("直播地址为空");
+      if (site.liveSite is DouyinSite && selectedLine?.webSource == true) {
+        try {
+          final web = await _fetchDouyinWebUrls(
+            site.liveSite as DouyinSite,
+            detail.value!.roomId,
+            selectedQuality,
+            currentQuality == 0,
+          );
+          if (!_isPlaybackCurrent(generation) ||
+              sourceRevision != _sourceRevision) {
+            return;
+          }
+          _douyinWebLineStart = playUrl.urls.length;
+          _douyinWebLinesRequested = true;
+          playUrl = LivePlayUrl(
+            urls: [...playUrl.urls, ...web.urls],
+            headers: playUrl.headers,
+          );
+        } catch (e) {
+          Log.logPrint(e);
+          if (!_isPlaybackCurrent(generation) ||
+              sourceRevision != _sourceRevision) {
+            return;
+          }
+          _showToast('网页线路暂不可用，使用默认线路');
+        }
+      }
       playUrls.value = playUrl.urls;
       playHeaders = playUrl.headers;
       final selectedIndex = _resolveSelectedLine(playUrl.urls, selectedLine);
@@ -1356,18 +1416,53 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       LivePlayUrl playUrl;
       // 抖音地址存放在详情内，必须重新请求详情，不能重用旧 quality.data。
       if (site.id == Constant.kDouyin) {
-        final newDetail = await site.liveSite.getRoomDetail(roomId: roomId);
-        if (!isCurrent()) return;
-        if (!newDetail.status) {
-          liveStatus.value = false;
-          errorMsg.value = "主播已下播";
-          _stopPlaybackRecovery();
-          return;
+        final douyin = site.liveSite as DouyinSite;
+        final hadWebLines = _douyinWebLineStart != null;
+        LivePlayUrl? defaultUrls;
+        Object? defaultError;
+        try {
+          final newDetail = await douyin.getRoomDetail(roomId: roomId);
+          if (!isCurrent()) return;
+          if (!newDetail.status) {
+            liveStatus.value = false;
+            errorMsg.value = "主播已下播";
+            _stopPlaybackRecovery();
+            return;
+          }
+          defaultUrls = await douyin.getPlayUrls(
+            detail: newDetail,
+            quality: selectedQuality,
+          );
+          if (!isCurrent()) return;
+          detail.value = newDetail;
+        } catch (e) {
+          defaultError = e;
+          if (!hadWebLines) rethrow;
         }
-        detail.value = newDetail;
-        playUrl = await site.liveSite.getPlayUrls(
-          detail: newDetail,
-          quality: selectedQuality,
+        LivePlayUrl? webUrls;
+        if (hadWebLines) {
+          try {
+            webUrls = await _fetchDouyinWebUrls(
+              douyin,
+              detail.value!.roomId,
+              selectedQuality,
+              currentQuality == 0,
+            );
+          } catch (e) {
+            Log.logPrint(e);
+          }
+        }
+        if (!isCurrent()) return;
+        final defaults = defaultUrls?.urls ?? <String>[];
+        final web = webUrls?.urls ?? <String>[];
+        if (defaults.isEmpty && web.isEmpty) {
+          throw defaultError ?? StateError('抖音未返回可用播放地址');
+        }
+        _douyinWebLineStart = web.isEmpty ? null : defaults.length;
+        _douyinWebLinesRequested = hadWebLines;
+        playUrl = LivePlayUrl(
+          urls: [...defaults, ...web],
+          headers: defaultUrls?.headers ?? webUrls?.headers,
         );
       } else {
         try {
@@ -1442,7 +1537,13 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         }
       }
     } finally {
-      if (requestId == _refreshRequestId) _refreshingPlayUrl = false;
+      if (requestId == _refreshRequestId) {
+        _refreshingPlayUrl = false;
+        if (_isPlaybackCurrent(generation)) {
+          unawaited(_ensureDouyinWebLines());
+          _scheduleDouyinResolutionCheck();
+        }
+      }
     }
   }
 
@@ -1462,14 +1563,26 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void _beginLineConnection() {
     _stablePlaybackTimer?.cancel();
+    _cancelDouyinResolutionCheck();
+    if (_pendingDouyinWebSwitch?.revision != _sourceRevision) {
+      _clearPendingDouyinWebSwitch();
+    }
     playingLineIndex.value = -1;
     lineConnecting.value = true;
-    currentLineInfo.value =
-        currentLineIndex >= 0 ? "线路${currentLineIndex + 1}（连接中）" : "线路取流中";
+    currentLineInfo.value = currentLineIndex >= 0
+        ? '${_lineLabel(currentLineIndex)}（连接中）'
+        : '线路取流中';
   }
 
   @override
   bool get allowPlaybackWakelock => !_backgroundPlaybackSuspended;
+
+  @override
+  void onVideoSizeChanged(int width, int height) {
+    if (playingLineIndex.value == currentLineIndex && !lineConnecting.value) {
+      _scheduleDouyinResolutionCheck();
+    }
+  }
 
   @override
   void onPlaybackPlayingChanged(bool playing) {
@@ -1507,7 +1620,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
     playingLineIndex.value = index;
     lineConnecting.value = false;
-    currentLineInfo.value = "线路${index + 1}";
+    currentLineInfo.value = _lineLabel(index);
     _syncFloatingLine();
     _stablePlaybackTimer?.cancel();
     // 短暂 READY 后马上断流不算恢复，避免重试次数被无限清零。
@@ -1522,6 +1635,195 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _failedLines.clear();
       _refreshFailCount = 0;
     });
+    unawaited(_ensureDouyinWebLines());
+    _scheduleDouyinResolutionCheck();
+  }
+
+  /// 在默认线路已经起播后加载网页线路，不增加默认进房的等待时间。
+  Future<void> _ensureDouyinWebLines() async {
+    final douyin = site.liveSite;
+    if (douyin is! DouyinSite ||
+        detail.value?.isRecord == true ||
+        _douyinWebLineStart != null ||
+        _refreshingPlayUrl ||
+        currentQuality < 0 ||
+        currentQuality >= qualites.length) {
+      return;
+    }
+    final pending = _douyinWebLinesRequest;
+    if (pending != null) return pending;
+    if (_douyinWebLinesRequested) return;
+    _douyinWebLinesRequested = true;
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final quality = qualites[currentQuality];
+    final highest = currentQuality == 0;
+    final webRid = detail.value!.roomId;
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        revision == _sourceRevision &&
+        !_refreshingPlayUrl;
+    late final Future<void> request;
+    request = () async {
+      try {
+        final web = await _fetchDouyinWebUrls(douyin, webRid, quality, highest);
+        if (!isCurrent() || playUrls.isEmpty) return;
+        _douyinWebLineStart = playUrls.length;
+        playUrls.addAll(web.urls);
+        _syncFloatingLine();
+        syncNativePage();
+      } catch (e) {
+        Log.logPrint(e);
+      } finally {
+        if (identical(_douyinWebLinesRequest, request)) {
+          _douyinWebLinesRequest = null;
+          // 换线使旧请求作废时，允许当前源重新加载；网络失败不循环请求。
+          if (!isCurrent() && generation == _playbackGeneration) {
+            _douyinWebLinesRequested = false;
+            if (_canResumePlayback) unawaited(_ensureDouyinWebLines());
+          }
+        }
+      }
+    }();
+    _douyinWebLinesRequest = request;
+    await request;
+  }
+
+  Future<LivePlayUrl> _fetchDouyinWebUrls(
+    DouyinSite douyin,
+    String webRid,
+    LivePlayQuality selectedQuality,
+    bool highest,
+  ) async {
+    final webDetail = await douyin.getRoomDetailByWebRidHtml(webRid);
+    if (!webDetail.status || webDetail.isRecord) {
+      throw StateError('抖音网页线路未开播');
+    }
+    final qualities = await douyin.getPlayQualites(detail: webDetail);
+    if (qualities.isEmpty) throw StateError('抖音网页未返回可用画质');
+    final urls = await douyin.getPlayUrls(
+      detail: webDetail,
+      quality: highest ? qualities.first : selectedQuality,
+    );
+    if (urls.urls.isEmpty) throw StateError('抖音网页未返回可用播放地址');
+    return urls;
+  }
+
+  void _scheduleDouyinResolutionCheck() {
+    if (site.id != Constant.kDouyin ||
+        detail.value?.isRecord == true ||
+        currentQuality != 0 ||
+        _douyinResolutionTimer != null ||
+        (_douyinWebFallbackAttempted && _pendingDouyinWebSwitch == null) ||
+        (_isDouyinWebLine(currentLineIndex) &&
+            _pendingDouyinWebSwitch == null) ||
+        lineConnecting.value ||
+        playingLineIndex.value != currentLineIndex ||
+        _refreshingPlayUrl ||
+        !_isPlaybackCurrent(_playbackGeneration)) {
+      return;
+    }
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final index = currentLineIndex;
+    final expectedUrl = currentPlayUrl.value;
+    _douyinResolutionTimer = Timer(const Duration(seconds: 2), () {
+      _douyinResolutionTimer = null;
+      unawaited(_checkDouyinResolution(generation, revision, index, expectedUrl)
+          .catchError((Object e) => Log.logPrint(e)));
+    });
+  }
+
+  Future<void> _checkDouyinResolution(
+    int generation,
+    int revision,
+    int index,
+    String expectedUrl,
+  ) async {
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        revision == _sourceRevision &&
+        index == currentLineIndex &&
+        playingLineIndex.value == index &&
+        currentPlayUrl.value == expectedUrl &&
+        currentQuality == 0 &&
+        !_refreshingPlayUrl &&
+        !buffering.value;
+    if (!isCurrent()) return;
+    final size = await nativePlayer.getVideoSize();
+    final actualUrl = await nativePlayer.getCurrentUrl();
+    final playing = await nativePlayer.isPlaying();
+    if (!isCurrent() || actualUrl != expectedUrl || !playing || size == null) {
+      return;
+    }
+    final width = (size['width'] ?? 0).toInt();
+    final height = (size['height'] ?? 0).toInt();
+    if (width <= 0 || height <= 0) return;
+    final shortSide = width < height ? width : height;
+    final pending = _pendingDouyinWebSwitch;
+    if (pending != null) {
+      if (pending.revision != revision) return;
+      if (shortSide > 740) {
+        _clearPendingDouyinWebSwitch();
+        _showToast('网页线路已确认分辨率为 $width×$height');
+      } else {
+        await _restoreDouyinLine(pending, '网页流未提高实际分辨率，恢复原线路');
+      }
+      return;
+    }
+    if (shortSide < 700 || shortSide > 740 || _douyinWebFallbackAttempted) {
+      return;
+    }
+    _douyinWebFallbackAttempted = true;
+    _showToast('检测到最高档实际为720p，尝试网页线路');
+    await _ensureDouyinWebLines();
+    if (!isCurrent()) return;
+    final start = _douyinWebLineStart;
+    if (start == null || start >= playUrls.length) {
+      _showToast('网页线路暂不可用，保持当前播放');
+      return;
+    }
+    final selection = _PlaybackLineSelection.fromUrl(index, expectedUrl);
+    var target = playUrls.indexWhere(selection.matches, start);
+    if (target < 0) target = start;
+    if (_effectivePlayUrl(playUrls[target]) == expectedUrl) {
+      _showToast('网页线路与当前地址相同，保持当前播放');
+      return;
+    }
+    final backup =
+        _DouyinLineBackup(_sourceRevision + 1, index, _lineSelection);
+    _pendingDouyinWebSwitch = backup;
+    _douyinWebConfirmationTimer = Timer(const Duration(seconds: 20), () {
+      unawaited(_restoreDouyinLine(backup, '网页线路未能确认播放，恢复原线路'));
+    });
+    currentLineIndex = target;
+    await _switchToCurrentLine();
+  }
+
+  void _cancelDouyinResolutionCheck() {
+    _douyinResolutionTimer?.cancel();
+    _douyinResolutionTimer = null;
+  }
+
+  void _clearPendingDouyinWebSwitch() {
+    _pendingDouyinWebSwitch = null;
+    _douyinWebConfirmationTimer?.cancel();
+    _douyinWebConfirmationTimer = null;
+  }
+
+  Future<void> _restoreDouyinLine(
+      _DouyinLineBackup backup, String message) async {
+    if (!identical(_pendingDouyinWebSwitch, backup)) return;
+    _clearPendingDouyinWebSwitch();
+    if (!_isPlaybackCurrent(_playbackGeneration) ||
+        backup.revision != _sourceRevision ||
+        backup.index >= playUrls.length) {
+      return;
+    }
+    currentLineIndex = backup.index;
+    _lineSelection = backup.selection;
+    _showToast(message);
+    await _switchToCurrentLine();
   }
 
   void _syncFloatingLine() {
@@ -1791,6 +2093,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   bool _pendingSkipRetry = false;
   final Set<String> _failedLines = {};
   Timer? _stablePlaybackTimer;
+  Timer? _douyinResolutionTimer;
+  Timer? _douyinWebConfirmationTimer;
+  bool _douyinWebFallbackAttempted = false;
+  _DouyinLineBackup? _pendingDouyinWebSwitch;
 
   void _resetPlaybackRecovery() {
     _sourceRevision++;
@@ -1799,6 +2105,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _refreshingPlayUrl = false;
     _pendingRecoveryReason = null;
     _pendingSkipRetry = false;
+    _cancelDouyinResolutionCheck();
+    _clearPendingDouyinWebSwitch();
     _stablePlaybackTimer?.cancel();
     _retryTimer?.cancel();
     _recoveryStopped = false;
@@ -1849,6 +2157,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         recovery == _recoveryRevision &&
         !_recoveryStopped;
     if (!isCurrent() || !liveStatus.value) return;
+    final pendingWeb = _pendingDouyinWebSwitch;
+    if (pendingWeb != null && pendingWeb.revision == _sourceRevision) {
+      await _restoreDouyinLine(pendingWeb, '网页线路连接失败，恢复原线路');
+      return;
+    }
     _stablePlaybackTimer?.cancel();
     _pendingRecoveryReason = reason;
     _pendingSkipRetry = _pendingSkipRetry || skipRetry;
@@ -2253,6 +2566,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     final generation = ++_playbackGeneration;
     _cancelUrlRefresh();
+    _douyinWebFallbackAttempted = false;
+    _douyinWebLineStart = null;
+    _douyinWebLinesRequested = false;
+    _douyinWebLinesRequest = null;
     rxSite.value = site;
     rxRoomId.value = roomId;
 
@@ -2410,6 +2727,8 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     _historyLiveStatus.dispose();
     _nativeMessageTimer?.cancel();
     _pendingNativeMessages.clear();
+    _cancelDouyinResolutionCheck();
+    _clearPendingDouyinWebSwitch();
     _stablePlaybackTimer?.cancel();
     _retryTimer?.cancel();
     _cancelUrlRefresh();
@@ -2430,10 +2749,14 @@ class _PlaybackLineSelection {
   final int index;
   final String host;
   final String protocol;
-  const _PlaybackLineSelection(this.index, this.host, this.protocol);
-  factory _PlaybackLineSelection.fromUrl(int index, String url) {
+  final bool webSource;
+  const _PlaybackLineSelection(
+      this.index, this.host, this.protocol, this.webSource);
+  factory _PlaybackLineSelection.fromUrl(int index, String url,
+      {bool webSource = false}) {
     final uri = Uri.tryParse(url);
-    return _PlaybackLineSelection(index, uri?.host ?? '', _protocol(uri));
+    return _PlaybackLineSelection(
+        index, uri?.host ?? '', _protocol(uri), webSource);
   }
   bool matches(String url) {
     final uri = Uri.tryParse(url);
@@ -2453,4 +2776,12 @@ class _PlaybackSelectionUnavailable implements Exception {
   const _PlaybackSelectionUnavailable(this.message);
   @override
   String toString() => message;
+}
+
+/// 自动尝试网页线路时，只保留原选中项，不替换房间详情与弹幕参数。
+class _DouyinLineBackup {
+  final int revision;
+  final int index;
+  final _PlaybackLineSelection? selection;
+  const _DouyinLineBackup(this.revision, this.index, this.selection);
 }

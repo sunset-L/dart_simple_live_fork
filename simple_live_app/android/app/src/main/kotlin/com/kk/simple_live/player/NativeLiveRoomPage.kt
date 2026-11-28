@@ -248,6 +248,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         }
         if (changed("followRefreshing", "roomRefreshRevision")) followRefresh?.setRefreshing(values["followRefreshing"] == true)
         if (themeChanged || changed("follows", "history", "roomKey", "followRefreshing", "historyRefreshing", "roomRefreshRevision")) sheetRefresh?.invoke()
+        if (changed("lineCount", "lineLabels")) sheetItemsRefresh?.invoke()
         if (changed("lineIndex", "qualityIndex")) sheetSelectionRefresh?.invoke()
         if (changed("aspectRatio", "hasSC")) requestLayout()
     }
@@ -525,7 +526,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     }
     private fun clearSheet() {
         durationDialog?.dismiss(); durationDialog = null
-        sheetRefresh = null; sheetSelectionRefresh = null; roomPager?.dispose(); roomPager = null; sheet?.dispose(); sheet = null
+        sheetRefresh = null; sheetSelectionRefresh = null; sheetItemsRefresh = null; roomPager?.dispose(); roomPager = null; sheet?.dispose(); sheet = null
         val result = sheetResult; sheetResult = null; result?.success(null)
     }
     fun dismissOverlay(): Boolean {
@@ -624,26 +625,53 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         popup.show()
     }
     private var sheetSelectionRefresh: (() -> Unit)? = null
-    private fun choose(title: String, items: List<String>, selected: Int, selectionKey: String? = null, clicked: (Int) -> Unit) {
-        val popup = beginSheet(title, side = false, heightPx = (dp(56 + items.size.coerceIn(1, 4) * 48) + safeBottom).coerceAtMost((height * .85).toInt()))
+    private var sheetItemsRefresh: (() -> Unit)? = null
+    private fun lineLabels(): List<String> {
+        val count = ((data["lineCount"] as? Number)?.toInt() ?: 0).coerceIn(0, 100)
+        val labels = data["lineLabels"] as? List<*>
+        return List(count) { index ->
+            (labels?.getOrNull(index) as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "线路 ${index + 1}"
+        }
+    }
+    private fun choose(title: String, items: List<String>, selected: Int, selectionKey: String? = null,
+        itemsProvider: (() -> List<String>)? = null, clicked: (Int) -> Unit) {
+        fun panelHeight(count: Int) = (dp(56 + count.coerceIn(1, 4) * 48) + safeBottom).coerceAtMost((height * .85).toInt())
+        val popup = beginSheet(title, side = false, heightPx = panelHeight(items.size))
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        if (items.isEmpty()) box.addView(style.text("暂无$title，请刷新直播间").apply { setPadding(dp(16), dp(16), dp(16), dp(16)) })
-        for ((index, label) in items.withIndex()) {
-            val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(32), 0, dp(24), 0); isSelected = index == selected }
-            row.addView(ImageView(activity).apply { setImageDrawable(NativeIcons.drawable(if (index == selected) "radioChecked" else "radioUnchecked", if (index == selected) style.primary else style.foreground)) }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(24) })
-            row.addView(style.text(label, 16f), LinearLayout.LayoutParams(0, -2, 1f))
-            row.accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host, info); info.className = "android.widget.RadioButton"; info.isCheckable = true; info.isChecked = host.isSelected; info.text = label }
+        var shownItems = items
+        var shownSelection = selected
+        fun renderItems() {
+            box.removeAllViews()
+            if (shownItems.isEmpty()) box.addView(style.text("暂无$title，请刷新直播间").apply { setPadding(dp(16), dp(16), dp(16), dp(16)) })
+            for ((index, label) in shownItems.withIndex()) {
+                val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(32), 0, dp(24), 0); isSelected = index == shownSelection }
+                row.addView(ImageView(activity).apply { setImageDrawable(NativeIcons.drawable(if (index == shownSelection) "radioChecked" else "radioUnchecked", if (index == shownSelection) style.primary else style.foreground)) }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(24) })
+                row.addView(style.text(label, 16f), LinearLayout.LayoutParams(0, -2, 1f))
+                row.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host, info); info.className = "android.widget.RadioButton"; info.isCheckable = true; info.isChecked = host.isSelected; info.text = label }
+                }
+                style.click(row) { clicked(index); popup.dismiss() }; box.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
             }
-            style.click(row) { clicked(index); popup.dismiss() }; box.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        renderItems()
+        if (itemsProvider != null) {
+            sheetItemsRefresh = {
+                val currentItems = itemsProvider()
+                if (sheet === popup && currentItems != shownItems) {
+                    shownItems = currentItems
+                    shownSelection = if (selectionKey != null) (data[selectionKey] as? Number)?.toInt() ?: -1 else selected
+                    // 线路异步到达时局部刷新，不重新打开面板或改变点击后的选中规则。
+                    renderItems()
+                    popup.panel.layoutParams = popup.panel.layoutParams.apply { height = panelHeight(shownItems.size) }
+                }
+            }
         }
         if (selectionKey != null) {
-            var shownSelection = selected
             sheetSelectionRefresh = {
                 val current = (data[selectionKey] as? Number)?.toInt() ?: -1
                 if (current != shownSelection) {
                     shownSelection = current
-                    for (index in items.indices) {
+                    for (index in shownItems.indices) {
                         val row = box.getChildAt(index) as LinearLayout
                         row.isSelected = index == current
                         (row.getChildAt(0) as ImageView).setImageDrawable(NativeIcons.drawable(
@@ -658,7 +686,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     fun showPanel(kind: String) { when (kind) {
         "rooms" -> showRooms(); "more" -> showMore()
         "quality" -> choose("切换清晰度", (data["qualities"] as? List<*>)?.map { it.toString() } ?: emptyList(), (data["qualityIndex"] as? Number)?.toInt() ?: -1, selectionKey = "qualityIndex") { onAction("quality", it) }
-        "line" -> choose("切换线路", List(((data["lineCount"] as? Number)?.toInt() ?: 0).coerceIn(0, 100)) { "线路 ${it + 1}" }, (data["lineIndex"] as? Number)?.toInt() ?: -1, selectionKey = "lineIndex") { onAction("line", it) }
+        "line" -> choose("切换线路", lineLabels(), (data["lineIndex"] as? Number)?.toInt() ?: -1, selectionKey = "lineIndex", itemsProvider = ::lineLabels) { onAction("line", it) }
         "metrics" -> video.showMetrics()
         "settings", "playerSettings" -> choose("画面尺寸", listOf("适应", "拉伸", "铺满", "16:9", "4:3"), (data["scaleMode"] as? Number)?.toInt() ?: 0) { onAction("scale", it) }
         "danmakuSettings" -> showDanmakuSettings()

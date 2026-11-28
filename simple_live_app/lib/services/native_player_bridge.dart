@@ -416,6 +416,8 @@ class NativePlayerBridge {
   Future<void> open(String url,
       {Map<String, String>? headers, bool forceReload = false}) async {
     _ensureListening();
+    videoWidth = null;
+    videoHeight = null;
     await _method.invokeMethod("open", {
       "url": url,
       "headers": headers,
@@ -435,6 +437,8 @@ class NativePlayerBridge {
   Future<void> switchSource(String url, {Map<String, String>? headers}) async {
     _ensureListening();
     // 换源失败必须上报，不能让界面误以为已经成功切换。
+    videoWidth = null;
+    videoHeight = null;
     await _method.invokeMethod("switchSource", {
       "url": url,
       "headers": headers,

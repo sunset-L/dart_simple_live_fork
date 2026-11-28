@@ -551,7 +551,7 @@ class DouyinSite implements LiveSite {
         CoreLog.error(e);
       }
     }
-    return await _getRoomDetailByWebRidHtml(webRid);
+    return await getRoomDetailByWebRidHtml(webRid);
   }
 
   /// 通过WebRid访问直播间API，从API中获取直播间信息
@@ -609,7 +609,8 @@ class DouyinSite implements LiveSite {
   /// 通过WebRid访问直播间网页，从网页HTML中获取直播间信息
   /// - [webRid] 直播间RID
   /// - 返回直播间信息
-  Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(String webRid) async {
+  /// 供播放器确认实际分辨率偏低时尝试网页备用来源。
+  Future<LiveRoomDetail> getRoomDetailByWebRidHtml(String webRid) async {
     var roomData = await _getRoomDataByHtml(webRid);
     var roomId = roomData["roomStore"]["roomInfo"]["room"]["id_str"].toString();
     var userUniqueId = roomData["userStore"]["odin"]["user_unique_id"]

@@ -416,6 +416,9 @@ class PlayerController extends BaseController
   /// 播放停滞时的回调，由直播间控制器实现（重新取流）
   void onPlayStalled() {}
 
+  /// 当前视频解码器报告显示尺寸时，由直播间控制器检查实际画质。
+  void onVideoSizeChanged(int width, int height) {}
+
   /// 由直播页确认实际加载的线路，并在持续播放后重置恢复计数。
   void onPlaybackPlayingChanged(bool playing) {}
 
@@ -450,6 +453,7 @@ class PlayerController extends BaseController
             // 统一走 _applyVideoSize：那里有 SAR 可信度校验与硬边界，
             // 避免脏 aspect 把画面高度压成一条
             _applyVideoSize(w, h, event.aspectRatio);
+            onVideoSizeChanged(w, h);
           }
           break;
         case NativePlayerEventType.floatingTap:

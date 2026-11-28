@@ -27,6 +27,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.Timeline
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -225,6 +226,8 @@ class NativePlayerManager private constructor() {
     /** 最近一次已知的**显示**视频尺寸（只由 VideoSize 回调写入） */
     private var videoWidth = 0
     private var videoHeight = 0
+    private var videoSizeReadyForSource = false
+    private var videoSourceSequence = 0L
 
     /**
      * 由 `Format.width/height` 得到的**编码**尺寸，只给播放信息面板兜底用。
@@ -804,7 +807,7 @@ class NativePlayerManager private constructor() {
             // 必须能被主动查询一次，否则 videoAspectRatio / isVertical
             // 会停在默认值，表现为「横屏视频双击全屏不转横屏」。
             "getVideoSize" -> {
-                if (videoWidth <= 0 || videoHeight <= 0) {
+                if (!videoSizeReadyForSource || videoWidth <= 0 || videoHeight <= 0) {
                     result.success(null)
                 } else {
                     result.success(
@@ -919,7 +922,9 @@ class NativePlayerManager private constructor() {
     }
 
     private fun emit(type: String, payload: Map<String, Any?> = emptyMap()) {
+        val sourceSequence = videoSourceSequence
         mainHandler.post {
+            if (type == "videoSize" && sourceSequence != videoSourceSequence) return@post
             val sink = eventSink
             // 双保险：sink 可能属于已经销毁的引擎。
             // （normal 路径由 detachEngine 清干净，这里防的是漏清理的情况，
@@ -990,45 +995,7 @@ class NativePlayerManager private constructor() {
                 )
             }
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width <= 0 || videoSize.height <= 0) {
-                    return
-                }
-                // 显示宽高比要带上 SAR：横屏变形宽银幕流（pixelWidthHeightRatio != 1）
-                // 直接用 width/height 相除会明显偏窄或偏宽。
-                val sarRaw = videoSize.pixelWidthHeightRatio.toDouble()
-                // SAR 可能是脏数据（某些转码流会给出 0、负数、NaN 或大得离谱的值），
-                // 直接乘上去会把 aspect 放大几十倍，Dart 侧按 `1000 / aspect`
-                // 算高度就成了「一条线」。这里先自己挡一道：只接受
-                // 0.5~2.0 这个合理区间，其余一律当 1 处理。
-                //
-                // Dart 侧还会用 w/h 做交叉验证，两层校验各管一段，
-                // 因为「脏数据从哪来」不确定，不能只靠一边。
-                val sar = if (sarRaw.isFinite() && sarRaw in 0.5..2.0) sarRaw else 1.0
-                val newAspect = videoSize.width * sar / videoSize.height
 
-                val sizeChanged =
-                    videoWidth != videoSize.width || videoHeight != videoSize.height
-                val aspectChanged = kotlin.math.abs(videoAspect - newAspect) > 0.0001
-
-                videoWidth = videoSize.width
-                videoHeight = videoSize.height
-                videoAspect = newAspect.toDouble()
-
-                if (sizeChanged || aspectChanged) {
-                    // Media3 自行布局原生 PlayerView；尺寸变化不手动重绑输出。
-                    emit(
-                        "videoSize",
-                        mapOf(
-                            "width" to videoSize.width,
-                            "height" to videoSize.height,
-                            // Dart 侧优先用这个值算宽高比，避免自己相除时
-                            // 忽略 SAR 与旋转。
-                            "aspectRatio" to newAspect.toDouble(),
-                        )
-                    )
-                }
-            }
         })
 
         // 采集真实播放参数。
@@ -1100,17 +1067,66 @@ class NativePlayerManager private constructor() {
                 }
             }
 
+            override fun onRenderedFirstFrame(
+                eventTime: AnalyticsListener.EventTime,
+                output: Any,
+                renderTimeMs: Long
+            ) {
+                if (!isCurrentVideoSource(eventTime)) return
+                videoSizeReadyForSource = true
+                // 相同尺寸换源可能不再发尺寸变化事件，首帧时同步当前源的显示尺寸。
+                onVideoSizeChanged(eventTime, exoPlayer.videoSize)
+                if (videoWidth > 0 && videoHeight > 0) {
+                    emit("videoSize", mapOf(
+                        "width" to videoWidth,
+                        "height" to videoHeight,
+                        "aspectRatio" to videoAspect,
+                    ))
+                }
+            }
+
             override fun onVideoSizeChanged(
                 eventTime: AnalyticsListener.EventTime,
                 videoSize: VideoSize
             ) {
-                if (!metricsListening || videoSize.width <= 0 || videoSize.height <= 0) {
+                if (!isCurrentVideoSource(eventTime) || videoSize.width <= 0 || videoSize.height <= 0) {
                     return
                 }
-                // 这两个字段已经由上面的 Player.Listener.onVideoSizeChanged 统一维护
-                // （显示尺寸 + SAR 修正），这里不再重复写入，只把面板数据推出去，
-                // 避免两套写入逻辑各自为政。
-                emitMetrics()
+                // 显示宽高比要带上 SAR：横屏变形宽银幕流（pixelWidthHeightRatio != 1）
+                // 直接用 width/height 相除会明显偏窄或偏宽。
+                val sarRaw = videoSize.pixelWidthHeightRatio.toDouble()
+                // SAR 可能是脏数据（某些转码流会给出 0、负数、NaN 或大得离谱的值），
+                // 直接乘上去会把 aspect 放大几十倍，Dart 侧按 `1000 / aspect`
+                // 算高度就成了「一条线」。这里先自己挡一道：只接受
+                // 0.5~2.0 这个合理区间，其余一律当 1 处理。
+                //
+                // Dart 侧还会用 w/h 做交叉验证，两层校验各管一段，
+                // 因为「脏数据从哪来」不确定，不能只靠一边。
+                val sar = if (sarRaw.isFinite() && sarRaw in 0.5..2.0) sarRaw else 1.0
+                val newAspect = videoSize.width * sar / videoSize.height
+
+                val sizeChanged =
+                    videoWidth != videoSize.width || videoHeight != videoSize.height
+                val aspectChanged = kotlin.math.abs(videoAspect - newAspect) > 0.0001
+
+                videoWidth = videoSize.width
+                videoHeight = videoSize.height
+                videoAspect = newAspect.toDouble()
+
+                if (videoSizeReadyForSource && (sizeChanged || aspectChanged)) {
+                    // Media3 自行布局原生 PlayerView；尺寸变化不手动重绑输出。
+                    emit(
+                        "videoSize",
+                        mapOf(
+                            "width" to videoSize.width,
+                            "height" to videoSize.height,
+                            // Dart 侧优先用这个值算宽高比，避免自己相除时
+                            // 忽略 SAR 与旋转。
+                            "aspectRatio" to newAspect.toDouble(),
+                        )
+                    )
+                }
+                if (metricsListening) emitMetrics()
             }
         })
 
@@ -1318,6 +1334,23 @@ class NativePlayerManager private constructor() {
         }
     }
 
+    private fun isCurrentVideoSource(eventTime: AnalyticsListener.EventTime): Boolean {
+        val timeline = eventTime.timeline
+        if (timeline.isEmpty || eventTime.windowIndex !in 0 until timeline.windowCount) return false
+        val mediaId = timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
+        return currentUrl != null && mediaId == videoSourceSequence.toString()
+    }
+
+    private fun resetVideoSizeForSourceChange() {
+        videoSourceSequence++
+        videoWidth = 0
+        videoHeight = 0
+        videoAspect = 0.0
+        videoSizeReadyForSource = false
+        metricsWidth = 0
+        metricsHeight = 0
+    }
+
     @SuppressLint("UnsafeOptInUsageError")
     fun open(url: String, headers: Map<String, String>?, forceReload: Boolean = false) {
         val exoPlayer = ensurePlayer() ?: return
@@ -1332,6 +1365,7 @@ class NativePlayerManager private constructor() {
 
         currentUrl = url
         hasError = false
+        resetVideoSizeForSourceChange()
 
         val context = appContext ?: return
 
@@ -1352,7 +1386,8 @@ class NativePlayerManager private constructor() {
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+            .createMediaSource(MediaItem.Builder().setUri(Uri.parse(url))
+                .setMediaId(videoSourceSequence.toString()).build())
 
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
@@ -1382,6 +1417,7 @@ class NativePlayerManager private constructor() {
 
         currentUrl = url
         hasError = false
+        resetVideoSizeForSourceChange()
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -1400,7 +1436,8 @@ class NativePlayerManager private constructor() {
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+            .createMediaSource(MediaItem.Builder().setUri(Uri.parse(url))
+                .setMediaId(videoSourceSequence.toString()).build())
 
         // 换源：setMediaSource + prepare 会重新缓冲，但不释放解码器与 Surface。
         exoPlayer.setMediaSource(mediaSource)
@@ -1438,6 +1475,7 @@ class NativePlayerManager private constructor() {
         fullscreenView?.setKeepContentOnPlayerReset(true)
         currentUrl = null
         hasError = false
+        resetVideoSizeForSourceChange()
     }
 
     fun release() {
@@ -1448,6 +1486,7 @@ class NativePlayerManager private constructor() {
         returningFromFloating = false
         hasError = false
         currentUrl = null
+        resetVideoSizeForSourceChange()
         boundSurface = null
         floatingSurface = null
         // 播放器都释放了，小窗房间信息也没有意义了
