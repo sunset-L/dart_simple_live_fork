@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import android.media.AudioManager
-import android.provider.Settings
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -88,7 +87,9 @@ class NativePlayerView(
     private var gestureActive = false
     private var topEdgeGestureBlocked = false
     private var gestureOnVolume = false
+    private val brightness = NativePlayerBrightness(activity)
     private var roomBrightness: Float? = null
+    private var roomBrightnessLevel = .5f
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
             postOnAnimation {
@@ -160,6 +161,7 @@ class NativePlayerView(
         tip.visibility = GONE
         addView(tip, LayoutParams(-2, -2, Gravity.CENTER))
         player.addListener(playerListener)
+        resetBrightnessFromSystem()
         setFullscreen(false)
     }
 
@@ -421,12 +423,13 @@ class NativePlayerView(
             }
         })
 
-    private fun currentBrightness(): Float {
-        val windowValue = activity.window.attributes.screenBrightness
-        if (windowValue.isFinite() && windowValue >= 0f) return windowValue.coerceIn(.01f, 1f)
-        return runCatching {
-            Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-        }.getOrDefault(.5f).coerceIn(.01f, 1f)
+    fun resetBrightnessFromSystem() {
+        cancelGesture()
+        // 每次进入页面只读取系统值；之后手势与横竖屏切换沿用本次页面状态。
+        val value = brightness.readSystemBrightness()
+        roomBrightness = value
+        roomBrightnessLevel = brightness.linearToLevel(value)
+        activity.window.attributes = activity.window.attributes.apply { screenBrightness = value }
     }
 
     private fun cancelGesture(force: Boolean = false) {
@@ -481,10 +484,15 @@ class NativePlayerView(
                 val dy = gestureY - event.y
                 if (!dragging && abs(dy) > gestureThreshold && abs(dy) > abs(event.x - gestureX) * 1.3f) {
                     dragging = true
-                    // 起点只向滑动方向偏移一个阈值，保留首次触发时超出的位移。
                     // 死区只用于起步，进入调节后反向滑动无需重新越过阈值。
-                    gestureY -= if (dy > 0f) gestureThreshold else -gestureThreshold
-                    gestureBrightness = currentBrightness()
+                    if (gestureOnVolume) {
+                        // 音量保留首次触发时超出阈值的位移。
+                        gestureY -= if (dy > 0f) gestureThreshold else -gestureThreshold
+                    } else {
+                        // 亮度首帧先同步当前值，从此处开始累计位移，避免起步提示跳变。
+                        gestureBrightness = roomBrightnessLevel
+                        gestureY = event.y
+                    }
                     val cancel = MotionEvent.obtain(event)
                     cancel.action = MotionEvent.ACTION_CANCEL
                     detector.onTouchEvent(cancel)
@@ -507,10 +515,14 @@ class NativePlayerView(
                         }
                     } else {
                         val value = (gestureBrightness + delta).coerceIn(.01f, 1f)
-                        if (value != (roomBrightness ?: gestureBrightness)) {
-                            roomBrightness = value
-                            activity.window.attributes = activity.window.attributes.apply { screenBrightness = value }
+                        val linearBrightness = brightness.levelToLinear(value)
+                        val attributes = activity.window.attributes
+                        if (attributes.screenBrightness != linearBrightness) {
+                            attributes.screenBrightness = linearBrightness
+                            activity.window.attributes = attributes
                         }
+                        roomBrightness = linearBrightness
+                        roomBrightnessLevel = value
                         tip.text = "亮度 ${(value * 100).roundToInt()}%"
                         if (value == .01f || value == 1f) {
                             gestureBrightness = value; gestureY = event.y

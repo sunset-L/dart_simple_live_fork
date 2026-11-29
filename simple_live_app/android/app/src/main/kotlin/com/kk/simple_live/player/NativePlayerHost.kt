@@ -28,6 +28,7 @@ class NativePlayerHost(
     private var originalOrientation: Int? = null
     private var exitListener: FlutterUiDisplayListener? = null
     private var background = false
+    private var brightnessNeedsReset = false
     private var entryCover: android.widget.ImageView? = null
     // 保留进房前的返回页快照，退出时直接复用，避免恢复 Surface 后再同步截图。
     private var navigationBitmap: android.graphics.Bitmap? = null
@@ -111,7 +112,16 @@ class NativePlayerHost(
     private var pendingFullscreen: Pair<Boolean, Boolean>? = null
     /** 小窗点击发生于路由跳转前，保留当前 Flutter 页面，挡住业务占位页的空白帧。 */
     fun prepareEntry() {
-        if (page != null || entryCover != null) return
+        val roomPage = page
+        if (roomPage != null) {
+            if (exitListener == null && manager.isFloating) {
+                // 小窗可直接交还旧页；同步后消费标记，避免紧接着 onForeground 重读。
+                roomPage.video.resetBrightnessFromSystem()
+                brightnessNeedsReset = false
+            }
+            return
+        }
+        if (entryCover != null) return
         captureNavigationCover()
     }
     private fun captureNavigationCover() {
@@ -248,6 +258,8 @@ class NativePlayerHost(
 
     fun onBackground() {
         if (page == null) return
+        // 小窗交接时也记住待同步状态，不改变原有暂停和后台事件行为。
+        brightnessNeedsReset = true
         // 退出中退到后台时 Flutter 不一定再出帧；即使已经交接小窗，也要
         // 结束原生页与关闭等待，不能把释放流程挂到下次回前台。
         if (exitListener != null) { dispose(); return }
@@ -259,7 +271,12 @@ class NativePlayerHost(
     }
 
     fun onForeground() {
-        if (page == null || !background) return
+        val roomPage = page ?: return
+        if (brightnessNeedsReset) {
+            roomPage.video.resetBrightnessFromSystem()
+            brightnessNeedsReset = false
+        }
+        if (!background) return
         background = false
         onAction("foreground", null)
     }
@@ -302,6 +319,7 @@ class NativePlayerHost(
         }
         page = null
         background = false
+        brightnessNeedsReset = false
         flutter?.visibility = View.VISIBLE
         flutter = null
         manager.clearFullscreenOrientation()
