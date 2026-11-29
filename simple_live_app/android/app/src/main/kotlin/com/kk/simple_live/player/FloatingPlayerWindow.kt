@@ -15,15 +15,18 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.Drawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -64,7 +67,7 @@ import kotlin.math.roundToInt
  */
 @SuppressLint("ViewConstructor")
 class FloatingPlayerWindow(
-    private val context: Context,
+    context: Context,
     private val manager: NativePlayerManager,
 ) {
 
@@ -73,6 +76,16 @@ class FloatingPlayerWindow(
 
     companion object {
         private const val TAG = "FloatingPlayerWindow"
+
+        /** 系统小窗中的 Activity 可保持竖屏；悬浮窗必须独立使用所在显示屏的配置。 */
+        private fun overlayContext(context: Context): Context {
+            val displays = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val display = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: return context
+            val displayContext = context.createDisplayContext(display)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            } else displayContext
+        }
 
         /** 关闭图标的自动隐藏延时 */
         private const val CLOSE_BUTTON_HIDE_DELAY = 2000L
@@ -220,8 +233,9 @@ class FloatingPlayerWindow(
         private var rememberedWidthPx: Int? = null
     }
 
+    private val context = overlayContext(context)
     private val windowManager =
-        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        this.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -394,6 +408,7 @@ class FloatingPlayerWindow(
         dockedSide = if (dockEnabled) rememberedDockSide else null
 
         screenArea = currentScreenArea()
+        fitBaseSizeIntoScreen()
         val container = object : FrameLayout(context) {
             // 统一处理关闭热区和多指手势，避免子按钮吞掉缩放的第一根手指。
             override fun onInterceptTouchEvent(event: MotionEvent): Boolean = true
@@ -940,6 +955,9 @@ class FloatingPlayerWindow(
             rootView = container
             params = lp
             isShowing = true
+            // 挂载后 WindowContext 可能刚收到显示区域配置，再校正一次首次位置。
+            mainHandler.removeCallbacks(screenChangeRunnable)
+            mainHandler.post(screenChangeRunnable)
             manager.onFloatingDockStateChanged(dockedSide != null)
             updateDockHandle()
             // 提示条在小窗**之后**加，才能叠在它上面（见 hintLp 处的说明）
@@ -1128,9 +1146,22 @@ class FloatingPlayerWindow(
             val bounds = windowManager.currentWindowMetrics.bounds
             bounds.width() to bounds.height()
         } else {
-            val dm = context.resources.displayMetrics
-            dm.widthPixels to dm.heightPixels
+            // 旧系统也使用显示屏尺寸，不能拿竖屏自由小窗的资源尺寸作为悬浮窗边界。
+            val size = Point()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealSize(size)
+            size.x to size.y
         }
+    }
+
+    /** 初次显示与自动调整比例时，宽高都必须装进当前显示区域。 */
+    private fun fitBaseSizeIntoScreen() {
+        val area = currentScreenArea()
+        val width = baseWidthPx.coerceAtLeast(1)
+        val height = baseHeightPx.coerceAtLeast(1)
+        val scale = min(1f, min(area.width.toFloat() / width, area.height.toFloat() / height))
+        baseWidthPx = (width * scale).roundToInt().coerceIn(1, area.width)
+        baseHeightPx = (height * scale).roundToInt().coerceIn(1, area.height)
     }
 
     private fun currentScreenArea(): FloatingWindowArea {
@@ -2146,6 +2177,7 @@ class FloatingPlayerWindow(
             baseWidthPx = w
             baseHeightPx = h
         }
+        fitBaseSizeIntoScreen()
         if (!isFullWidth) {
             lp.width = baseWidthPx
             lp.height = baseHeightPx
