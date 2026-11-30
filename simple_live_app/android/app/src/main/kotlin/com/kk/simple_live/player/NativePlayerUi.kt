@@ -116,7 +116,7 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 val delta = e.rawX - downX
-                val raw = initial + delta * if (panelOpensLeft) 1f else -1f
+                val raw = initial - delta
                 val outward = if (panelOpensLeft) delta < 0f else delta > 0f
                 panelOffset = if (fromPanelEdge && outward && onPanelDrag != null) abs(delta) else 0f
                 if (onPanelDrag != null) onPanelDrag?.invoke(panelOffset, null)
@@ -132,8 +132,7 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
                 val target = if (width == 0) index else if (panelOffset > 0f) {
                     (initial / width).roundToInt()
                 } else if (abs(speed) > 700 * resources.displayMetrics.density) {
-                    val advances = if (panelOpensLeft) speed > 0 else speed < 0
-                    if (advances) (initial / width).toInt() + 1 else (initial / width).roundToInt() - 1
+                    if (speed < 0) (initial / width).toInt() + 1 else (initial / width).roundToInt() - 1
                 } else (offset / width).roundToInt()
                 select(target)
                 velocity?.recycle(); velocity = null
