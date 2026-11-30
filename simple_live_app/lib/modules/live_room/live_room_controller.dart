@@ -471,8 +471,13 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         unawaited(_refreshNativeFollow());
         return;
       case 'rooms':
-        unawaited(_reloadNativeRooms()
-            .then((_) => nativePlayer.showPlayerDialog('rooms')));
+        final side = value is Map &&
+                (value['side'] == 'left' || value['side'] == 'right')
+            ? value['side'] as String
+            : null;
+        unawaited(_reloadNativeRooms().then((_) =>
+            nativePlayer.showPlayerDialog(
+                'rooms', side == null ? <String, dynamic>{} : {'side': side})));
         return;
       case 'openRoom':
         if (value is Map) {

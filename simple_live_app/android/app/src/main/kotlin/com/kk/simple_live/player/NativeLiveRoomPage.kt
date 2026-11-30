@@ -99,6 +99,9 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         header.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
         header.addView(menu, LinearLayout.LayoutParams(dp(48), -1)); addView(header)
         addView(video); video.onShowPanel = { showPanel(it) }
+        video.onLongPressRooms = { side ->
+            onAction("rooms", side?.let { mapOf("side" to it) })
+        }
         profile.gravity = Gravity.CENTER_VERTICAL; profile.setPadding(dp(12), dp(8), dp(12), dp(8))
         avatar.scaleType = ImageView.ScaleType.CENTER_CROP; avatar.clipToOutline = true
         avatar.background = NativeIcons.background(0x199E9E9E, dp(24).toFloat())
@@ -515,12 +518,12 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         return row
     }
     private fun settingsAction(name: String) { when (name) { "heading", "chatGroup", "moreGroup", "countdown", "chatSize", "chatGap", "chatBubble", "showSC" -> Unit; "playerSettings", "danmakuSettings" -> showPanel(name); else -> onAction(name, null) } }
-    private fun beginSheet(title: String, side: Boolean = fullscreen && width > height, panelWidth: Int = 320,
+    private fun beginSheet(title: String, side: Boolean = fullscreen && width > height, leftSide: Boolean = false, panelWidth: Int = 320,
         heightPx: Int = ((height - safeTop) * .56).toInt(), header: Boolean = true): NativePlayerSheet {
         clearSheet()
         lateinit var popup: NativePlayerSheet
-        popup = NativePlayerSheet(activity, style, side, panelWidth, heightPx) { if (sheet === popup) clearSheet() }
-        sheet = popup; popup.panel.setPadding(0, if (side) safeTop else 0, if (side) safeRight else 0, safeBottom)
+        popup = NativePlayerSheet(activity, style, side, leftSide, panelWidth, heightPx) { if (sheet === popup) clearSheet() }
+        sheet = popup; popup.panel.setPadding(if (side && leftSide) safeLeft else 0, if (side) safeTop else 0, if (side && !leftSide) safeRight else 0, safeBottom)
         if (header) popup.header(title)
         addView(popup, LayoutParams(-1, -1)); requestLayout(); popup.enter(); return popup
     }
@@ -540,6 +543,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     fun showDialog(kind: String, values: Map<*, *>, result: MethodChannel.Result) {
         when (kind) {
             "playbackInfo" -> { showPlaybackInfo(values); result.success(null) }
+            "rooms" -> { showRooms(values["side"]?.toString()); result.success(null) }
             "autoExit" -> showAutoExitPrompt(result)
             "autoExitSettings" -> showAutoExitSettings(values, result)
             "shield" -> {
@@ -752,33 +756,92 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             grid.addView(cell, GridLayout.LayoutParams().apply { width = 0; height = dp(84); columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) })
         }; popup.panel.addView(grid)
     }
-    private fun showRooms() {
-        val popup = beginSheet("关注 / 历史", panelWidth = 360 + (safeRight / resources.displayMetrics.density).roundToInt(), header = false)
-        val headings = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, 0, 0) }
-        val pages = NativePlayerPager(activity); roomPager = pages; pages.onPanelDrag = popup::drag
-        val followList = newList(); val historyList = newList(); val followAdapter = RoomAdapter("关注"); val historyAdapter = RoomAdapter("历史")
-        followList.adapter = followAdapter; historyList.adapter = historyAdapter
+    private fun showRooms(preferredSide: String? = null) {
+        val side = fullscreen && width > height
+        val leftSide = side && preferredSide == "left"
+        val sideInset = if (leftSide) safeLeft else safeRight
+        val popup = beginSheet(
+            "\u5173\u6ce8 / \u5386\u53f2",
+            side = side,
+            leftSide = leftSide,
+            panelWidth = 360 + (sideInset / resources.displayMetrics.density).roundToInt(),
+            header = false,
+        )
+        popup.panel.layoutDirection = if (leftSide) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        val headings = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(if (leftSide) 0 else dp(8), 0, if (leftSide) dp(8) else 0, 0)
+        }
+        val pages = NativePlayerPager(activity).apply { panelOpensLeft = leftSide }
+        roomPager = pages
+        pages.onPanelDrag = popup::drag
+        val followList = newList()
+        val historyList = newList()
+        val followAdapter = RoomAdapter("\u5173\u6ce8")
+        val historyAdapter = RoomAdapter("\u5386\u53f2")
+        followList.adapter = followAdapter
+        historyList.adapter = historyAdapter
         val followPull = NativePlayerRefresh(activity, followList, style,
-            listWithEmpty(followList, "暂无直播中的关注")) { onAction("reloadFollow", null) }
+            listWithEmpty(followList, "\u6682\u65e0\u76f4\u64ad\u4e2d\u7684\u5173\u6ce8")) { onAction("reloadFollow", null) }
         val historyPull = NativePlayerRefresh(activity, historyList, style,
-            listWithEmpty(historyList, "暂无观看历史")) { onAction("reloadHistory", null) }
-        pages.addView(followPull); pages.addView(historyPull)
+            listWithEmpty(historyList, "\u6682\u65e0\u89c2\u770b\u5386\u53f2")) { onAction("reloadHistory", null) }
+        if (leftSide) {
+            pages.addView(historyPull)
+            pages.addView(followPull)
+        } else {
+            pages.addView(followPull)
+            pages.addView(historyPull)
+        }
         var locked = data["roomListLocked"] != false
-        for ((index, label) in listOf("关注", "历史").withIndex()) headings.addView(action(if (index == 0) "followTab" else "history", label) { pages.select(index) }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        val lock = NativeIcons.button(activity, if (locked) "lock" else "unlock", "切房后保持面板") { locked = !locked; onAction("roomListLocked", locked); (headings.getChildAt(2) as ImageView).setImageDrawable(NativeIcons.drawable(if (locked) "lock" else "unlock", style.foreground)) }
+        val followTab = action("followTab", "\u5173\u6ce8") { pages.select(if (leftSide) 1 else 0) }
+        val historyTab = action("history", "\u5386\u53f2") { pages.select(if (leftSide) 0 else 1) }
+        val lock = NativeIcons.button(activity, if (locked) "lock" else "unlock", "\u5207\u623f\u540e\u4fdd\u6301\u9762\u677f") {
+            locked = !locked
+            onAction("roomListLocked", locked)
+            val lockIndex = if (leftSide) 0 else 2
+            (headings.getChildAt(lockIndex) as ImageView).setImageDrawable(
+                NativeIcons.drawable(if (locked) "lock" else "unlock", style.foreground),
+            )
+        }
         lock.setImageDrawable(NativeIcons.drawable(if (locked) "lock" else "unlock", style.foreground))
-        // 48dp 点击区域不变；20dp 图标四边等距，始终与所在行居中对齐。
+        // ?? 48dp ????????????????????????
         lock.setPadding(dp(14), dp(14), dp(14), dp(14))
         lock.scaleType = ImageView.ScaleType.FIT_CENTER
-        headings.addView(lock, LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.CENTER_VERTICAL })
-        pages.onSelected = { selected -> for (i in 0..1) (headings.getChildAt(i) as NativePlayerAction).apply { setColor(if (i == selected) style.primary else Color.GRAY); setSelectedStyle(i == selected) } }
-        popup.panel.addView(headings, LinearLayout.LayoutParams(-1, dp(48))); popup.panel.addView(style.line()); popup.panel.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
-        for ((list, adapter) in listOf(followList to followAdapter, historyList to historyAdapter)) list.setOnItemClickListener { _, _, i, _ -> adapter.items.getOrNull(i)?.let { onAction("openRoom", it); if (!locked) popup.dismiss() } }
+        if (leftSide) {
+            headings.addView(lock, LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.CENTER_VERTICAL })
+            headings.addView(historyTab, LinearLayout.LayoutParams(0, dp(48), 1f))
+            headings.addView(followTab, LinearLayout.LayoutParams(0, dp(48), 1f))
+        } else {
+            headings.addView(followTab, LinearLayout.LayoutParams(0, dp(48), 1f))
+            headings.addView(historyTab, LinearLayout.LayoutParams(0, dp(48), 1f))
+            headings.addView(lock, LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.CENTER_VERTICAL })
+        }
+        val pageTabs = if (leftSide) listOf(historyTab, followTab) else listOf(followTab, historyTab)
+        pages.onSelected = { selected ->
+            pageTabs.forEachIndexed { index, tab ->
+                tab.setColor(if (index == selected) style.primary else Color.GRAY)
+                tab.setSelectedStyle(index == selected)
+            }
+        }
+        popup.panel.addView(headings, LinearLayout.LayoutParams(-1, dp(48)))
+        popup.panel.addView(style.line())
+        popup.panel.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
+        for ((list, adapter) in listOf(followList to followAdapter, historyList to historyAdapter)) {
+            list.setOnItemClickListener { _, _, i, _ ->
+                adapter.items.getOrNull(i)?.let {
+                    onAction("openRoom", it)
+                    if (!locked) popup.dismiss()
+                }
+            }
+        }
         sheetRefresh = {
-            followAdapter.refresh(); historyAdapter.refresh()
+            followAdapter.refresh()
+            historyAdapter.refresh()
             followPull.setRefreshing(data["followRefreshing"] == true)
             historyPull.setRefreshing(data["historyRefreshing"] == true)
-        }; sheetRefresh?.invoke(); pages.select(0, false)
+        }
+        sheetRefresh?.invoke()
+        pages.select(if (leftSide) 1 else 0, false)
     }
     private fun confirmUnfollow() {
         val popup = beginSheet("取消关注", side = false, heightPx = dp(164) + safeBottom)

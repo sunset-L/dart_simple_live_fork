@@ -70,6 +70,7 @@ class NativePlayerView(
     private var data: Map<*, *> = emptyMap<Any, Any>()
     private var locked = false
     var onShowPanel: (String) -> Unit = {}
+    var onLongPressRooms: ((String?) -> Unit)? = null
     private val originalBrightness = activity.window.attributes.screenBrightness
     private val hideControls = Runnable { setControlsVisible(false) }
     private val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -415,7 +416,16 @@ class NativePlayerView(
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
-                if (!locked) onAction("rooms", null)
+                if (!locked) {
+                    val side = if (fullscreen && width > height) {
+                        if (e.x < width / 2f) "left" else "right"
+                    } else {
+                        null
+                    }
+                    val callback = onLongPressRooms
+                    if (callback != null) callback(side)
+                    else onAction("rooms", side?.let { mapOf("side" to it) })
+                }
             }
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (!locked) onAction(if (fullscreen) "exit" else "fullscreen", null)

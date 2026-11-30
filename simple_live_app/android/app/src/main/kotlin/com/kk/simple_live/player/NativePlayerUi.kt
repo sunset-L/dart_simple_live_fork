@@ -48,6 +48,7 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
     var onSelected: (Int) -> Unit = {}
     var onScrollPosition: (Float) -> Unit = {}
     var onPanelDrag: ((Float, Float?) -> Unit)? = null
+    var panelOpensLeft = false
     private var downX = 0f
     private var downY = 0f
     private var initial = 0f
@@ -59,7 +60,7 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
     // 播放页可对齐首页 TabController 节奏，列表弹窗保留原有 220ms。
     var settleDurationMs = 220L
     var settleInterpolator: android.animation.TimeInterpolator = DecelerateInterpolator()
-    private var fromFirst = false
+    private var fromPanelEdge = false
     private var velocity: VelocityTracker? = null
     private var animation: ValueAnimator? = null
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -97,7 +98,10 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                animation?.cancel(); downX = e.rawX; downY = e.rawY; initial = offset; fromFirst = offset <= 1; panelOffset = 0f; dragging = false
+                animation?.cancel(); downX = e.rawX; downY = e.rawY; initial = offset
+                val lastPageOffset = ((childCount - 1).coerceAtLeast(0) * width).toFloat()
+                fromPanelEdge = if (panelOpensLeft) offset >= lastPageOffset - 1f else offset <= 1f
+                panelOffset = 0f; dragging = false
                 velocity?.recycle(); velocity = VelocityTracker.obtain(); trackMovement(e)
             }
             MotionEvent.ACTION_MOVE -> if (abs(e.rawX - downX) > slop && abs(e.rawX - downX) > abs(e.rawY - downY)) {
@@ -111,10 +115,13 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
         trackMovement(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                val raw = initial - (e.rawX - downX)
-                panelOffset = if (fromFirst && raw < 0 && onPanelDrag != null) -raw else 0f
+                val delta = e.rawX - downX
+                val raw = initial + delta * if (panelOpensLeft) 1f else -1f
+                val outward = if (panelOpensLeft) delta < 0f else delta > 0f
+                panelOffset = if (fromPanelEdge && outward && onPanelDrag != null) abs(delta) else 0f
                 if (onPanelDrag != null) onPanelDrag?.invoke(panelOffset, null)
-                offset = raw.coerceIn(0f, ((childCount - 1) * width).coerceAtLeast(0).toFloat())
+                offset = if (panelOffset > 0f) initial
+                    else raw.coerceIn(0f, ((childCount - 1) * width).coerceAtLeast(0).toFloat())
                 applyOffset()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -122,8 +129,11 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
                 velocity?.computeCurrentVelocity(1000)
                 val speed = if (e.actionMasked == MotionEvent.ACTION_CANCEL) 0f else velocity?.xVelocity ?: 0f
                 if (panelOffset > 0) onPanelDrag?.invoke(if (e.actionMasked == MotionEvent.ACTION_CANCEL) 0f else panelOffset, speed)
-                val target = if (width == 0) index else if (abs(speed) > 700 * resources.displayMetrics.density) {
-                    if (speed < 0) (initial / width).toInt() + 1 else (initial / width).roundToInt() - 1
+                val target = if (width == 0) index else if (panelOffset > 0f) {
+                    (initial / width).roundToInt()
+                } else if (abs(speed) > 700 * resources.displayMetrics.density) {
+                    val advances = if (panelOpensLeft) speed > 0 else speed < 0
+                    if (advances) (initial / width).toInt() + 1 else (initial / width).roundToInt() - 1
                 } else (offset / width).roundToInt()
                 select(target)
                 velocity?.recycle(); velocity = null
@@ -138,7 +148,7 @@ class NativePlayerPager(context: Context) : ViewGroup(context) {
 /** 与旧版一致：横屏右侧 320/360dp、透明遮罩、200ms滑入；竖屏底部圆角面板。 */
 class NativePlayerSheet(
     context: Context, val style: NativePlayerStyle, private val side: Boolean,
-    private val panelWidth: Int, private val panelHeight: Int,
+    private val leftSide: Boolean, private val panelWidth: Int, private val panelHeight: Int,
     private val finished: () -> Unit,
 ) : FrameLayout(context) {
     val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -148,12 +158,13 @@ class NativePlayerSheet(
         setBackgroundColor(if (side) Color.TRANSPARENT else 0x66000000)
         setOnClickListener { dismiss() }
         val shape = NativeIcons.background(style.sheetSurface).apply {
-            cornerRadii = if (side) floatArrayOf(style.dp(4).toFloat(), style.dp(4).toFloat(), 0f, 0f, 0f, 0f, style.dp(4).toFloat(), style.dp(4).toFloat())
+            cornerRadii = if (side && leftSide) floatArrayOf(0f, 0f, style.dp(4).toFloat(), style.dp(4).toFloat(), style.dp(4).toFloat(), style.dp(4).toFloat(), 0f, 0f)
+                else if (side) floatArrayOf(style.dp(4).toFloat(), style.dp(4).toFloat(), 0f, 0f, 0f, 0f, style.dp(4).toFloat(), style.dp(4).toFloat())
                 else floatArrayOf(style.dp(12).toFloat(), style.dp(12).toFloat(), style.dp(12).toFloat(), style.dp(12).toFloat(), 0f, 0f, 0f, 0f)
         }
         panel.alpha = 0f; panel.background = shape; panel.clipToOutline = true; panel.isClickable = true
         addView(panel, LayoutParams(if (side) style.dp(panelWidth) else minOf(style.dp(600), resources.displayMetrics.widthPixels),
-            if (side) -1 else panelHeight, if (side) Gravity.END else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            if (side) -1 else panelHeight, if (side && leftSide) Gravity.LEFT else if (side) Gravity.RIGHT else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
     }
     fun header(title: String) {
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(style.dp(if (side) 0 else 16), 0, style.dp(4), 0) }
@@ -167,7 +178,7 @@ class NativePlayerSheet(
     fun enter() {
         panel.post {
             if (closing) return@post
-            if (side) panel.translationX = panel.width.toFloat() else panel.translationY = panel.height.toFloat()
+            if (side) panel.translationX = panel.width * if (leftSide) -1f else 1f else panel.translationY = panel.height.toFloat()
             panel.alpha = 1f
             panel.animate().translationX(0f).translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
         }
@@ -175,8 +186,14 @@ class NativePlayerSheet(
     fun drag(value: Float, velocity: Float?) {
         if (closing) return
         panel.animate().cancel()
-        if (velocity == null) { panel.translationX = value.coerceAtMost(panel.width.toFloat()); return }
-        if (value > panel.width / 2 || velocity >= 700 * resources.displayMetrics.density) dismiss(true)
+        if (velocity == null) {
+            val translation = value.coerceAtMost(panel.width.toFloat()) * if (leftSide) -1f else 1f
+            panel.translationX = translation
+            return
+        }
+        val threshold = 700 * resources.displayMetrics.density
+        val swipedOutward = if (leftSide) velocity <= -threshold else velocity >= threshold
+        if (value > panel.width / 2 || swipedOutward) dismiss(true)
         else panel.animate().translationX(0f).setDuration(200).setInterpolator(DecelerateInterpolator(1.5f)).start()
     }
     fun dismiss(horizontal: Boolean = false) {
@@ -184,7 +201,7 @@ class NativePlayerSheet(
         closing = true
         panel.animate().cancel()
         panel.animate().setDuration(200).setInterpolator(DecelerateInterpolator(1.5f))
-            .translationX(if (side || horizontal) panel.width.toFloat() else 0f)
+            .translationX(if (side || horizontal) panel.width * if (leftSide) -1f else 1f else 0f)
             .translationY(if (!side && !horizontal) panel.height.toFloat() else 0f)
             .withEndAction { dispose(); finished() }.start()
     }
