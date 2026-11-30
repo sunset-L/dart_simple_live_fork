@@ -42,8 +42,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "preparePlayerEntry" -> {
-                    host().prepareEntry()
-                    result.success(null)
+                    host().prepareEntry { result.success(null) }
                 }
                 "cancelPlayerEntry" -> {
                     playerHost?.cancelEntry()

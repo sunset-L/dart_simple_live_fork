@@ -5,6 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
@@ -23,6 +25,7 @@ class NativePlayerHost(
 ) {
     private val manager = NativePlayerManager.instance
     private val content = activity.findViewById<FrameLayout>(android.R.id.content)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var flutter: FlutterView? = null
     private var page: NativeLiveRoomPage? = null
     private var originalOrientation: Int? = null
@@ -111,7 +114,7 @@ class NativePlayerHost(
     }
     private var pendingFullscreen: Pair<Boolean, Boolean>? = null
     /** 小窗点击发生于路由跳转前，保留当前 Flutter 页面，挡住业务占位页的空白帧。 */
-    fun prepareEntry() {
+    fun prepareEntry(onReady: (() -> Unit)? = null) {
         val roomPage = page
         if (roomPage != null) {
             if (exitListener == null && manager.isFloating) {
@@ -119,11 +122,46 @@ class NativePlayerHost(
                 roomPage.video.resetBrightnessFromSystem()
                 brightnessNeedsReset = false
             }
+            onReady?.invoke()
             return
         }
-        if (entryCover != null) return
-        captureNavigationCover()
+        if (entryCover == null) captureNavigationCover()
+        waitForEntryCoverFrame(onReady)
     }
+
+    /**
+     * Flutter 收到 MethodChannel 返回后会立即推进业务路由。等覆盖图至少完成一次
+     * Android View 绘制，避免新路由的占位背景抢在原生推入动画前短暂露出。
+     */
+    private fun waitForEntryCoverFrame(onReady: (() -> Unit)?) {
+        if (onReady == null) return
+        val cover = entryCover
+        if (cover == null) {
+            onReady()
+            return
+        }
+
+        var completed = false
+        var timeout: Runnable? = null
+        val complete = {
+            if (!completed) {
+                completed = true
+                timeout?.let(mainHandler::removeCallbacks)
+                onReady()
+            }
+        }
+        timeout = Runnable { complete() }
+        mainHandler.postDelayed(timeout!!, 250L)
+        content.postOnAnimation {
+            if (entryCover !== cover) {
+                complete()
+            } else {
+                // postOnAnimation 在下一帧绘制前运行；再等一帧，确保当前帧已提交。
+                content.postOnAnimation { complete() }
+            }
+        }
+    }
+
     private fun captureNavigationCover() {
         navigationBitmap = runCatching { renderer.bitmap }.getOrNull()
         showNavigationCover()
