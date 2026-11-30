@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/utils.dart';
@@ -298,8 +299,13 @@ class AccountController extends GetxController {
     }
   }
 
-  void toDouyuWebLogin() {
-    Get.toNamed(RoutePath.kDouyuWebLogin);
+  Future<void> toDouyuWebLogin() async {
+    final authorized = await Get.toNamed(RoutePath.kDouyuWebLogin);
+    if (authorized == true) {
+      await doDouyuAuthInput(
+        initialValue: DouyuAccountService.instance.auth,
+      );
+    }
   }
 
   /// 手动填写 dy_auth
@@ -307,24 +313,74 @@ class AccountController extends GetxController {
   /// 保留这个入口是因为网页登录在部分机型上可能碰到 WebView 兼容问题，
   /// 手动粘贴是最后的可行路径。
   /// 输入框允许粘贴整行 Cookie，会自动抽出 `dy_auth` 的值。
-  void doDouyuAuthInput() async {
-    var input = await Utils.showEditTextDialog(
-      "",
-      title: "填写 dy_auth",
-      hintText: "粘贴 dy_auth 的值，或整行 Cookie",
+  Future<void> doDouyuAuthInput({String? initialValue}) async {
+    final service = DouyuAccountService.instance;
+    final textController = TextEditingController(
+      text: initialValue ?? service.auth,
     );
+    final input = await Get.dialog<String>(
+      AlertDialog(
+        title: const Text("填写 dy_auth"),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: TextField(
+            controller: textController,
+            minLines: 1,
+            maxLines: 4,
+            autofocus: true,
+            decoration: InputDecoration(
+              border: const OutlineInputBorder(),
+              contentPadding: const EdgeInsets.all(12),
+              hintText: "粘贴 dy_auth 的值，或整行 Cookie",
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: "复制",
+                    onPressed: () async {
+                      if (textController.text.isEmpty) return;
+                      await Clipboard.setData(
+                        ClipboardData(text: textController.text),
+                      );
+                      SmartDialog.showToast("已复制 dy_auth");
+                    },
+                    icon: const Icon(Icons.copy),
+                  ),
+                  IconButton(
+                    tooltip: "清空输入",
+                    onPressed: textController.clear,
+                    icon: const Icon(Icons.clear),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: Get.back,
+            child: const Text("取消"),
+          ),
+          TextButton(
+            onPressed: () => Get.back(result: textController.text),
+            child: const Text("保存"),
+          ),
+        ],
+      ),
+    );
+    textController.dispose();
     if (input == null || input.trim().isEmpty) {
       return;
     }
-    var value = DouyuAccountService.parseAuth(input);
+    final value = DouyuAccountService.parseAuth(input);
     if (value.isEmpty) {
       SmartDialog.showToast("未识别到 dy_auth，请检查输入内容");
       return;
     }
-    DouyuAccountService.instance.setAuth(value);
+    service.setAuth(value);
     SmartDialog.showToast("斗鱼授权已保存");
     // 保存后异步校验一次，结果体现在账号页副标题上（不阻塞操作）
-    DouyuAccountService.instance.verify().then((verdict) {
+    service.verify().then((verdict) {
       if (verdict == false) {
         SmartDialog.showToast("该 dy_auth 校验未通过，可能已失效");
       } else if (verdict == true) {
