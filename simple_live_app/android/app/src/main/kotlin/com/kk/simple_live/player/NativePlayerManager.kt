@@ -1176,6 +1176,11 @@ class NativePlayerManager private constructor() {
                 videoHeight = videoSize.height
                 videoAspect = newAspect.toDouble()
 
+                // 小窗直接铺满 TextureView，必须同步窗口比例；首帧回查尺寸时也要执行，
+                // 因为新源尺寸可能已在首帧之前缓存，此时 sizeChanged 已经是 false。
+                if (videoSizeReadyForSource) {
+                    floatingWindow?.updateVideoAspectRatio(newAspect)
+                }
                 if (videoSizeReadyForSource && (sizeChanged || aspectChanged)) {
                     // Media3 自行布局原生 PlayerView；尺寸变化不手动重绑输出。
                     emit(

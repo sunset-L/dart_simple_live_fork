@@ -339,6 +339,9 @@ class FloatingPlayerWindow(
     private var baseWidthPx: Int = 0
     private var baseHeightPx: Int = 0
 
+    /** 最近已应用的视频显示比例；与用户缩放产生的整数尺寸分开保存。 */
+    private var videoAspectRatio: Double = 0.0
+
     /** 是否处于「横向占满」模式 */
     private var isFullWidth: Boolean = false
 
@@ -407,6 +410,7 @@ class FloatingPlayerWindow(
             baseWidthPx = w
             baseHeightPx = h
         }
+        videoAspectRatio = ratio.toDouble()
         isFullWidth = false
         dockedSide = if (dockEnabled) rememberedDockSide else null
 
@@ -2191,26 +2195,26 @@ class FloatingPlayerWindow(
         danmakuView?.clearAll()
     }
 
-    fun updateSize(width: Int, height: Int) {
+    /** 新直播首帧就绪或显示比例变化时，保留用户宽度并同步小窗比例。 */
+    fun updateVideoAspectRatio(ratio: Double) {
+        if (!isShowing || !ratio.isFinite() || ratio <= 0.0 ||
+            abs(videoAspectRatio - ratio) <= 0.0001) {
+            return
+        }
         val lp = params ?: return
         val view = rootView ?: return
         cancelSnapAnimation()
         cancelPendingLayoutUpdate()
-        val w = (width * density).toInt()
-        val h = (height * density).toInt()
-        // 用户双指缩放过就以那次为准：这里只是「按新视频比例重算高度」，
-        // 不能把宽度也一起打回调用方给的默认值，否则缩放白做了。
-        val ratio = if (h > 0) w.toFloat() / h.toFloat() else 16f / 9f
-        val restored = rememberedWidthPx?.let { fitWidth(it) }
-        if (restored != null && ratio > 0f) {
-            baseWidthPx = restored
-            baseHeightPx = (restored / ratio).toInt().coerceAtLeast(1)
-        } else {
-            baseWidthPx = w
-            baseHeightPx = h
-        }
+        videoAspectRatio = ratio
+        // 保留双指缩放记住的宽度；竖屏流受屏幕高度限制后，再切横屏仍能恢复。
+        baseWidthPx = rememberedWidthPx?.let { fitWidth(it) } ?: baseWidthPx.coerceAtLeast(1)
+        baseHeightPx = (baseWidthPx / ratio).roundToInt().coerceAtLeast(1)
         fitBaseSizeIntoScreen()
-        if (!isFullWidth) {
+        if (isFullWidth) {
+            // 放大状态也必须按新比例同时更新宽高，竖屏时以可用高度为上限。
+            lp.width = min(maxWindowWidth(), (maxWindowHeight() * ratio).toInt()).coerceAtLeast(1)
+            lp.height = (lp.width / ratio).roundToInt().coerceIn(1, maxWindowHeight())
+        } else {
             lp.width = baseWidthPx
             lp.height = baseHeightPx
         }
