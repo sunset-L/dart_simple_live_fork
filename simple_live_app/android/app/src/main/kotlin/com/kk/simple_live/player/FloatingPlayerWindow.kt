@@ -6,6 +6,7 @@ import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -42,6 +43,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ProgressBar
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -247,6 +249,7 @@ class FloatingPlayerWindow(
     private var cornerRadiusDp = 0f
     private var dockEnabled = true
     private var closeButton: ImageView? = null
+    private var loadingView: FrameLayout? = null
     private var dockHandle: ImageView? = null
     private var dockedSide: DockSide? = null
         set(value) {
@@ -535,6 +538,24 @@ class FloatingPlayerWindow(
         )
         container.addView(danmaku, danmakuLp)
         danmakuView = danmaku
+
+        // 从请求房间资料开始显示，覆盖旧画面；不拦截小窗原有手势。
+        val loading = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+            contentDescription = "正在加载直播"
+        }
+        val spinner = ProgressBar(context).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+        }
+        val spinnerSize = (28 * density).roundToInt()
+        loading.addView(spinner, FrameLayout.LayoutParams(
+            spinnerSize, spinnerSize, Gravity.CENTER,
+        ))
+        container.addView(loading, FrameLayout.LayoutParams(-1, -1))
+        loadingView = loading
 
         // 关闭按钮：只有一个灰白色的叉，无底色
         val closeBtn = ImageView(context).apply {
@@ -1262,6 +1283,16 @@ class FloatingPlayerWindow(
         dockedSide = side
         updateDockHandle(animate = true)
         animateTo(lp, dockX(lp, side), dockY(lp), DOCK_ANIM_DURATION, DecelerateInterpolator(1.6f))
+    }
+
+    fun setLoading(loading: Boolean) {
+        loadingView?.visibility = if (loading) View.VISIBLE else View.GONE
+    }
+
+    /** 列表选择主播时展开小窗，不触发回到播放页的点击事件。 */
+    fun expandForRoomSelection() {
+        cancelPendingSingleTap()
+        restoreDockedWindow(animate = false)
     }
 
     private fun restoreDockedWindow(animate: Boolean = true) {
@@ -2080,6 +2111,7 @@ class FloatingPlayerWindow(
         }
         rootView = null
         closeButton = null
+        loadingView = null
         dockHandle = null
         dockedSide = null
         danmakuView = null

@@ -51,12 +51,10 @@ input[type="checkbox"]:not([class*="ant-"]) {
   height: 18px;
   accent-color: var(--primary);
 }
-.word-list span,
-.tag-manage button {
+.word-list span {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.tag-list,
 .filter-bar .tabs {
   max-width: 100%;
   overflow-x: auto;
@@ -593,12 +591,6 @@ nav button.active {
   height: 14px;
   object-fit: contain;
 }
-.live-card-tag {
-  padding: 3px 5px;
-  border-radius: 3px;
-  background: var(--surface-soft);
-  overflow-wrap: anywhere;
-}
 .live-card-meta time {
   flex-basis: 100%;
   overflow-wrap: anywhere;
@@ -707,23 +699,6 @@ nav button.active {
   border-bottom-color: var(--primary);
   font-weight: 600;
 }
-.tag-list {
-  display: flex;
-  gap: 7px;
-  overflow: auto;
-}
-.tag-list button {
-  color: var(--muted);
-  background: var(--surface-soft);
-  padding: 6px 10px;
-  border-radius: 4px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.tag-list button.selected {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
 .follow-status {
   display: inline-flex;
   align-items: center;
@@ -738,24 +713,6 @@ nav button.active {
 }
 .follow-status.is-error {
   color: var(--danger);
-}
-.tag-manage {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 28px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.tag-manage button:not(.ant-btn) {
-  display: inline-flex;
-  gap: 5px;
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  border-radius: 4px;
-  font-size: 12px;
 }
 .mine-hero {
   display: flex;
@@ -1182,9 +1139,6 @@ nav button.active {
   .filter-bar {
     display: block;
   }
-  .tag-list {
-    margin-top: 9px;
-  }
   .form-grid {
     grid-template-columns: 1fr;
     gap: 0;
@@ -1253,11 +1207,6 @@ nav button.active {
 .ant-select,
 .ant-tag {
   letter-spacing: 0;
-}
-.tag-list .ant-tag {
-  margin: 0;
-  padding: 4px 10px;
-  white-space: nowrap;
 }
 .word-list .ant-tag {
   display: inline-flex;

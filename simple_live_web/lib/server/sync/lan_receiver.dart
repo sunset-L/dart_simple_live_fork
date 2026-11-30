@@ -186,8 +186,6 @@ class LanSyncReceiver {
     switch (path) {
       case '/sync/follow':
         return _receiveLibrary('follows', payload, overlay);
-      case '/sync/tag':
-        return _receiveLibrary('tags', payload, overlay);
       case '/sync/history':
         return _receiveLibrary('histories', payload, overlay);
       case '/sync/blocked_word':
@@ -208,7 +206,6 @@ class LanSyncReceiver {
   ) async {
     final normalized = validateLibrary({
       'follows': field == 'follows' ? payload : <Object?>[],
-      'tags': field == 'tags' ? payload : <Object?>[],
       'histories': field == 'histories' ? payload : <Object?>[],
       'blocked': field == 'blocked' ? payload : <Object?>[],
     });
@@ -222,8 +219,6 @@ class LanSyncReceiver {
 
     if (field == 'follows') {
       next[field] = overlay ? incoming : _mergeById(oldData[field], incoming);
-    } else if (field == 'tags') {
-      next[field] = overlay ? incoming : _mergeTags(oldData[field], incoming);
     } else if (field == 'histories') {
       next[field] = overlay
           ? incoming
@@ -250,30 +245,6 @@ class LanSyncReceiver {
     };
     for (final item in incoming.cast<Map<String, dynamic>>()) {
       merged[item['id'] as String] = item;
-    }
-    return merged.values.toList();
-  }
-
-  List<Map<String, dynamic>> _mergeTags(
-    Object? current,
-    List<dynamic> incoming,
-  ) {
-    final merged = <String, Map<String, dynamic>>{
-      for (final item in (current as List).cast<Map<String, dynamic>>())
-        item['id'] as String: item,
-    };
-    for (final item in incoming.cast<Map<String, dynamic>>()) {
-      final id = item['id'] as String;
-      final old = merged[id];
-      merged[id] = old == null
-          ? item
-          : {
-              ...item,
-              'userId': {
-                ...(old['userId'] as List).cast<String>(),
-                ...(item['userId'] as List).cast<String>(),
-              }.toSet().toList(),
-            };
     }
     return merged.values.toList();
   }

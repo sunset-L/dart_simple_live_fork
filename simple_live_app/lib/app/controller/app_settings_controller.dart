@@ -44,6 +44,8 @@ class AppSettingsController extends GetxController {
 
     floatingWindowEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowEnable, true);
+    floatingWindowTakeOverNewRoom.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kFloatingWindowTakeOverNewRoom, true);
     floatingWindowCornerRadius.value = LocalStorageService.instance
         .getValue<num>(LocalStorageService.kFloatingWindowCornerRadius, 0)
         .toInt()
@@ -311,6 +313,13 @@ class AppSettingsController extends GetxController {
     LocalStorageService.instance
         .setValue(LocalStorageService.kFloatingWindowEnable, value);
     syncFloatingWindowSettings();
+  }
+
+  var floatingWindowTakeOverNewRoom = true.obs;
+  void setFloatingWindowTakeOverNewRoom(bool value) {
+    floatingWindowTakeOverNewRoom.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kFloatingWindowTakeOverNewRoom, value);
   }
 
   var floatingWindowCornerRadius = 0.obs;

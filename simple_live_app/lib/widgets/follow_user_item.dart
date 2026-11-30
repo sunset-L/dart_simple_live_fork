@@ -104,9 +104,8 @@ class FollowUserItem extends StatelessWidget {
           : (onRemove == null
               ? null
               : IconButton(
-                  onPressed: () {
-                    onRemove?.call();
-                  },
+                  tooltip: '取消关注',
+                  onPressed: onRemove,
                   icon: const Icon(Remix.dislike_line),
                 )),
       onTap: onTap,

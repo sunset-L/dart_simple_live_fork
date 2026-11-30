@@ -78,6 +78,7 @@ class NativePlayerManager private constructor() {
      * 所以房间里必须由原生侧保管，Dart 启动后再读回去。
      */
     private var floatingSiteId: String? = null
+    private var floatingRoomRevision = 0
     private var floatingRoomId: String? = null
 
     /**
@@ -650,6 +651,60 @@ class NativePlayerManager private constructor() {
                 result.success(true)
             }
 
+            // 换房保留小窗和 Surface，只停止、清空旧房间的媒体源。
+            "selectFloatingRoom" -> {
+                val args = arguments as? Map<*, *>
+                val siteId = args?.get("siteId") as? String
+                val roomId = args?.get("roomId") as? String
+                if (siteId.isNullOrEmpty() || roomId.isNullOrEmpty()) {
+                    result.error("bad_args", "直播间信息为空", null)
+                    return
+                }
+                if (returningFromFloating || (!isFloatingVisible() &&
+                    (args?.get("createIfNeeded") != true || !enterFloating(240, 135)))) {
+                    result.success(null)
+                    return
+                }
+                floatingWindow?.expandForRoomSelection()
+                if (args?.get("keepCurrent") == true && floatingSiteId == siteId &&
+                    floatingRoomId == roomId && hasActiveStream()) {
+                    result.success(-1)
+                    return
+                }
+                floatingRoomRevision++
+                stop()
+                floatingWindow?.clearDanmaku()
+                floatingWindow?.setLoading(true)
+                floatingSiteId = siteId
+                floatingRoomId = roomId
+                result.success(floatingRoomRevision)
+            }
+
+            "finishFloatingRoomLoading" -> {
+                val args = arguments as? Map<*, *>
+                val revision = (args?.get("revision") as? Number)?.toInt()
+                if (revision == floatingRoomRevision) floatingWindow?.setLoading(false)
+                result.success(true)
+            }
+
+            "openFloatingRoom" -> {
+                val args = arguments as? Map<*, *>
+                val revision = (args?.get("revision") as? Number)?.toInt()
+                if (revision != floatingRoomRevision || !isFloatingVisible() || returningFromFloating) {
+                    result.success(false)
+                    return
+                }
+                val url = args?.get("url") as? String
+                if (url.isNullOrEmpty()) {
+                    result.error("bad_args", "播放地址为空", null)
+                    return
+                }
+                val headers = (args?.get("headers") as? Map<*, *>)?.entries
+                    ?.associate { it.key.toString() to it.value.toString() }
+                open(url, headers, forceReload = true)
+                result.success(true)
+            }
+
             // 原生播放器当前是否还有可用的流（用于判断能否直接接管而不是重新取流）
             "hasActiveStream" -> result.success(hasActiveStream())
 
@@ -973,12 +1028,19 @@ class NativePlayerManager private constructor() {
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_BUFFERING -> emit("buffering", mapOf("value" to true))
+                    Player.STATE_BUFFERING -> {
+                        floatingWindow?.setLoading(true)
+                        emit("buffering", mapOf("value" to true))
+                    }
                     Player.STATE_READY -> {
+                        floatingWindow?.setLoading(false)
                         emit("buffering", mapOf("value" to false))
                         emit("playing", mapOf("value" to exoPlayer.isPlaying))
                     }
-                    Player.STATE_ENDED -> emit("completed")
+                    Player.STATE_ENDED -> {
+                        floatingWindow?.setLoading(false)
+                        emit("completed")
+                    }
                     Player.STATE_IDLE -> {}
                 }
             }
@@ -989,6 +1051,7 @@ class NativePlayerManager private constructor() {
 
             override fun onPlayerError(error: PlaybackException) {
                 hasError = true
+                floatingWindow?.setLoading(false)
                 emit(
                     "error",
                     mapOf("value" to (error.errorCodeName + ": " + (error.message ?: "")))
@@ -1468,6 +1531,7 @@ class NativePlayerManager private constructor() {
     }
 
     private fun stop() {
+        floatingWindow?.setLoading(false)
         // 明确停止/换房才清旧画面，普通切线仍保留当前帧。
         fullscreenView?.setKeepContentOnPlayerReset(false)
         player?.stop()
@@ -1479,6 +1543,8 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        floatingRoomRevision++
+        floatingWindow?.setLoading(false)
         onFloatingDockStateChanged(false, animate = false)
         playbackVolume = 1f
         floatingReturnListener?.let { player?.removeListener(it) }
@@ -1577,6 +1643,7 @@ class NativePlayerManager private constructor() {
     }
 
     private fun exitFloating(handoverToPage: Boolean = false) {
+        floatingRoomRevision++
         if (!handoverToPage) { finishFloatingReturn(); return }
         if (!isFloatingVisible()) { isFloating = false; return }
         if (returningFromFloating) return
@@ -1664,6 +1731,9 @@ class NativePlayerManager private constructor() {
 
     /** 点击悬浮窗：先发事件让 Dart 侧准备，再把 App 拉回前台 */
     fun onFloatingTap() {
+        floatingWindow?.setLoading(false)
+        // 先拒绝尚未送达的换房取流结果，再通知 Dart 接管当前选中的房间。
+        floatingRoomRevision++
         onPrepareFloatingReturn?.invoke()
         // 没有监听者时（引擎已销毁）先记下来，等 Dart 侧订阅时补发。
         // 否则这次点击会彻底丢失，表现为「点小窗回不到播放页」。

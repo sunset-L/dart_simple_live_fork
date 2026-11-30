@@ -1,9 +1,13 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/routes/route_path.dart';
+import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/danmaku_shielder.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 import 'package:simple_live_app/app/sites.dart';
@@ -34,6 +38,9 @@ class FloatingSession {
 
   // 小窗重新绑定、接管或关闭后，异步任务必须丢弃旧会话结果。
   int _sessionRevision = 0;
+  int _roomSelectionRevision = 0;
+  LiveRequestScope _requests = LiveRequestScope();
+  bool _switchingRoom = false;
   int? _refreshingRevision;
   int _danmakuRevision = 0;
   bool _startingDanmaku = false;
@@ -67,6 +74,9 @@ class FloatingSession {
   int get lineCount => _lineCount;
 
   Future<void> Function()? onRefreshUrl;
+
+  /// 页面仍存活时，按实际目标房间接管小窗，不能沿用旧页面的主播。
+  Future<bool> Function(Site site, String roomId)? onRestoreRoomPage;
 
   Timer? _healthTimer;
   int _stalledCount = 0;
@@ -133,8 +143,8 @@ class FloatingSession {
       final actual = await native.getCurrentUrl();
       if (!isCurrent()) return;
       if (actual != null && actual.isNotEmpty) _lineUrl = actual;
-      final detail =
-          await targetSite.liveSite.getRoomDetail(roomId: targetRoomId);
+      final detail = await _requests
+          .run(() => targetSite.liveSite.getRoomDetail(roomId: targetRoomId));
       if (!isCurrent()) return;
       if (!detail.status) {
         _stopHealthCheck();
@@ -144,8 +154,8 @@ class FloatingSession {
       }
       var quality = _quality;
       if (quality == null) {
-        final qualities =
-            await targetSite.liveSite.getPlayQualites(detail: detail);
+        final qualities = await _requests
+            .run(() => targetSite.liveSite.getPlayQualites(detail: detail));
         if (!isCurrent()) return;
         // 引擎重建后通过实际地址找回档位，不擅自切到另一画质。
         final matches = qualities.where((item) =>
@@ -156,8 +166,9 @@ class FloatingSession {
         quality = matches.first;
       }
       final fetchedAt = DateTime.now();
-      final playUrl = await targetSite.liveSite
-          .getPlayUrls(detail: detail, quality: quality);
+      final selectedQuality = quality;
+      final playUrl = await _requests.run(() => targetSite.liveSite
+          .getPlayUrls(detail: detail, quality: selectedQuality));
       if (!isCurrent()) return;
       if (playUrl.urls.isEmpty) throw StateError("直播地址为空");
       final oldUri = Uri.tryParse(_lineUrl);
@@ -596,7 +607,7 @@ class FloatingSession {
         return;
       }
       Log.d("恢复小窗会话：$siteId / $roomId");
-      _sessionRevision++;
+      _invalidateSessionRequests();
       _site = targetSite;
       _roomId = roomId;
       isFloating.value = true;
@@ -619,11 +630,12 @@ class FloatingSession {
   /// 这是用户明确要求的「不加载弹幕任何数据」。
   Future<void> _restoreDanmaku(Site site, String roomId) async {
     final revision = _sessionRevision;
-    if (_danmakuActive) {
+    if (_danmakuActive || _switchingRoom) {
       return;
     }
     try {
-      final detail = await site.liveSite.getRoomDetail(roomId: roomId);
+      final detail = await _requests
+          .run(() => site.liveSite.getRoomDetail(roomId: roomId));
       if (revision != _sessionRevision || !isFloating.value) {
         // 请求期间用户已经关掉了小窗，不必再连
         return;
@@ -645,7 +657,7 @@ class FloatingSession {
     DateTime? urlFetchedAt,
     dynamic danmakuData,
   }) {
-    _sessionRevision++;
+    _invalidateSessionRequests();
     _site = site;
     _roomId = roomId;
     // 记住清晰度：小窗续期时要按同一画质重新取流，
@@ -677,6 +689,230 @@ class FloatingSession {
         .catchError((e) {
       Log.logPrint(e);
     });
+  }
+
+  /// 使旧请求立即退出，并取消其内部尚未完成的 HTTP 请求。
+  void _invalidateSessionRequests() {
+    _sessionRevision++;
+    _roomSelectionRevision++;
+    _requests.cancel();
+    _requests = LiveRequestScope();
+    _switchingRoom = false;
+  }
+
+  /// 改为进入播放页时，也要取消尚在权限检查或取流中的长按选择。
+  void cancelPendingRoomSelection() {
+    if (_switchingRoom) {
+      _invalidateSessionRequests();
+    } else {
+      _roomSelectionRevision++;
+    }
+  }
+
+  /// 主播列表的统一入口：有小窗时直接换房，不创建播放页。
+  /// 长按时允许新建小窗，不受「小窗接管新主播」开关影响。
+  /// 返回 true 表示本次点击已由小窗处理（包括加载失败或被后续点击取代）。
+  Future<bool> playInFloating(
+    Site site,
+    String roomId, {
+    bool createIfNeeded = false,
+  }) async {
+    var selection = ++_roomSelectionRevision;
+    var revision = _sessionRevision;
+    final native = NativePlayerBridge.instance;
+    bool floating;
+    try {
+      floating = await native.isFloating();
+    } catch (e) {
+      Log.logPrint(e);
+      floating = isFloating.value;
+    }
+    if (selection != _roomSelectionRevision || revision != _sessionRevision) {
+      return true;
+    }
+    if (!floating && !createIfNeeded) {
+      if (isFloating.value) clear();
+      return false;
+    }
+
+    try {
+      if (!floating) {
+        if (await native.isTvDevice()) return false;
+        if (selection != _roomSelectionRevision ||
+            revision != _sessionRevision) {
+          return true;
+        }
+        final settings = AppSettingsController.instance;
+        if (!settings.floatingWindowEnable.value) {
+          SmartDialog.showToast('请先在小窗设置中启用小窗');
+          return true;
+        }
+        final permission = await native.hasOverlayPermission();
+        if (selection != _roomSelectionRevision ||
+            revision != _sessionRevision) {
+          return true;
+        }
+        if (!permission) {
+          SmartDialog.showToast('请先授予悬浮窗权限，授权后长按主播即可小窗观看');
+          await native.requestOverlayPermission();
+          return true;
+        }
+        await settings.syncFloatingWindowSettings();
+        if (selection != _roomSelectionRevision ||
+            revision != _sessionRevision ||
+            !settings.floatingWindowEnable.value) {
+          return true;
+        }
+      }
+      int? nativeRevision;
+      if (floating &&
+          isSameRoom(site, roomId) &&
+          !_switchingRoom &&
+          _lineUrl.isNotEmpty) {
+        nativeRevision = await native.selectFloatingRoom(
+          siteId: site.id,
+          roomId: roomId,
+          keepCurrent: true,
+        );
+        if (selection != _roomSelectionRevision ||
+            revision != _sessionRevision) {
+          return true;
+        }
+        // 同一房间的流仍可用：只展开小窗，不重复取流。
+        if (nativeRevision == -1) return true;
+        if (nativeRevision == null) return true;
+      }
+
+      _invalidateSessionRequests();
+      revision = _sessionRevision;
+      selection = _roomSelectionRevision;
+      final requests = _requests;
+      bool isCurrent() =>
+          revision == _sessionRevision &&
+          selection == _roomSelectionRevision &&
+          isFloating.value &&
+          !requests.isCancelled;
+      _switchingRoom = true;
+      restoredFromFloating = false;
+      onRefreshUrl = null;
+      _stopHealthCheck();
+      _stopRefreshTimer();
+      _stablePlaybackTimer?.cancel();
+      _quality = null;
+      _lineIndex = 0;
+      _lineCount = 1;
+      _lineUrl = '';
+      _playUrls = [];
+      _urlFetchedAt = null;
+      _selfRefreshFailures = 0;
+      _failedLines.clear();
+      // 在任何 await 前更新目标，加载中点击小窗也只能进入新房间。
+      _site = site;
+      _roomId = roomId;
+      isFloating.value = true;
+      final stoppedDanmaku = stopDanmaku();
+      var sourceOpened = false;
+      try {
+        nativeRevision ??= await native.selectFloatingRoom(
+          siteId: site.id,
+          roomId: roomId,
+          createIfNeeded: createIfNeeded,
+        );
+        if (!isCurrent()) return true;
+        if (nativeRevision == null) {
+          clear();
+          if (createIfNeeded) SmartDialog.showToast('悬浮窗启动失败');
+          return true;
+        }
+        final sourceRevision = nativeRevision;
+        await stoppedDanmaku;
+        if (!isCurrent()) return true;
+        await requests.run(() async {
+          final detail = await site.liveSite.getRoomDetail(roomId: roomId);
+          if (!isCurrent()) return;
+          if (!detail.status && !detail.isRecord) {
+            SmartDialog.showToast('当前主播未开播');
+            return;
+          }
+          final qualities = await site.liveSite.getPlayQualites(detail: detail);
+          if (!isCurrent()) return;
+          if (qualities.isEmpty) throw StateError('当前直播没有可用画质');
+          final settings = AppSettingsController.instance;
+          var level = settings.qualityLevel.value;
+          try {
+            final connectivity = await Connectivity().checkConnectivity();
+            if (connectivity.first == ConnectivityResult.mobile) {
+              level = settings.qualityLevelCellular.value;
+            }
+          } catch (e) {
+            Log.logPrint(e);
+          }
+          if (!isCurrent()) return;
+          final index = level == 2
+              ? 0
+              : level == 0
+                  ? qualities.length - 1
+                  : qualities.length ~/ 2;
+          final quality = qualities[index];
+          final playUrl =
+              await site.liveSite.getPlayUrls(detail: detail, quality: quality);
+          if (!isCurrent()) return;
+          if (playUrl.urls.isEmpty) throw StateError('直播地址为空');
+          var url = playUrl.urls.first;
+          if (settings.playerForceHttps.value) {
+            url = url.replaceFirst('http://', 'https://');
+          }
+          final opened = await native.openFloatingRoom(
+            sourceRevision,
+            url,
+            headers: playUrl.headers,
+          );
+          sourceOpened = opened;
+          if (!isCurrent() || !opened) return;
+          updatePlaybackMetadata(
+            quality: quality,
+            lineIndex: 0,
+            lineCount: playUrl.urls.length,
+            playUrl: url,
+            playUrls: playUrl.urls,
+            urlFetchedAt: DateTime.now(),
+          );
+          _startHealthCheck();
+          // 不等待 WebSocket 握手；stopDanmaku 的代次检查负责释放过期连接。
+          unawaited(startDanmakuIfEnabled(detail.danmakuData));
+          final id = '${site.id}_$roomId';
+          final history = DBService.instance.getHistory(id) ??
+              History(
+                id: id,
+                roomId: roomId,
+                siteId: site.id,
+                userName: detail.userName,
+                face: detail.userAvatar,
+                updateTime: DateTime.now(),
+              );
+          history.updateTime = DateTime.now();
+          DBService.instance.addOrUpdateHistory(history);
+        });
+      } finally {
+        if (revision == _sessionRevision) {
+          _switchingRoom = false;
+          if (!sourceOpened && nativeRevision != null) {
+            await native
+                .finishFloatingRoomLoading(nativeRevision)
+                .catchError((e) => Log.logPrint(e));
+          }
+        }
+      }
+    } catch (e) {
+      // 旧请求失败不能提示错误，更不能释放后来已经打开的新房间。
+      if (revision == _sessionRevision &&
+          selection == _roomSelectionRevision &&
+          (isFloating.value || createIfNeeded)) {
+        Log.logPrint(e);
+        SmartDialog.showToast('小窗切换失败，请重新选择主播');
+      }
+    }
+    return true;
   }
 
   /// 当前小窗播放的是否就是指定房间
@@ -741,7 +977,7 @@ class FloatingSession {
   /// **不动播放器**。播放器实例、解码器、网络流都保持存活，
   /// 页面直接接管画面，用户完全感知不到重新加载。
   Future<void> detachKeepAlive() async {
-    _sessionRevision++;
+    _invalidateSessionRequests();
     isFloating.value = false;
     restoredFromFloating = false;
     // 停止小窗期间的健康检查：回到页面后由页面的 checkHealth 接手，
@@ -757,7 +993,7 @@ class FloatingSession {
   }
 
   void clear() {
-    _sessionRevision++;
+    _invalidateSessionRequests();
     isFloating.value = false;
     _quality = null;
     _lineIndex = 0;
@@ -779,6 +1015,8 @@ class FloatingSession {
 
   /// 轻点小窗：回到直播页
   void _onTap() async {
+    // 加载中回到播放页也要取消小窗取流，避免与页面的新请求争抢播放器。
+    _invalidateSessionRequests();
     // 房间信息可能缺失（退到桌面再回来，Dart 侧是全新的），
     // 先尝试从原生侧补一次，否则下面会把点击直接丢掉，
     // 用户看到的就是「点小窗没反应」。
@@ -795,23 +1033,9 @@ class FloatingSession {
       return;
     }
 
-    // 已经把 App 拉回前台且正好停在同一个直播间：
-    // 只需要把画面输出从悬浮窗切回页内纹理，页面实例完全不动，
-    // 这样播放器与解码器全程无感知，是最理想的「无缝续播」。
+    // 页面可能仍停在进入小窗前的旧主播，由页面核对并接管实际目标房间。
     if (Get.currentRoute == RoutePath.kLiveRoomDetail &&
-        isSameRoom(targetSite, targetRoomId)) {
-      isFloating.value = false;
-      restoredFromFloating = false;
-      _stopHealthCheck();
-      _stopRefreshTimer();
-      // 小窗弹幕随小窗一起停。注意这里页面实例还在，
-      // 它自己的 liveDanmaku 一直是活的，不用也不会重连。
-      stopDanmaku().catchError((e) => Log.logPrint(e));
-      NativePlayerBridge.instance
-          .exitFloating(handoverToPage: true)
-          .catchError((e) {
-        Log.logPrint(e);
-      });
+        await onRestoreRoomPage?.call(targetSite, targetRoomId) == true) {
       return;
     }
 
@@ -922,6 +1146,7 @@ class FloatingSession {
   }
 
   void dispose() {
+    _invalidateSessionRequests();
     _stablePlaybackTimer?.cancel();
     _subscription?.cancel();
     _subscription = null;

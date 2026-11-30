@@ -9,7 +9,6 @@ import {
 } from "../../stores/libraryStorage";
 const filenames = {
   follows: "SimpleLive_follows.json",
-  tags: "SimpleLive_Tags.json",
   histories: "SimpleLive_histories.json",
   blocked: "SimpleLive_blocked_word.json",
 };
@@ -47,7 +46,7 @@ export function readArchive(bytes: Uint8Array): Archive {
 
 export function hasLibraryData(files: Archive, selection: Selection) {
   return (Object.keys(filenames) as (keyof typeof filenames)[]).some((key) =>
-    (key === "tags" ? selection.follows : selection[key]) && !!files[filenames[key]],
+    selection[key] && !!files[filenames[key]],
   );
 }
 
@@ -78,40 +77,19 @@ export function restore(
   const keys = Object.keys(filenames) as (keyof typeof filenames)[];
   let matched = false;
   for (const key of keys) {
-    const selected = key === "tags" ? selection.follows : selection[key];
+    const selected = selection[key];
     if (selected && files[filenames[key]]) {
       incoming[key] = record(JSON.parse(strFromU8(files[filenames[key]]))).data;
       matched = true;
     }
   }
   if (!matched) throw new Error("备份中没有所选类型的数据，未修改本地数据");
-  if (
-    selection.follows &&
-    !!files[filenames.follows] !== !!files[filenames.tags]
-  ) {
-    throw new Error("关注和标签文件必须同时存在，未修改本地数据");
-  }
   const parsed = validate(incoming);
   const result = structuredClone(current);
   if (selection.follows && files[filenames.follows]) {
     result.follows = replace
       ? parsed.follows
       : unique([...current.follows, ...parsed.follows]);
-    result.tags = replace
-      ? parsed.tags
-      : unique([
-          ...current.tags,
-          ...parsed.tags.map((tag) => ({
-            ...tag,
-            userId: [
-              ...new Set([
-                ...(current.tags.find((old) => old.id === tag.id)?.userId ??
-                  []),
-                ...tag.userId,
-              ]),
-            ],
-          })),
-        ]);
   }
   if (selection.histories && files[filenames.histories]) {
     const histories = replace ? [] : current.histories;
@@ -136,8 +114,10 @@ export function makeArchive(
   accounts: AccountCredentials = {},
 ): Uint8Array {
   const files = { ...base };
+  // 旧版备份中的标签文件不再回传，其余未选文件保持不变。
+  delete files["SimpleLive_Tags.json"];
   for (const key of Object.keys(filenames) as (keyof typeof filenames)[]) {
-    if (key === "tags" ? selection.follows : selection[key]) {
+    if (selection[key]) {
       files[filenames[key]] = strToU8(JSON.stringify({ data: data[key] }));
     }
   }

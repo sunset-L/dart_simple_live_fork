@@ -10,6 +10,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/sync_client_info_model.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
+import 'package:simple_live_app/services/floating_session.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -18,6 +19,8 @@ import 'package:simple_live_core/simple_live_core.dart';
 /// * 需要参数的页面都应使用此类
 /// * 如不需要参数，可以使用Get.toNamed
 class AppNavigator {
+  static int _roomEntryRevision = 0;
+
   /// 跳转至分类详情
   static void toCategoryDetail(
       {required Site site, required LiveSubCategory category}) {
@@ -31,7 +34,9 @@ class AppNavigator {
   static void toLiveRoomDetail({
     required Site site,
     required String roomId,
+    bool preferFloating = false,
   }) async {
+    final revision = ++_roomEntryRevision;
     if (site.id == Constant.kBiliBili &&
         !BiliBiliAccountService.instance.logined.value &&
         AppSettingsController.instance.bilibiliLoginTip.value) {
@@ -56,10 +61,25 @@ class AppNavigator {
       }
     }
 
+    if (revision != _roomEntryRevision) return;
+    final settings = AppSettingsController.instance;
+    if (Platform.isAndroid &&
+        (preferFloating || settings.floatingWindowTakeOverNewRoom.value) &&
+        await FloatingSession.instance.playInFloating(
+          site,
+          roomId,
+          createIfNeeded: preferFloating,
+        )) {
+      return;
+    }
+    if (revision != _roomEntryRevision) return;
+
     try {
       if (Platform.isAndroid) {
+        FloatingSession.instance.cancelPendingRoomSelection();
         await NativePlayerBridge.instance.preparePlayerEntry();
       }
+      if (revision != _roomEntryRevision) return;
       await Get.toNamed(
         RoutePath.kLiveRoomDetail,
         arguments: site,

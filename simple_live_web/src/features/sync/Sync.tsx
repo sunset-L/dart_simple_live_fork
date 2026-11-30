@@ -294,7 +294,6 @@ export function Sync({ active, data, commit, notify }: Props) {
       ...(selection.follows
         ? ([
             ["follow", data.follows, "关注"],
-            ["tag", data.tags, "标签"],
           ] as [string, unknown, string][])
         : []),
       ...(selection.histories
@@ -368,8 +367,8 @@ export function Sync({ active, data, commit, notify }: Props) {
               [
                 [
                   "follows",
-                  "关注与标签",
-                  `${data.follows.length} 位主播 · ${data.tags.length} 个标签`,
+                  "关注列表",
+                  `${data.follows.length} 位主播`,
                 ],
                 ["histories", "历史记录", `${data.histories.length} 条记录`],
                 ["blocked", "弹幕屏蔽词", `${data.blocked.length} 个屏蔽词`],

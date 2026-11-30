@@ -28,7 +28,6 @@ export function AddFollow({
             userName: userName.trim(),
             face: "",
             addTime: new Date().toISOString(),
-            tag: "全部",
           });
         }}
       >

@@ -5,23 +5,15 @@ export interface Follow {
   userName: string;
   face: string;
   addTime: string;
-  tag: string;
 }
 
-export interface History extends Omit<Follow, "addTime" | "tag"> {
+export interface History extends Omit<Follow, "addTime"> {
   updateTime: string;
-}
-
-export interface Tag {
-  id: string;
-  tag: string;
-  userId: string[];
 }
 
 export interface Library {
   follows: Follow[];
   histories: History[];
-  tags: Tag[];
   blocked: string[];
 }
 

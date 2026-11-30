@@ -3,7 +3,6 @@ import { get, post } from "../services/apiClient";
 export const emptyLibrary = (): Library => ({
   follows: [],
   histories: [],
-  tags: [],
   blocked: [],
 });
 
@@ -84,7 +83,6 @@ export function validate(value: unknown): Library {
         return {
           ...user(item),
           addTime: date(item.addTime),
-          tag: item.tag == null ? "全部" : text(item.tag, true),
         };
       }),
     ),
@@ -93,16 +91,6 @@ export function validate(value: unknown): Library {
         ...user(value),
         updateTime: date(record(value).updateTime),
       })),
-    ),
-    tags: unique(
-      list(data.tags).map((value) => {
-        const item = record(value);
-        return {
-          id: text(item.id),
-          tag: text(item.tag),
-          userId: list(item.userId).map((id) => text(id)),
-        };
-      }),
     ),
     blocked: [
       ...new Set(list(data.blocked).map((value) => text(value).trim())),
@@ -136,24 +124,9 @@ function mergeLegacy(server: Library, legacy: Library): Library {
     if (!current || Date.parse(item.updateTime) > Date.parse(current.updateTime))
       histories.set(item.id, item);
   }
-  const tags = [...server.tags];
-  const existingFollows = new Set(server.follows.map((item) => item.id));
-  for (const item of legacy.tags) {
-    const index = tags.findIndex(
-      (current) => current.id === item.id || current.tag === item.tag,
-    );
-    const userId = item.userId.filter((id) => !existingFollows.has(id));
-    if (index === -1) tags.push({ ...item, userId });
-    else
-      tags[index] = {
-        ...tags[index],
-        userId: [...new Set([...tags[index].userId, ...userId])],
-      };
-  }
   return validate({
     follows,
     histories: [...histories.values()],
-    tags,
     blocked: [...new Set([...server.blocked, ...legacy.blocked])],
   });
 }

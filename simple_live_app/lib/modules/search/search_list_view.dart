@@ -76,6 +76,11 @@ class SearchListView extends StatelessWidget {
                         ),
                       ],
                     ),
+                    onLongPress: () => AppNavigator.toLiveRoomDetail(
+                      site: controller.site,
+                      roomId: item.roomId,
+                      preferFloating: true,
+                    ),
                     onTap: () {
                       AppNavigator.toLiveRoomDetail(
                         site: controller.site,

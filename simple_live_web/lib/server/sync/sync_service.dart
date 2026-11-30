@@ -140,7 +140,6 @@ Future<Object> device(
   if (![
     'info',
     'follow',
-    'tag',
     'history',
     'blocked_word',
     'account/bilibili',

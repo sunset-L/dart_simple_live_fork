@@ -541,6 +541,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void onInit() {
     WidgetsBinding.instance.addObserver(this);
+    FloatingSession.instance.onRestoreRoomPage = _restoreRoomFromFloating;
     final cached = _floatingDetail;
     if (cached?.key == '${site.id}_$roomId' &&
         FloatingSession.instance.isSameRoom(site, roomId)) {
@@ -599,6 +600,41 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 避免后续 refreshRoom 等操作误走接管分支。
   bool _shouldAdoptStream = false;
 
+  /// 页面未销毁时，也必须按小窗当前的主播接管，不能只恢复旧页面画面。
+  Future<bool> _restoreRoomFromFloating(
+      Site targetSite, String targetRoomId) async {
+    if (_disposed || _closingLiveRoom) return false;
+    isBackground = false;
+    _backgroundPlaybackSuspended = false;
+    final session = FloatingSession.instance;
+    if (site.id != targetSite.id ||
+        roomId != targetRoomId ||
+        session.urlFetchedAt != _urlFetchedAt) {
+      resetRoom(targetSite, targetRoomId, fromFloating: true);
+      return true;
+    }
+    final active = await nativePlayer.hasActiveStream();
+    if (_disposed ||
+        _closingLiveRoom ||
+        !session.isFloating.value ||
+        !session.isSameRoom(targetSite, targetRoomId)) {
+      return true;
+    }
+    if (!active) {
+      resetRoom(targetSite, targetRoomId, fromFloating: true);
+      return true;
+    }
+    // 同一主播且流未变化时只交还输出，不重新加载详情和弹幕。
+    isFloating.value = false;
+    isPlayerHandedOver = false;
+    unawaited(session.detachKeepAlive());
+    unawaited(nativePlayer.exitFloating(handoverToPage: true).catchError((e) {
+      Log.logPrint(e);
+    }));
+    unawaited(_restorePlaybackWakelock());
+    return true;
+  }
+
   void _restoreFromFloating() async {
     // 先把状态与原生侧对齐。
     //
@@ -613,13 +649,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final sameRoom = FloatingSession.instance.hasSession &&
         FloatingSession.instance.isSameRoom(site, roomId);
 
-    // 只要小窗正在播同一房间，就属于「可以无损接管」的场景，
-    // 无论用户是点小窗回来还是主动点进这个主播的播放页。
-    if (FloatingSession.instance.isFloating.value && sameRoom) {
-      _shouldAdoptStream = true;
-    } else if (sameRoom) {
-      // 小窗标记已清但会话还在同一房间（例如小窗已被别处关闭），
-      // 只要原生播放器还活着，同样直接接管，避免无谓的重载。
+    // 加载中点击小窗时，新房间可能还没有流，必须走正常加载流程。
+    // 只有同房间的原生流仍可用时才允许无损接管。
+    if (sameRoom) {
       _shouldAdoptStream = await nativePlayer.hasActiveStream();
     }
 
@@ -2562,10 +2594,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  void resetRoom(Site site, String roomId) async {
+  void resetRoom(Site site, String roomId, {bool fromFloating = false}) async {
     if (_disposed ||
         _closingLiveRoom ||
-        (this.site == site && this.roomId == roomId)) {
+        (!fromFloating && this.site == site && this.roomId == roomId)) {
       return;
     }
 
@@ -2618,6 +2650,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _refreshingPlayUrl = false;
     mediaErrorRetryCount = 0;
     stopHealthCheck();
+
+    if (fromFloating) {
+      // 资料切到新主播后接管小窗现有流，不停止正在播放的新房间。
+      _restoreFromFloating();
+      return;
+    }
 
     // 停止播放
     await nativePlayer.exitFloating();
@@ -2727,6 +2765,10 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
   @override
   void onClose() {
     _disposed = true;
+    if (FloatingSession.instance.onRestoreRoomPage ==
+        _restoreRoomFromFloating) {
+      FloatingSession.instance.onRestoreRoomPage = null;
+    }
     _nativeRoomWorker?.dispose();
     _nativeFollowWorker?.dispose();
     _historyLiveStatus.dispose();

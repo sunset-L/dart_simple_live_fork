@@ -1,4 +1,5 @@
 import 'package:simple_live_core/src/common/core_error.dart';
+import 'package:simple_live_core/src/common/live_request_scope.dart';
 import 'package:dio/dio.dart';
 
 import 'custom_interceptor.dart';
@@ -45,7 +46,7 @@ class HttpClient {
           // 出错时也要把响应体读回来，否则拿不到服务端给出的具体原因
           receiveDataWhenStatusError: true,
         ),
-        cancelToken: cancel,
+        cancelToken: cancel ?? LiveRequestScope.currentCancelToken,
       );
       return result.data;
     } catch (e) {
@@ -137,7 +138,7 @@ class HttpClient {
           headers: header,
           receiveDataWhenStatusError: true,
         ),
-        cancelToken: cancel,
+        cancelToken: cancel ?? LiveRequestScope.currentCancelToken,
       );
       return result.data;
     } catch (e) {
@@ -170,10 +171,11 @@ class HttpClient {
           responseType: ResponseType.json,
           headers: header,
           receiveDataWhenStatusError: true,
-          contentType:
-              formUrlEncoded ? Headers.formUrlEncodedContentType : null,
+          contentType: formUrlEncoded
+              ? Headers.formUrlEncodedContentType
+              : null,
         ),
-        cancelToken: cancel,
+        cancelToken: cancel ?? LiveRequestScope.currentCancelToken,
       );
       return result.data;
     } catch (e) {
@@ -197,11 +199,8 @@ class HttpClient {
       var result = await dio.head(
         url,
         queryParameters: queryParameters,
-        options: Options(
-          headers: header,
-          receiveDataWhenStatusError: true,
-        ),
-        cancelToken: cancel,
+        options: Options(headers: header, receiveDataWhenStatusError: true),
+        cancelToken: cancel ?? LiveRequestScope.currentCancelToken,
       );
       return result;
     } catch (e) {

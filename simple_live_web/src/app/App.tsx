@@ -50,11 +50,6 @@ const Sync = lazy(() =>
     default: module.Sync,
   })),
 );
-const TagDialog = lazy(() =>
-  import("../features/follow/TagDialog").then((module) => ({
-    default: module.TagDialog,
-  })),
-);
 const AddFollow = lazy(() =>
   import("../features/follow/AddFollow").then((module) => ({
     default: module.AddFollow,
@@ -111,9 +106,7 @@ export function App() {
   );
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
-  const [editing, setEditing] = useState<Follow | null>(null);
   const [addFollow, setAddFollow] = useState(false);
-  const [tag, setTag] = useState("全部");
   const [filter, setFilter] = useState("all");
   const library = useRef(data);
   library.current = data;
@@ -229,64 +222,18 @@ export function App() {
                 userName: room.userName,
                 face: "face" in room ? room.face : "",
                 addTime: new Date().toISOString(),
-                tag: "全部",
               },
             ],
-        tags: exists
-          ? current.tags.map((item) => ({
-              ...item,
-              userId: item.userId.filter((user) => user !== id),
-            }))
-          : current.tags,
       });
       notify(exists ? "已取消关注" : "已添加关注");
       if (!exists && (!("face" in room) || needsFollowAvatar(room.face)))
         void hydrateFollowAvatar(room.siteId, room.roomId);
     });
   }
-  function saveTag(name: string) {
-    void change(async () => {
-      if (!editing) return;
-      const current = library.current;
-      if (!current.follows.some((item) => item.id === editing.id))
-        throw new Error("此主播已取消关注");
-      const tags = current.tags.map((item) => ({
-        ...item,
-        userId: item.userId.filter((id) => id !== editing.id),
-      }));
-      if (name !== "全部") {
-        const existing = tags.find((item) => item.tag === name);
-        if (existing) existing.userId.push(editing.id);
-        else
-          tags.push({
-            id: crypto.randomUUID(),
-            tag: name,
-            userId: [editing.id],
-          });
-      }
-      await commit({
-        ...current,
-        tags,
-        follows: current.follows.map((item) =>
-          item.id === editing.id ? { ...item, tag: name } : item,
-        ),
-      });
-      setEditing(null);
-    });
-  }
   const isCatalog = page === "home" || page === "category";
   const secondary = ["sync", "history", "blocked", "accounts"].includes(page);
   const activeNav =
     page === "history" ? historyParent : secondary ? "mine" : page;
-  const selectedTag = data.tags.some((item) => item.tag === tag) ? tag : "全部";
-  const following = data.follows.filter(
-    (user) =>
-      selectedTag === "全部" ||
-      user.tag === selectedTag ||
-      data.tags.some(
-        (item) => item.tag === selectedTag && item.userId.includes(user.id),
-      ),
-  );
 
   if (playbackMatch)
     return (
@@ -418,11 +365,8 @@ export function App() {
             <div hidden={page !== "follow"}>
             <FollowPage
               data={data}
-              following={following}
               filter={filter}
               setFilter={setFilter}
-              tag={selectedTag}
-              setTag={setTag}
               onFollow={toggleFollow}
               onRemoveHistory={(id) =>
                 change(() =>
@@ -441,20 +385,6 @@ export function App() {
               }
               onAdd={() => setAddFollow(true)}
               notify={notify}
-              onRemoveTag={(name) =>
-                change(async () => {
-                  const current = library.current;
-                  await commit({
-                    ...current,
-                    follows: current.follows.map((user) =>
-                      user.tag === name ? { ...user, tag: "全部" } : user,
-                    ),
-                    tags: current.tags.filter((item) => item.tag !== name),
-                  });
-                  setTag("全部");
-                })
-              }
-              onEdit={setEditing}
               active={page === "follow"}
             />
             </div>
@@ -510,16 +440,6 @@ export function App() {
           )}
         </Suspense>
       </main>
-      {editing && (
-        <Suspense fallback={null}>
-          <TagDialog
-            value={editing}
-            tags={data.tags.map((item) => item.tag)}
-            onClose={() => setEditing(null)}
-            onSave={saveTag}
-          />
-        </Suspense>
-      )}
       {addFollow && (
         <Suspense fallback={null}>
           <AddFollow

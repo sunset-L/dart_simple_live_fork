@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { App as AntApp, Button, Tooltip } from "antd";
-import { Clock3, Flame, Heart, Settings, Trash2 } from "lucide-react";
+import { Clock3, Flame, Heart, Trash2 } from "lucide-react";
 import { platforms } from "../app/platforms";
 import { openPlayback } from "../app/routes";
 import { Picture } from "./Picture";
@@ -19,11 +19,9 @@ export function LiveCard({
   status,
   statusError,
   showPlatform = true,
-  tag,
   time,
   followed,
   onFollow,
-  onEdit,
   onRemove,
   onOpen,
 }: {
@@ -37,11 +35,9 @@ export function LiveCard({
   status?: boolean | null;
   statusError?: string;
   showPlatform?: boolean;
-  tag?: string;
   time?: string;
   followed: boolean;
   onFollow: () => void;
-  onEdit?: () => void;
   onRemove?: () => void;
   onOpen?: () => void;
 }) {
@@ -150,17 +146,6 @@ export function LiveCard({
       <div className="live-card-body">
         <div className="live-card-heading">
           <strong title={title || userName}>{title || userName}</strong>
-          {onEdit && (
-            <Tooltip title="设置标签">
-              <Button
-                type="text"
-                className="live-card-action"
-                aria-label={`设置 ${userName} 的标签`}
-                onClick={onEdit}
-                icon={<Settings size={17} />}
-              />
-            </Tooltip>
-          )}
           <Tooltip title={followed ? "取消关注" : "添加关注"}>
             <Button
               type="text"
@@ -197,16 +182,13 @@ export function LiveCard({
             </Tooltip>
           )}
         </div>
-        {(showPlatform || (tag && tag !== "全部") || time) && (
+        {(showPlatform || time) && (
           <div className="live-card-meta">
             {showPlatform && (
               <span className="live-card-platform">
                 {platform && <img src={`/assets/${platform.logo}`} alt="" />}
                 {platform?.name ?? siteId}
               </span>
-            )}
-            {tag && tag !== "全部" && (
-              <span className="live-card-tag">{tag}</span>
             )}
             {time && (
               <time dateTime={time} title="观看时间">

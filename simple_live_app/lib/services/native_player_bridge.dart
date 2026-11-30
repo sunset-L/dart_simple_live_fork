@@ -621,6 +621,44 @@ class NativePlayerBridge {
         .invokeMethod("exitFloating", {'handoverToPage': handoverToPage});
   }
 
+  /// 选择小窗房间：保留窗口、展开贴边状态，并停止上一条加载中的流。
+  /// 返回原生选择序号，后续打开流时据此拒绝过期请求；-1 表示继续播放同房间。
+  Future<int?> selectFloatingRoom({
+    required String siteId,
+    required String roomId,
+    bool keepCurrent = false,
+    bool createIfNeeded = false,
+  }) =>
+      _method.invokeMethod<int>('selectFloatingRoom', {
+        'siteId': siteId,
+        'roomId': roomId,
+        'keepCurrent': keepCurrent,
+        'createIfNeeded': createIfNeeded,
+      });
+
+  /// 取流失败时结束对应换房的 loading，不影响后来的换房。
+  Future<void> finishFloatingRoomLoading(int revision) async {
+    await _method.invokeMethod('finishFloatingRoomLoading', {
+      'revision': revision,
+    });
+  }
+
+  Future<bool> openFloatingRoom(
+    int revision,
+    String url, {
+    Map<String, String>? headers,
+  }) async {
+    _ensureListening();
+    videoWidth = null;
+    videoHeight = null;
+    return await _method.invokeMethod<bool>('openFloatingRoom', {
+          'revision': revision,
+          'url': url,
+          'headers': headers,
+        }) ??
+        false;
+  }
+
   Future<bool> isFloating() async {
     final result = await _method.invokeMethod<bool>("isFloating");
     return result ?? false;

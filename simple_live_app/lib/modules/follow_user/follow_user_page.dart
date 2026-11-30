@@ -5,9 +5,6 @@ import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
-import 'package:simple_live_app/app/utils.dart';
-import 'package:simple_live_app/models/db/follow_user.dart';
-import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart';
 import 'package:simple_live_app/modules/mine/history/history_page.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
@@ -84,17 +81,6 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
-                    value: 4,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Remix.price_tag_line),
-                        AppStyle.hGap12,
-                        Text("标签管理"),
-                      ],
-                    ),
-                  ),
                 ];
               },
               onSelected: (value) {
@@ -106,8 +92,6 @@ class FollowUserPage extends GetView<FollowUserController> {
                   FollowService.instance.exportText();
                 } else if (value == 3) {
                   FollowService.instance.inputText();
-                } else if (value == 4) {
-                  showTagsManager();
                 }
               },
             );
@@ -148,20 +132,20 @@ class FollowUserPage extends GetView<FollowUserController> {
                       scrollDirection: Axis.horizontal,
                       child: Wrap(
                           spacing: 12,
-                          children: controller.pageTags.map((option) {
+                          children: controller.pageFilters.map((option) {
                             final selected =
                                 controller.filterMode.value.id == option.id;
                             return Builder(
                               key: ValueKey(option.id),
-                              builder: (tagContext) {
+                              builder: (filterContext) {
                                 if (selected) {
                                   WidgetsBinding.instance
                                       .addPostFrameCallback((_) {
-                                    if (tagContext.mounted &&
+                                    if (filterContext.mounted &&
                                         controller.filterMode.value.id ==
                                             option.id) {
                                       Scrollable.ensureVisible(
-                                        tagContext,
+                                        filterContext,
                                         alignment: 0.5,
                                         duration:
                                             const Duration(milliseconds: 200),
@@ -182,7 +166,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                                         : Colors.transparent,
                                   ),
                                   child: FilterButton(
-                                    text: option.tag,
+                                    text: option.label,
                                     selected: selected,
                                     onTap: () {
                                       controller.setFilterMode(option);
@@ -199,293 +183,70 @@ class FollowUserPage extends GetView<FollowUserController> {
             ),
           ),
           Expanded(
-            child: Obx(() {
-              final tags = controller.pageTags;
-              return NotificationListener<ScrollStartNotification>(
-                onNotification: (notification) {
-                  if (notification.metrics.axis == Axis.horizontal &&
-                      notification.dragDetails != null) {
-                    controller.onTagDragStarted();
-                  }
-                  return false;
+            child: NotificationListener<ScrollStartNotification>(
+              onNotification: (notification) {
+                if (notification.metrics.axis == Axis.horizontal &&
+                    notification.dragDetails != null) {
+                  controller.onFilterDragStarted();
+                }
+                return false;
+              },
+              child: PageView.builder(
+                key: const ValueKey('follow-filter-pager'),
+                controller: controller.filterPageController,
+                physics: const BouncingScrollPhysics(),
+                dragStartBehavior: DragStartBehavior.down,
+                allowImplicitScrolling: true,
+                itemCount: controller.pageFilters.length,
+                onPageChanged: controller.onFilterPageChanged,
+                findChildIndexCallback: (key) {
+                  final index = controller.pageFilters.indexWhere(
+                    (filter) =>
+                        key == ValueKey('follow-filter-page-${filter.id}'),
+                  );
+                  return index < 0 ? null : index;
                 },
-                child: PageView.builder(
-                  key: const ValueKey('follow-tag-pager'),
-                  controller: controller.tagPageController,
-                  physics: const BouncingScrollPhysics(),
-                  dragStartBehavior: DragStartBehavior.down,
-                  allowImplicitScrolling: true,
-                  itemCount: tags.length,
-                  onPageChanged: controller.onTagPageChanged,
-                  findChildIndexCallback: (key) {
-                    final index = tags.indexWhere(
-                      (tag) => key == ValueKey('follow-tag-page-${tag.id}'),
+                itemBuilder: (_, index) {
+                  final filter = controller.pageFilters[index];
+                  if (filter == FollowFilter.history) {
+                    return HistoryContent(
+                      key: ValueKey('follow-filter-page-${filter.id}'),
+                      controller: controller.historyController,
                     );
-                    return index < 0 ? null : index;
-                  },
-                  itemBuilder: (_, index) {
-                    final tag = tags[index];
-                    if (tag.id == controller.historyTag.id) {
-                      return HistoryContent(
-                        key: ValueKey('follow-tag-page-${tag.id}'),
-                        controller: controller.historyController,
-                      );
-                    }
-                    return _FollowTagPage(
-                      key: ValueKey('follow-tag-page-${tag.id}'),
-                      controller: controller,
-                      tag: tag,
-                      crossAxisCount: count,
-                      onSetTag: setFollowTagDialog,
-                    );
-                  },
-                ),
-              );
-            }),
+                  }
+                  return _FollowFilterPage(
+                    key: ValueKey('follow-filter-page-${filter.id}'),
+                    controller: controller,
+                    filter: filter,
+                    crossAxisCount: count,
+                  );
+                },
+              ),
+            ),
           ),
         ],
       ),
     );
   }
-
-  void setFollowTagDialog(FollowUser item) {
-    /// 控制单选ui
-    List<FollowUserTag> copiedList = [
-      controller.tagList.first,
-      ...controller.tagList.skip(3),
-    ];
-    Rx<FollowUserTag> checkTag =
-        controller.tagList.indexOf(controller.filterMode.value) < 3
-            ? copiedList.first.obs
-            : controller.filterMode.value.obs;
-    final ScrollController scrollController = ScrollController();
-    Get.dialog(
-      AlertDialog(
-        contentPadding: const EdgeInsets.all(16.0),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12.0),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 标题栏
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '设置标签',
-                  style: TextStyle(
-                    fontSize: 18,
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(
-                    Icons.check,
-                  ),
-                  onPressed: () {
-                    controller.setItemTag(item, checkTag.value);
-                    Get.back();
-                  },
-                ),
-              ],
-            ),
-            const Divider(),
-            Obx(
-              () {
-                int selectedIndex = copiedList.indexOf(checkTag.value);
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (selectedIndex >= 0) {
-                    scrollController.animateTo(
-                      selectedIndex * 60.0, // 假设每项高度为 60
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeInOut,
-                    );
-                  }
-                });
-                return SizedBox(
-                  height: 300,
-                  width: 300,
-                  child: RadioGroup(
-                    groupValue: checkTag.value,
-                    onChanged: (value) {
-                      checkTag.value = value!;
-                    },
-                    child: ListView.builder(
-                      controller: scrollController,
-                      itemCount: copiedList.length,
-                      itemBuilder: (context, index) {
-                        var tagItem = copiedList[index];
-                        return Container(
-                          decoration: BoxDecoration(
-                            border: Border(
-                              bottom: BorderSide(
-                                  color: Colors.grey.shade300, width: 1.0),
-                            ),
-                          ),
-                          child: RadioListTile<FollowUserTag>(
-                            title: Text(tagItem.tag),
-                            value: tagItem,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void showTagsManager() {
-    Utils.showBottomSheet(
-      title: '标签管理',
-      child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AppStyle.divider,
-            ListTile(
-              title: const Text("添加标签"),
-              leading: const Icon(Icons.add),
-              onTap: () {
-                editTagDialog("添加标签");
-              },
-            ),
-            AppStyle.divider,
-            // 列表内容
-            Expanded(
-              child: Obx(
-                () => ReorderableListView.builder(
-                  itemCount: controller.userTagList.length,
-                  itemBuilder: (context, index) {
-                    // 偏移
-                    FollowUserTag item = controller.userTagList[index];
-                    return ListTile(
-                      key: ValueKey(item.id),
-                      title: GestureDetector(
-                        child: Text(item.tag),
-                        onLongPress: () {
-                          {
-                            editTagDialog("修改标签", followUserTag: item);
-                          }
-                        },
-                      ),
-                      leading: IconButton(
-                        icon: const Icon(Icons.delete),
-                        onPressed: () {
-                          controller.removeTag(item);
-                        },
-                      ),
-                    );
-                  },
-                  onReorderItem: (int oldIndex, int newIndex) {
-                    controller.updateTagOrder(oldIndex, newIndex);
-                  },
-                ),
-              ),
-            ),
-          ]),
-    );
-  }
-
-  void editTagDialog(String title, {FollowUserTag? followUserTag}) {
-    final TextEditingController tagEditController =
-        TextEditingController(text: followUserTag?.tag);
-    bool upMode = title == "添加标签" ? true : false;
-    Get.dialog(
-      AlertDialog(
-        contentPadding: const EdgeInsets.all(16.0),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12.0),
-        ),
-        content: SingleChildScrollView(
-          padding: EdgeInsets.only(
-              bottom: MediaQuery.of(Get.context!).viewInsets.bottom),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 18,
-                ),
-              ),
-              TextField(
-                controller: tagEditController,
-                minLines: 1,
-                maxLines: 1,
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  contentPadding: AppStyle.edgeInsetsA12,
-                  enabledBorder: OutlineInputBorder(
-                    borderSide: BorderSide(
-                      color: Colors.grey.withAlpha(51),
-                    ),
-                  ),
-                ),
-                onSubmitted: (tag) {
-                  upMode
-                      ? controller.addTag(tagEditController.text)
-                      : controller.updateTagName(
-                          followUserTag!, tagEditController.text);
-                  Get.back();
-                },
-              ),
-              Container(
-                margin: AppStyle.edgeInsetsB4,
-                width: double.infinity,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: () {
-                        Get.back();
-                      },
-                      child: const Text('否'),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        upMode
-                            ? controller.addTag(tagEditController.text)
-                            : controller.updateTagName(
-                                followUserTag!, tagEditController.text);
-                        Get.back();
-                      },
-                      child: const Text('是'),
-                    ),
-                  ],
-                ),
-              )
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
-class _FollowTagPage extends StatefulWidget {
+class _FollowFilterPage extends StatefulWidget {
   final FollowUserController controller;
-  final FollowUserTag tag;
+  final FollowFilter filter;
   final int crossAxisCount;
-  final ValueChanged<FollowUser> onSetTag;
 
-  const _FollowTagPage({
+  const _FollowFilterPage({
     required this.controller,
-    required this.tag,
+    required this.filter,
     required this.crossAxisCount,
-    required this.onSetTag,
     required super.key,
   });
 
   @override
-  State<_FollowTagPage> createState() => _FollowTagPageState();
+  State<_FollowFilterPage> createState() => _FollowFilterPageState();
 }
 
-class _FollowTagPageState extends State<_FollowTagPage>
+class _FollowFilterPageState extends State<_FollowFilterPage>
     with AutomaticKeepAliveClientMixin {
   final ScrollController _scrollController = ScrollController();
   final _refreshKey = GlobalKey<RefreshIndicatorState>();
@@ -496,8 +257,8 @@ class _FollowTagPageState extends State<_FollowTagPage>
   @override
   void initState() {
     super.initState();
-    widget.controller.registerTagScrollAction(
-      widget.tag.id,
+    widget.controller.registerFilterScrollAction(
+      widget.filter,
       _scrollToTopOrRefresh,
     );
   }
@@ -519,7 +280,7 @@ class _FollowTagPageState extends State<_FollowTagPage>
 
   @override
   void dispose() {
-    widget.controller.unregisterTagScrollAction(widget.tag.id);
+    widget.controller.unregisterFilterScrollAction(widget.filter);
     _scrollController.dispose();
     super.dispose();
   }
@@ -528,7 +289,7 @@ class _FollowTagPageState extends State<_FollowTagPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Obx(() {
-      final users = widget.controller.usersForTag(widget.tag);
+      final users = widget.controller.usersForFilter(widget.filter);
       final hasError = widget.controller.pageError.value;
       final loading = widget.controller.pageLoadding.value;
       Widget content;
@@ -569,7 +330,13 @@ class _FollowTagPageState extends State<_FollowTagPage>
                 site: Sites.allSites[item.siteId]!,
                 roomId: item.roomId,
               ),
-              onLongPress: () => widget.onSetTag(item),
+              onLongPress: GetPlatform.isAndroid
+                  ? () => AppNavigator.toLiveRoomDetail(
+                        site: Sites.allSites[item.siteId]!,
+                        roomId: item.roomId,
+                        preferFloating: true,
+                      )
+                  : null,
             );
           },
         );

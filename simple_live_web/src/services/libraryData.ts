@@ -2,7 +2,6 @@
 export type {
   Follow,
   History,
-  Tag,
   Library,
   Room,
   Category,

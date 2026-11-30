@@ -98,6 +98,15 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                   ),
                 ),
                 AppStyle.divider,
+                Obx(
+                  () => SettingsSwitch(
+                    title: "小窗接管新主播",
+                    subtitle: "默认小窗开启时接管新打开的主播，关闭后新主播点击进入播放页",
+                    value: settings.floatingWindowTakeOverNewRoom.value,
+                    onChanged: settings.setFloatingWindowTakeOverNewRoom,
+                  ),
+                ),
+                AppStyle.divider,
                 SettingsAction(
                   title: "悬浮窗权限",
                   value: !_supported

@@ -11,8 +11,7 @@ class FollowUser {
       required this.siteId,
       required this.userName,
       required this.face,
-      required this.addTime,
-      this.tag = "全部"});
+      required this.addTime});
 
   ///id=siteId_roomId
   @HiveField(0)
@@ -33,8 +32,7 @@ class FollowUser {
   @HiveField(5)
   DateTime addTime;
 
-  @HiveField(6)
-  String tag;
+  // Hive 字段 6 已移除，保留编号空缺以兼容旧版关注数据，后续不可复用。
 
   /// 直播状态
   /// 0=未知(加载中) 1=未开播 2=直播中
@@ -50,7 +48,6 @@ class FollowUser {
         userName: json['userName'],
         face: json['face'],
         addTime: DateTime.parse(json['addTime']),
-        tag: json["tag"] ?? "全部",
       );
 
   Map<String, dynamic> toJson() => {
@@ -60,6 +57,5 @@ class FollowUser {
         'userName': userName,
         'face': face,
         'addTime': addTime.toString(),
-        'tag': tag,
       };
 }

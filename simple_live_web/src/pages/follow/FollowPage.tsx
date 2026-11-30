@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { Button, Popconfirm, Segmented, Tag, Tooltip } from "antd";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Button, Popconfirm, Segmented, Tooltip } from "antd";
 import { Empty } from "../../features/catalog/Catalog";
 import {
   type Follow,
@@ -16,37 +16,25 @@ import {
 
 export function FollowPage({
   data,
-  following,
   filter,
   setFilter,
-  tag,
-  setTag,
   onFollow,
   onRemoveHistory,
   onClearHistory,
-  onRemoveTag,
-  onEdit,
   onAdd,
   notify,
   active,
 }: {
   data: Library;
-  following: Follow[];
   filter: string;
   setFilter: (value: string) => void;
-  tag: string;
-  setTag: (value: string) => void;
   onFollow: (item: Follow | History) => void;
   onRemoveHistory: (id: string) => void;
   onClearHistory: () => void;
-  onRemoveTag: (name: string) => void;
-  onEdit: (item: Follow) => void;
   onAdd: () => void;
   notify: (message: string) => void;
   active: boolean;
 }) {
-  const customTags = data.tags.filter((item) => item.tag !== "全部");
-  const tags = [...new Set(["全部", ...customTags.map((item) => item.tag)])];
   const history = [...data.histories].sort(
     (left, right) => Date.parse(right.updateTime) - Date.parse(left.updateTime),
   );
@@ -64,10 +52,10 @@ export function FollowPage({
   );
   const { loading, refresh } =
     filter === "history" ? historyStatus : followStatus;
-  const liveCount = following.filter(
+  const liveCount = data.follows.filter(
     (item) => followStatus.statuses[item.id]?.status === true,
   ).length;
-  const visible = following.filter((item) =>
+  const visible = data.follows.filter((item) =>
     filter === "live"
       ? followStatus.statuses[item.id]?.status === true
       : filter === "offline"
@@ -98,7 +86,7 @@ export function FollowPage({
           <span className="muted">
             {isHistory
               ? `${data.histories.length} 条记录`
-              : `${following.length} 位主播 · ${liveCount} 位直播中`}
+              : `${data.follows.length} 位主播 · ${liveCount} 位直播中`}
           </span>
         </div>
         <div className="actions compact">
@@ -149,19 +137,6 @@ export function FollowPage({
             { value: "history", label: "历史记录" },
           ]}
         />
-        {!isHistory && customTags.length > 0 && (
-          <div className="tag-list">
-            {tags.map((item) => (
-              <Tag.CheckableTag
-                key={item}
-                checked={tag === item}
-                onChange={() => setTag(item)}
-              >
-                {item}
-              </Tag.CheckableTag>
-            ))}
-          </div>
-        )}
       </div>
       {isHistory ? (
         history.length ? (
@@ -205,13 +180,12 @@ export function FollowPage({
                 status={state?.status}
                 statusError={state?.error}
                 followed={true}
-                onEdit={() => onEdit(item)}
                 onFollow={() => onFollow(item)}
               />
             );
           })}
         </div>
-      ) : loading && following.length && filter !== "all" ? (
+      ) : loading && data.follows.length && filter !== "all" ? (
         <div className="loading" role="status">
           正在查询开播状态
         </div>
@@ -228,27 +202,6 @@ export function FollowPage({
           aria-live="polite"
         >
           {historyStatus.loading && <span>正在加载</span>}
-        </div>
-      )}
-      {!isHistory && customTags.length > 0 && (
-        <div className="tag-manage">
-          <span>标签</span>
-          {customTags.map((item) => (
-            <Popconfirm
-              key={item.id}
-              title={`删除标签“${item.tag}”？`}
-              description="主播不会被取消关注"
-              onConfirm={() => onRemoveTag(item.tag)}
-            >
-              <Button
-                size="small"
-                icon={<X size={14} />}
-                title={`删除标签 ${item.tag}`}
-              >
-                {item.tag}
-              </Button>
-            </Popconfirm>
-          ))}
         </div>
       )}
     </div>

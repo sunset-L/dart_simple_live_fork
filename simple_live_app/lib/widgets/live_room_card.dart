@@ -22,6 +22,11 @@ class LiveRoomCard extends StatelessWidget {
           roomId: item.roomId,
         );
       },
+      onLongPress: () => AppNavigator.toLiveRoomDetail(
+        site: site,
+        roomId: item.roomId,
+        preferFloating: true,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

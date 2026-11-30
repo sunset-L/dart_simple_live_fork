@@ -239,15 +239,8 @@ export function PlaybackPage({
                   userName: room.userName,
                   face: room.userAvatar,
                   addTime: new Date().toISOString(),
-                  tag: "全部",
                 },
               ],
-          tags: removed
-            ? current.tags.map((tag) => ({
-                ...tag,
-                userId: tag.userId.filter((user) => !ids.has(user)),
-              }))
-            : current.tags,
         };
       });
       notify(removed ? "已取消关注" : "已添加关注");

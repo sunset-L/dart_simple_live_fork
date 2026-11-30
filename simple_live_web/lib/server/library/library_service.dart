@@ -65,12 +65,7 @@ class LibraryService {
           throw const FormatException('请先备份原始数据，再清除损坏数据');
         }
         final data = body['reset'] == true
-            ? <String, dynamic>{
-                'follows': [],
-                'histories': [],
-                'tags': [],
-                'blocked': [],
-              }
+            ? <String, dynamic>{'follows': [], 'histories': [], 'blocked': []}
             : validateLibrary(body['data']);
         final result = <String, dynamic>{
           'revision': base64UrlEncode(
@@ -150,13 +145,7 @@ Map<String, dynamic> validateLibrary(Object? value) {
     'follows': _unique(
       _list(data['follows']).map((value) {
         final item = _map(value);
-        return {
-          ..._user(item),
-          'addTime': _date(item['addTime']),
-          'tag': item['tag'] == null
-              ? '全部'
-              : _text(item['tag'], allowEmpty: true),
-        };
+        return {..._user(item), 'addTime': _date(item['addTime'])};
       }),
     ),
     'histories': _unique(
@@ -166,16 +155,6 @@ Map<String, dynamic> validateLibrary(Object? value) {
           'updateTime': _date(_map(value)['updateTime']),
         },
       ),
-    ),
-    'tags': _unique(
-      _list(data['tags']).map((value) {
-        final item = _map(value);
-        return {
-          'id': _text(item['id']),
-          'tag': _text(item['tag']),
-          'userId': _list(item['userId']).map((id) => _text(id)).toList(),
-        };
-      }),
     ),
     'blocked': _list(data['blocked'])
         .map((word) => _text(word).trim())

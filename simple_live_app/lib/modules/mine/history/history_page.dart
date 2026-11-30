@@ -110,7 +110,13 @@ class _HistoryContentState extends State<HistoryContent>
                 roomId: item.roomId,
               );
             },
-            onLongPress: () => _confirmRemove(item),
+            onLongPress: GetPlatform.isAndroid
+                ? () => AppNavigator.toLiveRoomDetail(
+                      site: site,
+                      roomId: item.roomId,
+                      preferFloating: true,
+                    )
+                : () => _confirmRemove(item),
           ),
         );
       },
