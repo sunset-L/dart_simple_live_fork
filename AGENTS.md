@@ -45,6 +45,7 @@ $env:GRADLE_USER_HOME = (Join-Path $root .task-cache\gradle)
 
 - `fvm flutter` / `fvm dart`：使用项目固定版本的 Flutter/Dart；`dart format` 格式化改动文件，`flutter analyze --no-pub` 静态分析，`flutter build apk` 构建 Android 包。
 - Flutter/Pub 依赖：本次构建复用了已有依赖并使用 `--no-pub`，没有重新获取依赖。只有 `pubspec.yaml`、SDK 版本或依赖锁定确实改变时，才在对应 Flutter 项目运行 `fvm flutter pub get`。
+- App 版本号：除非用户明确要求升级/递增版本，否则不得自行修改 `pubspec.yaml` 中的 `version`；用户要求重新构建、修复或提交本身不等于要求升版本。
 - 测试：本会话按仓库策略未运行测试。除非用户明确要求，不新增或运行 Flutter/Dart/原生测试。
 - Git：修改完成并验证后，只提交本次改动；默认不推送，除非用户明确要求。
 
