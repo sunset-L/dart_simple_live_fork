@@ -62,6 +62,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   var datetime = "00:00".obs;
 
+  StreamSubscription? _douyinVideoParamsSubscription;
+  StreamSubscription? _douyinPlayingSubscription;
+  StreamSubscription? _douyinBufferingSubscription;
+  Timer? _douyinResolutionTimer;
+  Timer? _douyinFallbackTimer;
+  Future<void>? _douyinWebLinesRequest;
+  int _playbackRevision = 0;
+  int _douyinWebRequestRevision = 0;
+  int? _douyinWebLineStart;
+  bool _douyinWebLinesRequested = false;
+  bool _douyinWebFallbackAttempted = false;
+  _DouyinPendingWebSwitch? _pendingDouyinWebSwitch;
+
   void initTimer() {
     Timer.periodic(const Duration(seconds: 1), (timer) {
       var now = DateTime.now();
@@ -79,6 +92,34 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void onInit() {
     initTimer();
+    if (site.liveSite is DouyinSite) {
+      // media_kit 的 videoParams 是解码器报告的真实分辨率，不依赖清晰度名称或 URL。
+      _douyinVideoParamsSubscription = player.stream.videoParams.listen((_) {
+        final pending = _pendingDouyinWebSwitch;
+        if (pending != null &&
+            currentLineIndex >= 0 &&
+            currentLineIndex < playUrls.length &&
+            _isCurrentDouyinMedia(playUrls[currentLineIndex])) {
+          pending.receivedVideoParams = true;
+        }
+        _scheduleDouyinResolutionCheck();
+      });
+      _douyinPlayingSubscription = player.stream.playing.listen((playing) {
+        if (playing) {
+          if (currentQuality == 0 && detail.value?.isRecord != true) {
+            unawaited(_ensureDouyinWebLines());
+          }
+          _scheduleDouyinResolutionCheck();
+        } else {
+          _douyinResolutionTimer?.cancel();
+          _douyinResolutionTimer = null;
+        }
+      });
+      _douyinBufferingSubscription =
+          player.stream.buffering.listen((buffering) {
+        if (!buffering) _scheduleDouyinResolutionCheck();
+      });
+    }
     showDanmakuState.value = AppSettingsController.instance.danmuEnable.value;
     followed.value = DBService.instance.getFollowExist("${site.id}_$roomId");
 
@@ -142,6 +183,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 加载直播间信息
   void loadData() async {
+    _resetDouyinPlaybackFallback();
     try {
       SmartDialog.showLoading(msg: "");
       pageLoadding.value = true;
@@ -171,6 +213,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void getPlayQualites() async {
     qualites.clear();
     currentQuality = -1;
+    _resetDouyinPlaybackFallback();
     try {
       var playQualites =
           await site.liveSite.getPlayQualites(detail: detail.value!);
@@ -201,6 +244,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void getPlayUrl() async {
+    _resetDouyinPlaybackFallback();
     playUrls.clear();
     currentQualityInfo.value = qualites[currentQuality].quality;
     currentLineInfo.value = "";
@@ -218,6 +262,231 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     //重置错误次数
     mediaErrorRetryCount = 0;
     _notifyIfQualityDowngraded();
+    setPlayer();
+  }
+
+  void _resetDouyinPlaybackFallback() {
+    _playbackRevision++;
+    _douyinWebRequestRevision++;
+    _douyinResolutionTimer?.cancel();
+    _douyinResolutionTimer = null;
+    _clearPendingDouyinWebSwitch();
+    _douyinWebLineStart = null;
+    _douyinWebLinesRequested = false;
+    _douyinWebLinesRequest = null;
+    _douyinWebFallbackAttempted = false;
+  }
+
+  void _scheduleDouyinResolutionCheck() {
+    if (site.liveSite is! DouyinSite ||
+        detail.value?.isRecord == true ||
+        currentQuality != 0 ||
+        currentLineIndex < 0 ||
+        currentLineIndex >= playUrls.length ||
+        !player.state.playing) {
+      return;
+    }
+    final pending = _pendingDouyinWebSwitch;
+    final webStart = _douyinWebLineStart;
+    if (pending == null && webStart != null && currentLineIndex >= webStart) {
+      return;
+    }
+    final revision = _playbackRevision;
+    final index = currentLineIndex;
+    final expectedUrl = playUrls[index];
+    _douyinResolutionTimer?.cancel();
+    _douyinResolutionTimer = Timer(const Duration(seconds: 2), () {
+      _douyinResolutionTimer = null;
+      if (revision != _playbackRevision ||
+          index != currentLineIndex ||
+          index >= playUrls.length ||
+          playUrls[index] != expectedUrl ||
+          currentQuality != 0 ||
+          !player.state.playing ||
+          player.state.buffering ||
+          !_isCurrentDouyinMedia(expectedUrl)) {
+        return;
+      }
+      final width = player.state.videoParams.w ?? 0;
+      final height = player.state.videoParams.h ?? 0;
+      if (width <= 0 || height <= 0) return;
+      final shortSide = width < height ? width : height;
+      final pending = _pendingDouyinWebSwitch;
+      if (pending != null && pending.revision == revision) {
+        if (!pending.receivedVideoParams) return;
+        if (shortSide > 740) {
+          _clearPendingDouyinWebSwitch();
+          SmartDialog.showToast("网页线路已确认分辨率为 $width×$height");
+        } else {
+          _restoreDouyinLine(pending, "网页流未提高实际分辨率，恢复原线路");
+        }
+        return;
+      }
+      if (shortSide >= 700 &&
+          shortSide <= 740 &&
+          !_douyinWebFallbackAttempted) {
+        _douyinWebFallbackAttempted = true;
+        SmartDialog.showToast("检测到抖音最高档实际为720p，尝试网页线路");
+        _tryDouyinWebFallback(revision, index, expectedUrl);
+      }
+    });
+  }
+
+  Future<void> _tryDouyinWebFallback(
+    int revision,
+    int index,
+    String expectedUrl,
+  ) async {
+    try {
+      await _ensureDouyinWebLines();
+      if (revision != _playbackRevision ||
+          index != currentLineIndex ||
+          index >= playUrls.length ||
+          playUrls[index] != expectedUrl ||
+          currentQuality != 0 ||
+          !player.state.playing ||
+          player.state.buffering ||
+          !_isCurrentDouyinMedia(expectedUrl)) {
+        return;
+      }
+      final start = _douyinWebLineStart;
+      if (start == null || start >= playUrls.length) {
+        SmartDialog.showToast("抖音网页线路暂不可用，保持当前播放");
+        return;
+      }
+      final target = _findDouyinWebLine(expectedUrl, start);
+      if (target < 0) {
+        SmartDialog.showToast("抖音网页线路与当前地址相同，保持当前播放");
+        return;
+      }
+      final pending = _DouyinPendingWebSwitch(
+        originalIndex: index,
+        originalUrl: expectedUrl,
+      );
+      _pendingDouyinWebSwitch = pending;
+      currentLineIndex = target;
+      setPlayer();
+      pending.revision = _playbackRevision;
+      _douyinFallbackTimer?.cancel();
+      _douyinFallbackTimer = Timer(const Duration(seconds: 20), () {
+        if (identical(_pendingDouyinWebSwitch, pending)) {
+          _restoreDouyinLine(pending, "网页线路未能确认播放，恢复原线路");
+        }
+      });
+    } catch (e) {
+      Log.logPrint(e);
+      SmartDialog.showToast("抖音网页线路获取失败，保持当前播放");
+    }
+  }
+
+  Future<void> _ensureDouyinWebLines() async {
+    if (site.liveSite is! DouyinSite ||
+        detail.value == null ||
+        _douyinWebLineStart != null) {
+      return;
+    }
+    final pending = _douyinWebLinesRequest;
+    if (pending != null) return pending;
+    if (_douyinWebLinesRequested) return;
+    _douyinWebLinesRequested = true;
+    final douyin = site.liveSite as DouyinSite;
+    final roomDetail = detail.value!;
+    final requestRevision = _douyinWebRequestRevision;
+    late final Future<void> request;
+    request = () async {
+      try {
+        final webDetail =
+            await douyin.getRoomDetailByWebRidHtml(roomDetail.roomId);
+        if (requestRevision != _douyinWebRequestRevision ||
+            !identical(detail.value, roomDetail) ||
+            site.liveSite is! DouyinSite ||
+            !webDetail.status ||
+            webDetail.isRecord) {
+          return;
+        }
+        final qualities = await douyin.getPlayQualites(detail: webDetail);
+        if (qualities.isEmpty) throw StateError("网页未返回可用画质");
+        final web = await douyin.getPlayUrls(
+          detail: webDetail,
+          quality: qualities.first,
+        );
+        if (requestRevision != _douyinWebRequestRevision ||
+            !identical(detail.value, roomDetail) ||
+            web.urls.isEmpty) {
+          throw StateError("网页未返回可用播放地址");
+        }
+        final uniqueUrls =
+            web.urls.where((url) => !playUrls.contains(url)).toList();
+        if (uniqueUrls.isNotEmpty) {
+          _douyinWebLineStart = playUrls.length;
+          playUrls.addAll(uniqueUrls);
+        }
+      } catch (e) {
+        Log.logPrint(e);
+      } finally {
+        if (identical(_douyinWebLinesRequest, request)) {
+          _douyinWebLinesRequest = null;
+        }
+      }
+    }();
+    _douyinWebLinesRequest = request;
+    await request;
+  }
+
+  int _findDouyinWebLine(String currentUrl, int start) {
+    final current = Uri.tryParse(currentUrl);
+    String protocol(Uri? uri) {
+      final path = uri?.path.toLowerCase() ?? "";
+      if (path.contains(".flv")) return "flv";
+      if (path.contains(".m3u8")) return "hls";
+      return uri?.scheme ?? "";
+    }
+
+    final candidates = <int>[];
+    for (var i = start; i < playUrls.length; i++) {
+      if (playUrls[i] != currentUrl) candidates.add(i);
+    }
+    if (current != null) {
+      for (final i in candidates) {
+        final uri = Uri.tryParse(playUrls[i]);
+        if (uri?.host == current.host && protocol(uri) == protocol(current)) {
+          return i;
+        }
+      }
+      for (final i in candidates) {
+        if (protocol(Uri.tryParse(playUrls[i])) == protocol(current)) return i;
+      }
+    }
+    return candidates.isEmpty ? -1 : candidates.first;
+  }
+
+  bool _isCurrentDouyinMedia(String expectedUrl) {
+    final playlist = player.state.playlist;
+    final index = playlist.index;
+    return index >= 0 &&
+        index < playlist.medias.length &&
+        playlist.medias[index].uri == expectedUrl;
+  }
+
+  void _clearPendingDouyinWebSwitch() {
+    _douyinFallbackTimer?.cancel();
+    _douyinFallbackTimer = null;
+    _pendingDouyinWebSwitch = null;
+  }
+
+  Future<void> _restoreDouyinLine(
+    _DouyinPendingWebSwitch pending,
+    String message,
+  ) async {
+    if (!identical(_pendingDouyinWebSwitch, pending)) return;
+    _clearPendingDouyinWebSwitch();
+    if (pending.originalIndex >= playUrls.length ||
+        playUrls[pending.originalIndex] != pending.originalUrl) {
+      return;
+    }
+    currentLineIndex = pending.originalIndex;
+    mediaErrorRetryCount = 0;
+    SmartDialog.showToast(message);
     setPlayer();
   }
 
@@ -256,6 +525,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void changePlayLine(int index) {
+    if (_pendingDouyinWebSwitch != null) _clearPendingDouyinWebSwitch();
     currentLineIndex = index;
     //重置错误次数
     mediaErrorRetryCount = 0;
@@ -263,22 +533,31 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void setPlayer() async {
+    final revision = ++_playbackRevision;
+    _douyinResolutionTimer?.cancel();
+    _douyinResolutionTimer = null;
     currentLineInfo.value = "线路${currentLineIndex + 1}";
     errorMsg.value = "";
     // 初始化播放器并设置 ao 参数
     await initializePlayer();
-    player.open(
-      Media(
-        playUrls[currentLineIndex],
-        httpHeaders: playHeaders,
-      ),
-    );
+    if (revision != _playbackRevision ||
+        currentLineIndex < 0 ||
+        currentLineIndex >= playUrls.length) {
+      return;
+    }
+    final url = playUrls[currentLineIndex];
+    player.open(Media(url, httpHeaders: playHeaders));
 
-    Log.d("播放链接\r\n：${playUrls[currentLineIndex]}");
+    Log.d("播放链接\r\n：$url");
   }
 
   @override
   void mediaEnd() async {
+    final pending = _pendingDouyinWebSwitch;
+    if (pending != null) {
+      await _restoreDouyinLine(pending, "网页线路连接失败，恢复原线路");
+      return;
+    }
     if (mediaErrorRetryCount < 2) {
       Log.d("播放结束，尝试第${mediaErrorRetryCount + 1}次刷新");
       if (mediaErrorRetryCount == 1) {
@@ -305,6 +584,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   int mediaErrorRetryCount = 0;
   @override
   void mediaError(String error) async {
+    final pending = _pendingDouyinWebSwitch;
+    if (pending != null) {
+      await _restoreDouyinLine(pending, "网页线路连接失败，恢复原线路");
+      return;
+    }
     if (mediaErrorRetryCount < 2) {
       Log.d("播放失败，尝试第${mediaErrorRetryCount + 1}次刷新");
       if (mediaErrorRetryCount == 1) {
@@ -391,6 +675,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
+    _resetDouyinPlaybackFallback();
     rxSite.value = site;
     rxRoomId.value = roomId;
 
@@ -474,9 +759,26 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   @override
   void onClose() {
+    _douyinVideoParamsSubscription?.cancel();
+    _douyinPlayingSubscription?.cancel();
+    _douyinBufferingSubscription?.cancel();
+    _douyinResolutionTimer?.cancel();
+    _clearPendingDouyinWebSwitch();
     liveDanmaku.stop();
 
     danmakuController = null;
     super.onClose();
   }
+}
+
+class _DouyinPendingWebSwitch {
+  final int originalIndex;
+  final String originalUrl;
+  int revision = -1;
+  bool receivedVideoParams = false;
+
+  _DouyinPendingWebSwitch({
+    required this.originalIndex,
+    required this.originalUrl,
+  });
 }
