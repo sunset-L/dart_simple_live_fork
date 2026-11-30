@@ -19,7 +19,7 @@ import 'package:simple_live_core/src/model/live_room_detail.dart';
 import 'package:simple_live_core/src/model/live_play_quality.dart';
 import 'package:simple_live_core/src/model/live_category_result.dart';
 
-class BiliBiliSite implements LiveSite {
+class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
   @override
   String id = "bilibili";
 
@@ -150,12 +150,17 @@ class BiliBiliSite implements LiveSite {
 
   @override
   Future<List<LivePlayQuality>> getPlayQualites(
-      {required LiveRoomDetail detail}) async {
+          {required LiveRoomDetail detail}) =>
+      getPlayQualitesByRoomId(roomId: detail.roomId);
+
+  @override
+  Future<List<LivePlayQuality>> getPlayQualitesByRoomId(
+      {required String roomId}) async {
     List<LivePlayQuality> qualities = [];
     var result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
       queryParameters: {
-        "room_id": detail.roomId,
+        "room_id": roomId,
         "protocol": "0,1",
         "format": "0,1,2",
         "codec": "0,1",
@@ -229,13 +234,19 @@ class BiliBiliSite implements LiveSite {
 
   @override
   Future<LivePlayUrl> getPlayUrls(
-      {required LiveRoomDetail detail,
-      required LivePlayQuality quality}) async {
+          {required LiveRoomDetail detail, required LivePlayQuality quality}) =>
+      getPlayUrlsByRoomId(roomId: detail.roomId, quality: quality);
+
+  @override
+  Future<LivePlayUrl> getPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+  }) async {
     List<String> urls = [];
     var result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
       queryParameters: {
-        "room_id": detail.roomId,
+        "room_id": roomId,
         "protocol": "0,1",
         "format": "0,2",
         "codec": "0",
@@ -336,6 +347,10 @@ class BiliBiliSite implements LiveSite {
     }
     return LiveCategoryResult(hasMore: hasMore, items: items);
   }
+
+  @override
+  Future<LiveRoomDetail> getRoomPlaybackDetail({required String roomId}) =>
+      getRoomDetail(roomId: roomId);
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {

@@ -13,6 +13,12 @@ import 'package:simple_live_app/services/native_player_bridge.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
+typedef _FloatingPlaybackData = ({
+  LiveRoomDetail? detail,
+  LivePlayQuality? quality,
+  LivePlayUrl? playUrl,
+});
+
 /// 悬浮小窗会话（App 级，全局唯一）
 ///
 /// 为什么必须放在 App 级：
@@ -787,11 +793,12 @@ class FloatingSession {
       revision = _sessionRevision;
       selection = _roomSelectionRevision;
       final requests = _requests;
-      bool isCurrent() =>
+      bool isSessionCurrent() =>
           revision == _sessionRevision &&
-          selection == _roomSelectionRevision &&
           isFloating.value &&
           !requests.isCancelled;
+      bool isCurrent() =>
+          isSessionCurrent() && selection == _roomSelectionRevision;
       _switchingRoom = true;
       restoredFromFloating = false;
       onRefreshUrl = null;
@@ -810,7 +817,89 @@ class FloatingSession {
       _site = site;
       _roomId = roomId;
       isFloating.value = true;
-      final stoppedDanmaku = stopDanmaku();
+      final stoppedDanmaku = stopDanmaku().catchError((e) => Log.logPrint(e));
+      final settings = AppSettingsController.instance;
+      // 网络类型与房间数据无依赖，也提前检查以减少清晰度选择的等待。
+      final qualityLevelFuture = () async {
+        var level = settings.qualityLevel.value;
+        try {
+          final connectivity = await Connectivity().checkConnectivity();
+          if (connectivity.first == ConnectivityResult.mobile) {
+            level = settings.qualityLevelCellular.value;
+          }
+        } catch (e) {
+          Log.logPrint(e);
+        }
+        return level;
+      }();
+      Future<LivePlayQuality> selectQuality(
+          List<LivePlayQuality> qualities) async {
+        if (qualities.isEmpty) throw StateError('当前直播没有可用画质');
+        final level = await qualityLevelFuture;
+        final index = level == 2
+            ? 0
+            : level == 0
+                ? qualities.length - 1
+                : qualities.length ~/ 2;
+        return qualities[index];
+      }
+
+      // 小窗创建/展开与播放资料准备并行；平台快速路径会跳过非必要详情。
+      final fastPath = site.liveSite is LiveSitePlaybackFastPath
+          ? site.liveSite as LiveSitePlaybackFastPath
+          : null;
+      final detailFuture = requests.run(() =>
+          fastPath?.getRoomPlaybackDetail(roomId: roomId) ??
+          site.liveSite.getRoomDetail(roomId: roomId));
+      // 直接取流可能先完成，立即接住后台详情的错误，避免未处理的异步异常。
+      unawaited(detailFuture.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace __) {},
+      ));
+      final playbackDataFuture = requests.run<_FloatingPlaybackData?>(() async {
+        if (fastPath != null) {
+          try {
+            final qualities =
+                await fastPath.getPlayQualitesByRoomId(roomId: roomId);
+            if (!isCurrent()) return null;
+            if (qualities != null && qualities.isNotEmpty) {
+              final quality = await selectQuality(qualities);
+              if (!isCurrent()) return null;
+              final playUrl = await fastPath.getPlayUrlsByRoomId(
+                roomId: roomId,
+                quality: quality,
+              );
+              if (!isCurrent()) return null;
+              if (playUrl != null && playUrl.urls.isNotEmpty) {
+                // B 站取流不依赖房间/弹幕资料，拿到地址即可播放。
+                return (detail: null, quality: quality, playUrl: playUrl);
+              }
+            }
+          } catch (e) {
+            if (!isCurrent()) return null;
+            Log.logPrint(e);
+            // 短房间号等直接取流失败时，仍用详情解析后的真实房间号重试。
+          }
+        }
+        final detail = await detailFuture;
+        if (!isCurrent()) return null;
+        if (!detail.status && !detail.isRecord) {
+          return (detail: detail, quality: null, playUrl: null);
+        }
+        final qualities = await site.liveSite.getPlayQualites(detail: detail);
+        if (!isCurrent()) return null;
+        final quality = await selectQuality(qualities);
+        if (!isCurrent()) return null;
+        final playUrl =
+            await site.liveSite.getPlayUrls(detail: detail, quality: quality);
+        if (!isCurrent()) return null;
+        return (detail: detail, quality: quality, playUrl: playUrl);
+      });
+      // 原生窗口准备期间若取流资料请求失败，稍后仍由主流程处理错误。
+      unawaited(playbackDataFuture.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace __) {},
+      ));
       var sourceOpened = false;
       try {
         nativeRevision ??= await native.selectFloatingRoom(
@@ -825,74 +914,65 @@ class FloatingSession {
           return true;
         }
         final sourceRevision = nativeRevision;
-        await stoppedDanmaku;
-        if (!isCurrent()) return true;
-        await requests.run(() async {
-          final detail = await site.liveSite.getRoomDetail(roomId: roomId);
-          if (!isCurrent()) return;
-          if (!detail.status && !detail.isRecord) {
-            SmartDialog.showToast('当前主播未开播');
-            return;
-          }
-          final qualities = await site.liveSite.getPlayQualites(detail: detail);
-          if (!isCurrent()) return;
-          if (qualities.isEmpty) throw StateError('当前直播没有可用画质');
-          final settings = AppSettingsController.instance;
-          var level = settings.qualityLevel.value;
+        final playbackData = await playbackDataFuture;
+        if (!isCurrent() || playbackData == null) return true;
+        final detail = playbackData.detail;
+        if (detail != null && !detail.status && !detail.isRecord) {
+          SmartDialog.showToast('当前主播未开播');
+          return true;
+        }
+        final quality = playbackData.quality;
+        final playUrl = playbackData.playUrl;
+        if (quality == null || playUrl == null) {
+          throw StateError('读取播放资料失败');
+        }
+        if (playUrl.urls.isEmpty) throw StateError('直播地址为空');
+        var url = playUrl.urls.first;
+        if (settings.playerForceHttps.value) {
+          url = url.replaceFirst('http://', 'https://');
+        }
+        final opened = await native.openFloatingRoom(
+          sourceRevision,
+          url,
+          headers: playUrl.headers,
+        );
+        sourceOpened = opened;
+        if (!isCurrent() || !opened) return true;
+        updatePlaybackMetadata(
+          quality: quality,
+          lineIndex: 0,
+          lineCount: playUrl.urls.length,
+          playUrl: url,
+          playUrls: playUrl.urls,
+          urlFetchedAt: DateTime.now(),
+        );
+        _startHealthCheck();
+        // 详情、历史和弹幕均不阻塞视频加载；失败也不能中断已打开的流。
+        unawaited(() async {
           try {
-            final connectivity = await Connectivity().checkConnectivity();
-            if (connectivity.first == ConnectivityResult.mobile) {
-              level = settings.qualityLevelCellular.value;
-            }
+            final roomDetail = detail ?? await detailFuture;
+            // 同房间只展开窗口会更新选择代次，但不应丢弃仍有效的弹幕资料。
+            if (!isSessionCurrent()) return;
+            final id = '${site.id}_$roomId';
+            final history = DBService.instance.getHistory(id) ??
+                History(
+                  id: id,
+                  roomId: roomId,
+                  siteId: site.id,
+                  userName: roomDetail.userName,
+                  face: roomDetail.userAvatar,
+                  updateTime: DateTime.now(),
+                );
+            history.updateTime = DateTime.now();
+            DBService.instance.addOrUpdateHistory(history);
+            // 旧连接的释放与取流并行，新连接仍等旧连接停止后再启动。
+            await stoppedDanmaku;
+            if (!isSessionCurrent()) return;
+            await startDanmakuIfEnabled(roomDetail.danmakuData);
           } catch (e) {
-            Log.logPrint(e);
+            if (isSessionCurrent()) Log.logPrint(e);
           }
-          if (!isCurrent()) return;
-          final index = level == 2
-              ? 0
-              : level == 0
-                  ? qualities.length - 1
-                  : qualities.length ~/ 2;
-          final quality = qualities[index];
-          final playUrl =
-              await site.liveSite.getPlayUrls(detail: detail, quality: quality);
-          if (!isCurrent()) return;
-          if (playUrl.urls.isEmpty) throw StateError('直播地址为空');
-          var url = playUrl.urls.first;
-          if (settings.playerForceHttps.value) {
-            url = url.replaceFirst('http://', 'https://');
-          }
-          final opened = await native.openFloatingRoom(
-            sourceRevision,
-            url,
-            headers: playUrl.headers,
-          );
-          sourceOpened = opened;
-          if (!isCurrent() || !opened) return;
-          updatePlaybackMetadata(
-            quality: quality,
-            lineIndex: 0,
-            lineCount: playUrl.urls.length,
-            playUrl: url,
-            playUrls: playUrl.urls,
-            urlFetchedAt: DateTime.now(),
-          );
-          _startHealthCheck();
-          // 不等待 WebSocket 握手；stopDanmaku 的代次检查负责释放过期连接。
-          unawaited(startDanmakuIfEnabled(detail.danmakuData));
-          final id = '${site.id}_$roomId';
-          final history = DBService.instance.getHistory(id) ??
-              History(
-                id: id,
-                roomId: roomId,
-                siteId: site.id,
-                userName: detail.userName,
-                face: detail.userAvatar,
-                updateTime: DateTime.now(),
-              );
-          history.updateTime = DateTime.now();
-          DBService.instance.addOrUpdateHistory(history);
-        });
+        }());
       } finally {
         if (revision == _sessionRevision) {
           _switchingRoom = false;

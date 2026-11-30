@@ -20,7 +20,7 @@ import 'package:simple_live_core/src/model/live_category_result.dart';
 import 'package:html_unescape/html_unescape.dart';
 import 'package:simple_live_core/src/scripts/douyu_sign.dart';
 
-class DouyuSite implements LiveSite {
+class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   @override
   String id = "douyu";
 
@@ -528,19 +528,46 @@ class DouyuSite implements LiveSite {
   }
 
   @override
-  Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
-    Map roomInfo = await _getRoomInfo(roomId);
+  Future<LiveRoomDetail> getRoomDetail({required String roomId}) =>
+      _getRoomDetail(roomId: roomId, includeShowTime: true);
 
-    final showTime = await getLiveStartTime(roomId: roomId);
+  @override
+  Future<LiveRoomDetail> getRoomPlaybackDetail({required String roomId}) =>
+      _getRoomDetail(roomId: roomId, includeShowTime: false);
 
-    var jsEncResult = await HttpClient.instance.getText(
-      "https://www.douyu.com/swf_api/homeH5Enc?rids=$roomId",
-      queryParameters: {},
-      header: {
-        'referer': 'https://www.douyu.com/$roomId',
-        'user-agent': kUserAgent,
-      },
-    );
+  // 斗鱼取流依赖房间数据中的签名，不能只按 roomId 跳过详情。
+  @override
+  Future<List<LivePlayQuality>?> getPlayQualitesByRoomId(
+          {required String roomId}) =>
+      Future.value(null);
+
+  @override
+  Future<LivePlayUrl?> getPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+  }) =>
+      Future.value(null);
+
+  Future<LiveRoomDetail> _getRoomDetail({
+    required String roomId,
+    required bool includeShowTime,
+  }) async {
+    // 房间资料、签名脚本和开播时间互不依赖；小窗不请求无用的开播时间。
+    final results = await Future.wait<Object?>([
+      _getRoomInfo(roomId),
+      HttpClient.instance.getText(
+        "https://www.douyu.com/swf_api/homeH5Enc?rids=$roomId",
+        queryParameters: {},
+        header: {
+          'referer': 'https://www.douyu.com/$roomId',
+          'user-agent': kUserAgent,
+        },
+      ),
+      if (includeShowTime) getLiveStartTime(roomId: roomId),
+    ]);
+    final roomInfo = results[0] as Map;
+    final jsEncResult = results[1] as String;
+    final showTime = includeShowTime ? results[2] as String? : null;
     var crptext = json.decode(jsEncResult)["data"]["room$roomId"].toString();
 
     if (showTime != null && showTime.isNotEmpty) {

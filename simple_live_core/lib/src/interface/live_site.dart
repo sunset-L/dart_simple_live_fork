@@ -88,3 +88,19 @@ class LiveSite {
     return Future.value([]);
   }
 }
+
+/// 小窗取流快速路径：平台可跳过无关详情请求，或仅凭 roomId 并行取流。
+/// 未实现此接口的平台继续使用 [LiveSite] 的常规详情与取流流程。
+abstract interface class LiveSitePlaybackFastPath {
+  /// 保留取流/弹幕所需资料，允许省略开播时间等展示专用请求。
+  Future<LiveRoomDetail> getRoomPlaybackDetail({required String roomId});
+
+  /// 不能脱离房间资料取流时返回 null，调用方回退到常规流程。
+  Future<List<LivePlayQuality>?> getPlayQualitesByRoomId(
+      {required String roomId});
+
+  Future<LivePlayUrl?> getPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+  });
+}
