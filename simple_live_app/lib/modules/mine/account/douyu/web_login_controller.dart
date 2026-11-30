@@ -50,7 +50,7 @@ class DouyuWebLoginController extends BaseController {
         return;
       }
       SmartDialog.showToast("斗鱼授权成功");
-      Get.back(result: true);
+      Get.back();
     });
   }
 

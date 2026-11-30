@@ -299,13 +299,8 @@ class AccountController extends GetxController {
     }
   }
 
-  Future<void> toDouyuWebLogin() async {
-    final authorized = await Get.toNamed(RoutePath.kDouyuWebLogin);
-    if (authorized == true) {
-      await doDouyuAuthInput(
-        initialValue: DouyuAccountService.instance.auth,
-      );
-    }
+  void toDouyuWebLogin() {
+    Get.toNamed(RoutePath.kDouyuWebLogin);
   }
 
   /// 手动填写 dy_auth
