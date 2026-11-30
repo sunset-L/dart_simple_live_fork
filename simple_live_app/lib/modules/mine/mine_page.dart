@@ -1,6 +1,12 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
+import 'package:image_gallery_saver_plus/image_gallery_saver_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/utils.dart';
@@ -47,6 +53,13 @@ class MinePage extends StatelessWidget {
                   applicationName: "Simple Live",
                   applicationVersion: "简简单单看直播",
                   applicationLegalese: "Ver ${Utils.packageInfo.version}",
+                  children: [
+                    AppStyle.vGap12,
+                    TextButton(
+                      onPressed: _showSupportDialog,
+                      child: const Text("想第一时间获取更新？想提出一些需求？点击这里"),
+                    ),
+                  ],
                 ));
               },
             ),
@@ -233,6 +246,126 @@ class MinePage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  static const _rewardQrCodeAsset = 'assets/images/reward_qrcode.png';
+
+  void _showSupportDialog() {
+    var isSaving = false;
+    Get.dialog(
+      StatefulBuilder(
+        builder: (dialogContext, setState) => AlertDialog(
+          title: const Text("更新与需求反馈"),
+          scrollable: true,
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  "赞赏时的留言留下邮箱，更新时自动发送app到你的邮箱，或者提出一些需求我会与你留下的邮箱联系",
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Image.asset(
+                    _rewardQrCodeAsset,
+                    width: 240,
+                    fit: BoxFit.contain,
+                    semanticLabel: "赞赏码",
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Get.back(),
+              child: const Text("关闭"),
+            ),
+            TextButton(
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      setState(() => isSaving = true);
+                      try {
+                        await _saveRewardQrCode();
+                      } finally {
+                        if (dialogContext.mounted) {
+                          setState(() => isSaving = false);
+                        }
+                      }
+                    },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // 按字形的视觉中心微调，而不只对齐图标与文字的布局框。
+                  Transform.translate(
+                    offset: const Offset(0, 2),
+                    child: const Icon(Icons.download_outlined, size: 18),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    isSaving ? "保存中…" : "保存赞赏码",
+                    style: const TextStyle(
+                      height: 1,
+                      leadingDistribution: TextLeadingDistribution.even,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _saveRewardQrCode() async {
+    try {
+      if (Platform.isAndroid) {
+        final androidInfo = await Utils.deviceInfo.androidInfo;
+        // Android 10 及以上通过 MediaStore 保存，无需申请存储权限。
+        if (androidInfo.version.sdkInt < 29 &&
+            !await Permission.storage.request().isGranted) {
+          SmartDialog.showToast("请授予存储权限后重试");
+          return;
+        }
+      } else if (Platform.isIOS && !await Utils.checkPhotoPermission()) {
+        return;
+      }
+
+      final data = await rootBundle.load(_rewardQrCodeAsset);
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      if (Platform.isAndroid || Platform.isIOS) {
+        final result = await ImageGallerySaverPlus.saveImage(
+          bytes,
+          quality: 100,
+          name: "simple_live_reward_${DateTime.now().millisecondsSinceEpoch}",
+        );
+        if (result is Map && result['isSuccess'] == true) {
+          SmartDialog.showToast("赞赏码已保存到相册");
+        } else {
+          SmartDialog.showToast("保存失败，请检查相册权限后重试");
+        }
+      } else {
+        final path = await FilePicker.platform.saveFile(
+          dialogTitle: "保存赞赏码",
+          fileName: "simple_live_reward.png",
+          type: FileType.custom,
+          allowedExtensions: ['png'],
+        );
+        if (path == null) {
+          return;
+        }
+        await File(path).writeAsBytes(bytes);
+        SmartDialog.showToast("赞赏码已保存");
+      }
+    } catch (_) {
+      SmartDialog.showToast("保存失败，请稍后重试");
+    }
   }
 
   Widget _buildCard(BuildContext context, {required List<Widget> children}) {
