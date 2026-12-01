@@ -3,7 +3,8 @@ param(
     [switch]$CheckOnly,
     [switch]$Worker,
     [switch]$Portable,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$NoTray
 )
 
 $ErrorActionPreference = 'Stop'
@@ -122,6 +123,16 @@ public sealed class SimpleLiveProcessGroup : IDisposable {
         }
     }
 }
+public static class SimpleLiveTrayWindow {
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr icon);
+}
 '@
 }
 
@@ -138,6 +149,7 @@ if (-not $Worker) {
         if ($CheckOnly) { $arguments += ' -CheckOnly' }
         if ($Portable) { $arguments += ' -Portable' }
         if ($NoBrowser) { $arguments += ' -NoBrowser' }
+        if ($NoTray) { $arguments += ' -NoTray' }
         $process = $group.Start($powershell, $arguments, $root)
         $process.WaitForExit()
         $code = $process.ExitCode
@@ -425,6 +437,115 @@ function Start-Services([hashtable]$Tools, [int]$WebPort, [int]$ApiPort) {
     }
 }
 
+function Open-WebPage([string]$Url) {
+    try {
+        # Explorer opens the browser outside the service job so cleanup only stops our server.
+        $shell = New-Object -ComObject Shell.Application
+        try { $shell.ShellExecute($Url) }
+        finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null }
+    } catch {
+        Write-Host "无法自动打开默认浏览器，请手动访问：$Url" -ForegroundColor Yellow
+    }
+}
+
+function Get-TrayIcon {
+    $executable = Join-Path $root 'Simple Live Web.exe'
+    if ($Portable -and (Test-Path -LiteralPath $executable -PathType Leaf)) {
+        return [Drawing.Icon]::ExtractAssociatedIcon($executable)
+    }
+    $source = $null
+    $bitmap = $null
+    $borrowed = $null
+    $handle = [IntPtr]::Zero
+    try {
+        $source = [Drawing.Image]::FromFile((Join-Path $root 'public\assets\logo.png'))
+        $bitmap = New-Object Drawing.Bitmap -ArgumentList $source, 32, 32
+        $handle = $bitmap.GetHicon()
+        $borrowed = [Drawing.Icon]::FromHandle($handle)
+        return $borrowed.Clone()
+    } finally {
+        if ($borrowed) { $borrowed.Dispose() }
+        if ($handle -ne [IntPtr]::Zero) { [SimpleLiveTrayWindow]::DestroyIcon($handle) | Out-Null }
+        if ($bitmap) { $bitmap.Dispose() }
+        if ($source) { $source.Dispose() }
+    }
+}
+
+function Wait-Services([Diagnostics.Process[]]$Processes, [string]$Url) {
+    $tray = $null
+    $menu = $null
+    $icon = $null
+    $useTray = $false
+    $state = @{ exit = $false; hidden = $false }
+    $consoleWindow = [IntPtr]::Zero
+    try {
+        if (-not $NoTray) {
+            try {
+                Add-Type -AssemblyName System.Windows.Forms
+                Add-Type -AssemblyName System.Drawing
+                $consoleWindow = [SimpleLiveTrayWindow]::GetConsoleWindow()
+                $menu = New-Object Windows.Forms.ContextMenuStrip
+                $openItem = $menu.Items.Add('打开网页')
+                $windowItem = $menu.Items.Add('收起命令窗口')
+                $windowItem.Enabled = $consoleWindow -ne [IntPtr]::Zero -and
+                    [SimpleLiveTrayWindow]::IsWindowVisible($consoleWindow)
+                [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+                $exitItem = $menu.Items.Add('退出 Simple Live Web')
+                $tray = New-Object Windows.Forms.NotifyIcon
+                $tray.Text = if ($Portable) { 'Simple Live Web' } else { 'Simple Live Web 开发版' }
+                try { $icon = Get-TrayIcon }
+                catch { $icon = [Drawing.SystemIcons]::Application.Clone() }
+                $tray.Icon = $icon
+                $tray.ContextMenuStrip = $menu
+                $openPage = ${function:Open-WebPage}
+                $onOpen = { & $openPage $Url }.GetNewClosure()
+                $openItem.add_Click($onOpen)
+                $tray.add_DoubleClick($onOpen)
+                $windowItem.add_Click({
+                    if ($state.hidden) {
+                        [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 9) | Out-Null
+                        $state.hidden = $false
+                        $windowItem.Text = '收起命令窗口'
+                    } else {
+                        [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 0) | Out-Null
+                        $state.hidden = $true
+                        $windowItem.Text = '显示命令窗口'
+                    }
+                }.GetNewClosure())
+                $exitItem.add_Click({ $state.exit = $true }.GetNewClosure())
+                $tray.Visible = $true
+                $useTray = $true
+                Write-Host '系统托盘图标已就绪：双击打开网页，右键可收起命令窗口或退出服务。'
+                Write-Host '图标可能位于任务栏右下角的隐藏图标区域；使用 -NoTray 可仅保留命令窗口。'
+                if (-not $windowItem.Enabled) {
+                    Write-Host '当前终端不支持独立隐藏命令窗口，可手动最小化；托盘仍可打开网页或退出服务。'
+                }
+            } catch {
+                if ($tray) { $tray.Visible = $false }
+                Write-Host "无法创建系统托盘图标，继续使用命令窗口：$($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+        while (-not $state.exit) {
+            foreach ($process in $Processes) {
+                if ($process.HasExited) {
+                    throw "服务已退出（退出码 $($process.ExitCode)），正在关闭本次启动的所有服务，请查看上方输出"
+                }
+            }
+            if ($useTray) {
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 100
+            } else {
+                Start-Sleep -Seconds 1
+            }
+        }
+    } finally {
+        if ($tray) { $tray.Visible = $false; $tray.Dispose() }
+        if ($menu) { $menu.Dispose() }
+        if ($icon) { $icon.Dispose() }
+        if ($state.hidden) { [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 9) | Out-Null }
+    }
+}
+
 function Start-Portable {
     $services = $null
     $api = $null
@@ -474,18 +595,8 @@ function Start-Portable {
         Write-Host "网页访问地址：$url" -ForegroundColor Green
         Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
         Write-Host '关闭此命令窗口或按 Ctrl+C 即停止本次服务；关闭浏览器不会退出服务。'
-        if (-not $NoBrowser) {
-            try {
-                # Explorer opens the browser outside the service job so cleanup only stops our server.
-                $shell = New-Object -ComObject Shell.Application
-                try { $shell.ShellExecute($url) }
-                finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null }
-            } catch {
-                Write-Host '无法自动打开默认浏览器，请手动访问上面的网页地址。' -ForegroundColor Yellow
-            }
-        }
-        while (-not $api.HasExited) { Start-Sleep -Seconds 1 }
-        throw "服务已退出（退出码 $($api.ExitCode)），请查看上方错误信息"
+        if (-not $NoBrowser) { Open-WebPage $url }
+        Wait-Services @($api) $url
     } finally {
         if ($services) { $services.Dispose() }
         if ($api) { $api.Dispose() }
@@ -608,20 +719,8 @@ try {
     Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
     Write-Host '关闭此窗口或按 Ctrl+C，会关闭本次启动的所有服务；不会关闭其他窗口的服务。'
     Write-Host '前端支持热更新；修改 Dart 后端后请关闭窗口，再双击 start.bat。'
-    if (-not $NoBrowser) {
-        try {
-            # Explorer opens the browser outside the service job so cleanup only stops our server.
-            $shell = New-Object -ComObject Shell.Application
-            try { $shell.ShellExecute("http://127.0.0.1:$webPort") }
-            finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null }
-        } catch {
-            Write-Host '无法自动打开默认浏览器，请手动访问上面的网页地址。' -ForegroundColor Yellow
-        }
-    }
-    while ($true) {
-        if ($running.api.HasExited -or $running.web.HasExited) { throw '一个服务已退出，正在关闭本次启动的所有服务' }
-        Start-Sleep -Seconds 1
-    }
+    if (-not $NoBrowser) { Open-WebPage "http://127.0.0.1:$webPort" }
+    Wait-Services @($running.api, $running.web) "http://127.0.0.1:$webPort"
 } catch {
     Write-Host ''
     Write-Host "启动失败：$($_.Exception.Message)" -ForegroundColor Red

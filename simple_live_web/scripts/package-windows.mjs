@@ -166,7 +166,7 @@ try {
   console.log(`便携目录：${bundle}`);
   console.log(`ZIP：${zip}`);
   console.log(`解压后 ${(rawBytes / 1024 / 1024).toFixed(1)} MiB；ZIP ${(statSync(zip).size / 1024 / 1024).toFixed(1)} MiB`);
-  console.log(`完整解压后双击 ${launcherName}；无需安装工具，关闭命令窗口即停止服务。`);
+  console.log(`完整解压后双击 ${launcherName}；无需安装工具，可通过系统托盘打开网页或退出服务，关闭命令窗口也会停止服务。`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
