@@ -42,7 +42,7 @@ function Start-WindowsLauncher {
             $icon = Join-Path $cache 'simple-live-web.ico'
             try {
                 & (Join-Path $PSScriptRoot 'create-windows-icon.ps1') -SourcePng (Join-Path $root 'public\assets\logo.png') -DestinationIco $icon
-                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs')
+                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs')
                 if ($LASTEXITCODE -ne 0) { throw '启动器编译失败；可使用 start.bat -NoTray 查看命令行日志。' }
             } finally {
                 if (Test-Path -LiteralPath $icon -PathType Leaf) { Remove-Item -LiteralPath $icon }

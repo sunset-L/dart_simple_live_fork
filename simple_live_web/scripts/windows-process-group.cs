@@ -1,6 +1,10 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -128,6 +132,62 @@ public sealed class SimpleLiveProcessGroup : IDisposable {
         } finally {
             CloseHandle(info.Thread);
             CloseHandle(info.Process);
+        }
+    }
+    // Create redirected portable workers suspended, attach the owning job, then resume.
+    // This avoids a resident PowerShell and prevents children escaping during startup.
+    public Process StartRedirected(ProcessStartInfo settings,
+            out StreamReader output, out StreamReader error) {
+        output = error = null;
+        AnonymousPipeServerStream stdout = null, stderr = null, stdin = null;
+        IntPtr environment = IntPtr.Zero;
+        var info = new ProcessInfo();
+        Process process = null;
+        bool started = false;
+        try {
+            stdout = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            stderr = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            stdin = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            var keys = new List<string>();
+            foreach (DictionaryEntry entry in settings.EnvironmentVariables) keys.Add((string)entry.Key);
+            keys.Sort(StringComparer.OrdinalIgnoreCase);
+            var block = new StringBuilder();
+            foreach (string key in keys)
+                block.Append(key).Append('=').Append(settings.EnvironmentVariables[key]).Append('\0');
+            block.Append('\0');
+            environment = Marshal.StringToHGlobalUni(block.ToString());
+            var startup = new StartupInfo {
+                Size = Marshal.SizeOf(typeof(StartupInfo)), Flags = 0x100,
+                Input = stdin.ClientSafePipeHandle.DangerousGetHandle(),
+                Output = stdout.ClientSafePipeHandle.DangerousGetHandle(),
+                Error = stderr.ClientSafePipeHandle.DangerousGetHandle()
+            };
+            var command = new StringBuilder("\"" + settings.FileName + "\" " + settings.Arguments);
+            if (!CreateProcess(settings.FileName, command, IntPtr.Zero, IntPtr.Zero, true,
+                    0x08000404u, // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
+                    environment, settings.WorkingDirectory, ref startup, out info))
+                throw new Win32Exception();
+            started = true;
+            if (!AssignProcessToJobObject(job, info.Process)) throw new Win32Exception();
+            process = Process.GetProcessById((int)info.ProcessId);
+            var processHandle = process.Handle;
+            stdout.DisposeLocalCopyOfClientHandle();
+            stderr.DisposeLocalCopyOfClientHandle();
+            stdin.DisposeLocalCopyOfClientHandle();
+            output = new StreamReader(stdout, new UTF8Encoding(false), false, 4096);
+            error = new StreamReader(stderr, new UTF8Encoding(false), false, 4096);
+            if (ResumeThread(info.Thread) == uint.MaxValue) throw new Win32Exception();
+            return process;
+        } catch {
+            if (started) TerminateProcess(info.Process, 1);
+            if (process != null) process.Dispose();
+            if (stdout != null) stdout.Dispose();
+            if (stderr != null) stderr.Dispose();
+            throw;
+        } finally {
+            if (stdin != null) stdin.Dispose();
+            if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
+            if (started) { CloseHandle(info.Thread); CloseHandle(info.Process); }
         }
     }
     sealed class ProcessExitWaitHandle : WaitHandle {

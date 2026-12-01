@@ -1,13 +1,19 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Simple Live Web")]
@@ -63,9 +69,9 @@ internal sealed class LauncherWindow : Form
     private readonly TableLayoutPanel logColumns = new TableLayoutPanel();
     private readonly Font logTimeFont = new Font("Consolas", 9F);
     private readonly Font logLevelFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
-    private static readonly Regex terminalCodes = new Regex(
+    private static readonly Lazy<Regex> terminalCodes = new Lazy<Regex>(delegate { return new Regex(
         @"\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-_])",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled); });
     private readonly Button openButton = new Button();
     private readonly Label status = new Label();
     private readonly Label address = new Label();
@@ -82,6 +88,7 @@ internal sealed class LauncherWindow : Form
     private EventWaitHandle gate;
     private EventWaitHandle answerEvent;
     private Process child;
+    private System.Threading.Timer portableStartupTimeout;
     private string readyFile;
     private string webUrl;
     private bool stopping;
@@ -430,6 +437,7 @@ internal sealed class LauncherWindow : Form
                 ShowOutput();
                 QueueOutput("无法读取启动选项，已使用默认值：" + preferences.LoadError);
             }
+            if (portable) { StartPortableServer(); return; }
             string script = Path.Combine(root, "scripts", "start-windows.ps1");
             if (!File.Exists(script)) throw new FileNotFoundException("缺少启动脚本，请保留完整目录。", script);
             readyFile = Path.GetTempFileName();
@@ -481,6 +489,130 @@ internal sealed class LauncherWindow : Form
         }
     }
 
+    private async void StartPortableServer()
+    {
+        try {
+            // Hash verification runs once at launch, off the UI thread; no PowerShell stays resident.
+            await Task.Run((Action)ValidatePortableBundle);
+            if (stopping || disposed) return;
+            int port = SelectPortablePort();
+            group = new SimpleLiveProcessGroup();
+            var info = new ProcessStartInfo {
+                FileName = Path.Combine(root, "runtime", "dartvm.exe"),
+                Arguments = "\"" + Path.Combine(root, "server", "server.dill") + "\"",
+                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+            };
+            info.EnvironmentVariables["PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            info.EnvironmentVariables["SIMPLE_LIVE_SERVE_STATIC"] = "1";
+            info.EnvironmentVariables["NO_COLOR"] = "1";
+            info.EnvironmentVariables.Remove("FORCE_COLOR");
+            StreamReader stdout, stderr;
+            child = group.StartRedirected(info, out stdout, out stderr);
+            childOwned = true;
+            child.Exited += delegate { PostToUi(ServerExited); };
+            child.EnableRaisingEvents = true;
+            portableStartupTimeout = new System.Threading.Timer(delegate {
+                PostToUi(delegate {
+                    if (ended || stopping || webUrl != null) return;
+                    ended = true;
+                    StopServer();
+                    ShowOutput();
+                    SetStatus("启动超时", Color.FromArgb(207, 79, 91));
+                    QueueOutput("后端启动超过 120 秒，本次进程已清理；请检查随包文件并重新启动。");
+                });
+            }, null, 120000, Timeout.Infinite);
+            // Both readers drain asynchronously, even while tray mode discards log output.
+            ReadPortableOutput(stdout, true);
+            ReadPortableOutput(stderr, false);
+            QueueOutput("便携版直接管理后端，无常驻 PowerShell 或控制台辅助进程。");
+        } catch (Exception error) {
+            if (stopping || disposed) return;
+            ended = true;
+            StopServer();
+            ShowOutput();
+            SetStatus("启动失败", Color.FromArgb(207, 79, 91));
+            QueueOutput("便携版启动失败：" + error.Message);
+            FlushOutput();
+        }
+    }
+
+    private async void ReadPortableOutput(StreamReader reader, bool stdout)
+    {
+        try {
+            using (reader) {
+                string line;
+                while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null) {
+                    const string prefix = "Simple Live Web: ";
+                    if (stdout && line.StartsWith(prefix, StringComparison.Ordinal)) {
+                        string url = line.Substring(prefix.Length);
+                        PostToUi(delegate { if (!stopping && !ended) ServerReady(url); });
+                    }
+                    QueueOutput(line);
+                }
+            }
+        } catch (ObjectDisposedException) { }
+        catch (IOException) { }
+        catch (Exception) {
+            PostToUi(delegate {
+                if (!stopping && !ended) QueueOutput("无法继续读取后端日志，请重新启动便携版。");
+            });
+        }
+    }
+
+    private void ValidatePortableBundle()
+    {
+        if (!Environment.Is64BitOperatingSystem ||
+                Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") == "ARM64" ||
+                Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") == "ARM64")
+            throw new InvalidOperationException("便携版仅支持 Windows 10/11 x64");
+        var manifest = new JavaScriptSerializer().Deserialize<PortableManifest>(
+            File.ReadAllText(Path.Combine(root, "portable.json"), Encoding.UTF8));
+        if (manifest == null || manifest.format != 1 || manifest.architecture != "windows_x64" || manifest.files == null)
+            throw new InvalidDataException("便携包清单无效，请重新完整解压 ZIP");
+        foreach (string required in new[] { "runtime/dartvm.exe", "server/server.dill", "native/dart_quickjs.dll", "dist/index.html" }) {
+            PortableFile entry = manifest.files.Find(delegate(PortableFile value) { return value.path == required; });
+            string path = Path.Combine(root, required.Replace('/', Path.DirectorySeparatorChar));
+            if (entry == null || !File.Exists(path)) throw new FileNotFoundException("随包文件缺失：" + required);
+            using (var input = File.OpenRead(path))
+            using (var hash = SHA256.Create()) {
+                string actual = BitConverter.ToString(hash.ComputeHash(input)).Replace("-", "");
+                if (!String.Equals(actual, entry.sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("随包文件校验失败：" + required);
+            }
+        }
+    }
+
+    private static int SelectPortablePort()
+    {
+        int preferred = 23236;
+        string configured = Environment.GetEnvironmentVariable("SIMPLE_LIVE_WEB_PORT");
+        if (String.IsNullOrEmpty(configured)) configured = Environment.GetEnvironmentVariable("PORT");
+        if (!String.IsNullOrEmpty(configured) &&
+                (!Int32.TryParse(configured, out preferred) || preferred < 1024 || preferred > 65535))
+            throw new InvalidOperationException("端口必须是 1024 至 65535 之间的整数");
+        for (int port = preferred; port <= Math.Min(65535, preferred + 100); port++) {
+            var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.ExclusiveAddressUse = true;
+            try { listener.Start(); return port; }
+            catch (SocketException) { }
+            finally { listener.Stop(); }
+        }
+        throw new IOException("未找到空闲端口，请设置 SIMPLE_LIVE_WEB_PORT 后重试");
+    }
+
+    public sealed class PortableManifest
+    {
+        public int format { get; set; }
+        public string architecture { get; set; }
+        public List<PortableFile> files { get; set; }
+    }
+
+    public sealed class PortableFile
+    {
+        public string path { get; set; }
+        public string sha256 { get; set; }
+    }
+
     private void FlushOutput()
     {
         string raw;
@@ -488,7 +620,7 @@ internal sealed class LauncherWindow : Form
         int[] widths = logColumns.GetColumnWidths();
         if (widths.Length < 2 || widths[0] == 0 || widths[1] == 0) return;
         for (int i = 0; i < 300 && pending.TryDequeue(out raw); i++) {
-            string line = terminalCodes.Replace(raw, "").Replace("\r", "").Replace("\t", "    ");
+            string line = terminalCodes.Value.Replace(raw, "").Replace("\r", "").Replace("\t", "    ");
             line = Regex.Replace(line, @"[\x00-\x08\x0B-\x1F\x7F]", "").TrimEnd();
             if (String.IsNullOrWhiteSpace(line)) continue;
             if (output.TextLength > 250000) {
@@ -538,6 +670,7 @@ internal sealed class LauncherWindow : Form
         Uri url;
         if (webUrl != null || !Uri.TryCreate(text.Trim(), UriKind.Absolute, out url) ||
                 url.Scheme != "http" || url.Host != "127.0.0.1") return;
+        if (portableStartupTimeout != null) { portableStartupTimeout.Dispose(); portableStartupTimeout = null; }
         webUrl = url.AbsoluteUri;
         openItem.Enabled = openButton.Enabled = true;
         address.Text = "访问地址  ·  " + webUrl;
@@ -693,6 +826,7 @@ internal sealed class LauncherWindow : Form
 
     private void StopServer()
     {
+        if (portableStartupTimeout != null) { portableStartupTimeout.Dispose(); portableStartupTimeout = null; }
         if (group != null) { group.Dispose(); group = null; }
         if (child != null) {
             try {
