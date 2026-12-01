@@ -252,7 +252,7 @@ internal sealed class LauncherWindow : Form
         openBrowserOption.AutoSize = true;
         openBrowserOption.Margin = new Padding(0, 2, 24, 0);
         openBrowserOption.Checked = preferences.OpenBrowser;
-        skipCloseConfirmationOption.Text = "不再提醒";
+        skipCloseConfirmationOption.Text = "关闭时自动托盘";
         skipCloseConfirmationOption.AutoSize = true;
         skipCloseConfirmationOption.Margin = new Padding(0, 2, 24, 0);
         skipCloseConfirmationOption.Checked = preferences.SkipCloseConfirmation;
@@ -851,7 +851,7 @@ internal sealed class LauncherWindow : Form
                 ForeColor = Color.FromArgb(100, 116, 139)
             }, 0, 1);
             var skipReminder = new CheckBox {
-                Text = "不再提醒（记住本次选择）", AutoSize = true,
+                Text = "不再提醒", AutoSize = true,
                 Checked = preferences.SkipCloseConfirmation,
                 Margin = new Padding(0, 2, 0, 0)
             };
