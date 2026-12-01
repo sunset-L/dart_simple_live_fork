@@ -54,6 +54,9 @@ internal sealed class LauncherWindow : Form
     private readonly string root;
     private readonly bool portable;
     private readonly bool noBrowser;
+    private readonly LauncherPreferences preferences;
+    private readonly CheckBox silentStartOption = new CheckBox();
+    private readonly CheckBox openBrowserOption = new CheckBox();
     private readonly RichTextBox output = new RichTextBox();
     private readonly Button copyButton = new Button();
     private readonly Label logSummary = new Label();
@@ -69,10 +72,15 @@ internal sealed class LauncherWindow : Form
     private readonly ConcurrentQueue<string> pending = new ConcurrentQueue<string>();
     private readonly NotifyIcon tray = new NotifyIcon();
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
-    private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    private readonly object outputLock = new object();
+    private volatile bool captureOutput = true;
+    private int outputScheduled;
+    private bool startScheduled;
+    private readonly string eventPrefix = "SimpleLiveWeb:" + Guid.NewGuid().ToString("N") + ":";
     private readonly ToolStripItem openItem;
     private SimpleLiveProcessGroup group;
     private EventWaitHandle gate;
+    private EventWaitHandle answerEvent;
     private Process child;
     private string readyFile;
     private string webUrl;
@@ -88,6 +96,7 @@ internal sealed class LauncherWindow : Form
         this.root = root;
         this.portable = portable;
         this.noBrowser = noBrowser;
+        preferences = LauncherPreferences.Load(portable);
         Text = portable ? "Simple Live Web - 运行日志" : "Simple Live Web 开发版 - 运行日志";
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -95,19 +104,20 @@ internal sealed class LauncherWindow : Form
         Font = new Font("Microsoft YaHei UI", 9F);
         BackColor = Color.FromArgb(247, 248, 250);
         ForeColor = Color.FromArgb(37, 42, 52);
-        MinimumSize = new Size(740, 500);
-        ClientSize = new Size(936, 600);
+        MinimumSize = new Size(740, 540);
+        ClientSize = new Size(936, 640);
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var layout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
             Padding = new Padding(24, 16, 24, 8)
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
@@ -166,6 +176,29 @@ internal sealed class LauncherWindow : Form
         connectionCard.Controls.Add(connection);
         layout.Controls.Add(connectionCard, 0, 1);
 
+        var options = new FlowLayoutPanel {
+            Dock = DockStyle.Fill, WrapContents = false,
+            Margin = Padding.Empty, Padding = new Padding(0, 8, 0, 0)
+        };
+        silentStartOption.Text = "静默启动";
+        silentStartOption.AutoSize = true;
+        silentStartOption.Margin = new Padding(0, 2, 24, 0);
+        silentStartOption.Checked = preferences.SilentStart;
+        silentStartOption.AccessibleDescription = "下次启动直接进入托盘，不显示日志窗口";
+        openBrowserOption.Text = "自动打开浏览器";
+        openBrowserOption.AutoSize = true;
+        openBrowserOption.Margin = new Padding(0, 2, 24, 0);
+        openBrowserOption.Checked = preferences.OpenBrowser;
+        silentStartOption.CheckedChanged += delegate { SaveOptions(); };
+        openBrowserOption.CheckedChanged += delegate { SaveOptions(); };
+        options.Controls.Add(silentStartOption);
+        options.Controls.Add(openBrowserOption);
+        options.Controls.Add(new Label {
+            Text = "自动保存 · 静默启动下次生效", AutoSize = true,
+            Margin = new Padding(0, 3, 0, 0), ForeColor = Color.FromArgb(123, 132, 145)
+        });
+        layout.Controls.Add(options, 0, 2);
+
         var logHeading = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty
         };
@@ -196,7 +229,7 @@ internal sealed class LauncherWindow : Form
             }
         };
         logHeading.Controls.Add(copyButton, 2, 0);
-        layout.Controls.Add(logHeading, 0, 2);
+        layout.Controls.Add(logHeading, 0, 3);
 
         var logCard = new LauncherCard {
             Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(18, 10, 14, 14)
@@ -239,12 +272,12 @@ internal sealed class LauncherWindow : Form
         output.AccessibleName = "运行日志";
         logLayout.Controls.Add(output, 0, 1);
         logCard.Controls.Add(logLayout);
-        layout.Controls.Add(logCard, 0, 3);
+        layout.Controls.Add(logCard, 0, 4);
         layout.Controls.Add(new Label {
             Text = "关闭窗口可选择保留托盘   ·   Ctrl+C 立即退出   ·   日志可选中复制",
             Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true,
             ForeColor = Color.FromArgb(123, 132, 145), TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 4);
+        }, 0, 5);
         ResumeLayout(true);
         openItem = menu.Items.Add("打开网页");
         openItem.Enabled = false;
@@ -256,9 +289,8 @@ internal sealed class LauncherWindow : Form
         tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += delegate { OpenPage(); };
-        // A foreground window has no tray icon. Only an explicit background choice creates one.
+        // Only a saved silent-start preference or an explicit background choice creates the tray.
         tray.Visible = false;
-        Shown += delegate { StartServer(); };
         FormClosing += OnWindowClosing;
         KeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.Control && e.KeyCode == Keys.C &&
@@ -268,8 +300,104 @@ internal sealed class LauncherWindow : Form
                 StopAndClose();
             }
         };
-        timer.Interval = 250;
-        timer.Tick += delegate { ReadServerState(); };
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        bool start = value && !startScheduled;
+        if (start) {
+            startScheduled = true;
+            if (silentStartOption.Checked) {
+                value = false;
+                EnterTray();
+            }
+            // A hidden main form still needs a handle and message loop for worker notifications.
+            if (!IsHandleCreated) CreateHandle();
+        }
+        base.SetVisibleCore(value);
+        if (start) PostToUi(StartServer);
+    }
+
+    private void SaveOptions()
+    {
+        preferences.SilentStart = silentStartOption.Checked;
+        preferences.OpenBrowser = openBrowserOption.Checked;
+        try { preferences.Save(); }
+        catch (Exception error) {
+            if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+            MessageBox.Show(this, "无法保存启动选项，下次启动可能恢复默认值：\r\n" + error.Message,
+                "启动选项", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private bool PostToUi(MethodInvoker action)
+    {
+        if (disposed || IsDisposed || Disposing || !IsHandleCreated) return false;
+        try {
+            BeginInvoke(new MethodInvoker(delegate {
+                if (!disposed && !IsDisposed && !Disposing) action();
+            }));
+            return true;
+        } catch (InvalidOperationException) { return false; }
+    }
+
+    private void ScheduleOutput()
+    {
+        if (Interlocked.CompareExchange(ref outputScheduled, 1, 0) != 0) return;
+        if (!PostToUi(DrainOutput)) Interlocked.Exchange(ref outputScheduled, 0);
+    }
+
+    private void QueueOutput(string text)
+    {
+        if (text == null || !captureOutput) return;
+        lock (outputLock) {
+            if (!captureOutput || pending.Count >= 2048) return;
+            pending.Enqueue(text);
+        }
+        ScheduleOutput();
+    }
+
+    private void DrainOutput()
+    {
+        if (captureOutput) FlushOutput();
+        Interlocked.Exchange(ref outputScheduled, 0);
+        if (captureOutput && !pending.IsEmpty) ScheduleOutput();
+    }
+
+    private void ReceiveOutput(string text)
+    {
+        if (text == null) return;
+        if (!text.StartsWith(eventPrefix, StringComparison.Ordinal)) {
+            QueueOutput(text);
+            return;
+        }
+        string message = text.Substring(eventPrefix.Length);
+        int separator = message.IndexOf(':');
+        if (separator < 0) return;
+        string kind = message.Substring(0, separator);
+        string payload;
+        try { payload = Encoding.UTF8.GetString(Convert.FromBase64String(message.Substring(separator + 1))); }
+        catch (FormatException) { return; }
+        PostToUi(delegate {
+            if (stopping || ended) return;
+            if (kind == "ready") ServerReady(payload);
+            else if (kind == "prompt" && !confirmingSetup) ConfirmSetup(payload);
+        });
+    }
+
+    private void EnterTray()
+    {
+        lock (outputLock) {
+            captureOutput = false;
+            string ignored;
+            while (pending.TryDequeue(out ignored)) { }
+        }
+        output.Clear();
+        logCount = 0;
+        logSummary.Text = "托盘期间不记录日志";
+        copyButton.Enabled = false;
+        tray.Visible = true;
+        Hide();
     }
 
     private static void StyleButton(Button button, string text, bool primary)
@@ -298,16 +426,22 @@ internal sealed class LauncherWindow : Form
     {
         try
         {
+            if (!String.IsNullOrEmpty(preferences.LoadError)) {
+                ShowOutput();
+                QueueOutput("无法读取启动选项，已使用默认值：" + preferences.LoadError);
+            }
             string script = Path.Combine(root, "scripts", "start-windows.ps1");
             if (!File.Exists(script)) throw new FileNotFoundException("缺少启动脚本，请保留完整目录。", script);
             readyFile = Path.GetTempFileName();
             string gateName = "Local\\SimpleLiveWeb-" + Guid.NewGuid().ToString("N");
             gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName);
+            string answerName = gateName + "-answer";
+            answerEvent = new EventWaitHandle(false, EventResetMode.AutoReset, answerName);
             group = new SimpleLiveProcessGroup();
             var info = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
                 Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"" + script +
-                    "\" -Worker -NoTray" + (portable ? " -Portable" : "") + (noBrowser ? " -NoBrowser" : ""),
+                    "\" -Worker -NoTray -NoBrowser" + (portable ? " -Portable" : ""),
                 WorkingDirectory = root,
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -321,13 +455,12 @@ internal sealed class LauncherWindow : Form
             info.EnvironmentVariables["NO_COLOR"] = "1";
             info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_READY_FILE"] = readyFile;
             info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_GATE"] = gateName;
-            child = new Process { StartInfo = info };
-            child.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                if (e.Data != null) pending.Enqueue(e.Data);
-            };
-            child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                if (e.Data != null) pending.Enqueue(e.Data);
-            };
+            info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_EVENT_PREFIX"] = eventPrefix;
+            info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_ANSWER_EVENT"] = answerName;
+            child = new Process { StartInfo = info, EnableRaisingEvents = true };
+            child.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { ReceiveOutput(e.Data); };
+            child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { QueueOutput(e.Data); };
+            child.Exited += delegate { PostToUi(ServerExited); };
             child.Start();
             // The worker waits for this gate before spawning anything; no child escapes the job.
             group.Attach(child);
@@ -335,15 +468,15 @@ internal sealed class LauncherWindow : Form
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
             gate.Set();
-            pending.Enqueue("服务启动后可关闭窗口选择“保留托盘”；选择“立即关闭”或按 Ctrl+C 退出。");
-            timer.Start();
+            QueueOutput("服务启动后可关闭窗口选择“保留托盘”；选择“立即关闭”或按 Ctrl+C 退出。");
         }
         catch (Exception error)
         {
             ended = true;
             StopServer();
+            ShowOutput();
             SetStatus("启动失败", Color.FromArgb(207, 79, 91));
-            pending.Enqueue("启动失败：" + error.Message);
+            QueueOutput("启动失败：" + error.Message);
             FlushOutput();
         }
     }
@@ -400,47 +533,34 @@ internal sealed class LauncherWindow : Form
         output.ScrollToCaret();
     }
 
-    private void ReadServerState()
+    private void ServerReady(string text)
     {
-        if (confirmingSetup) return;
+        Uri url;
+        if (webUrl != null || !Uri.TryCreate(text.Trim(), UriKind.Absolute, out url) ||
+                url.Scheme != "http" || url.Host != "127.0.0.1") return;
+        webUrl = url.AbsoluteUri;
+        openItem.Enabled = openButton.Enabled = true;
+        address.Text = "访问地址  ·  " + webUrl;
+        address.ForeColor = ForeColor;
+        SetStatus("运行中", Color.FromArgb(37, 137, 99));
+        if (!noBrowser && openBrowserOption.Checked) OpenPage();
+    }
+
+    private void ServerExited()
+    {
+        if (ended || stopping || child == null) return;
+        ended = true;
+        int code = child.ExitCode;
+        StopServer();
+        bool wasBackground = !captureOutput;
+        ShowOutput();
+        QueueOutput(code == 0 ? "服务已结束，可以关闭窗口。" :
+            "服务已退出（退出码 " + code + "），本次子进程已清理。" +
+            (wasBackground ? "托盘期间未记录日志，可取消静默启动后重新启动查看。" : "请查看上方日志。"));
         FlushOutput();
-        if (webUrl == null && readyFile != null)
-        {
-            try {
-                string request = readyFile + ".prompt";
-                if (File.Exists(request)) {
-                    string prompt = File.ReadAllText(request);
-                    if (prompt.EndsWith("\n", StringComparison.Ordinal)) {
-                        File.Delete(request);
-                        ConfirmSetup(prompt.TrimEnd());
-                    }
-                }
-                string text = File.ReadAllText(readyFile);
-                Uri url;
-                if (text.EndsWith("\n", StringComparison.Ordinal) &&
-                        Uri.TryCreate(text.Trim(), UriKind.Absolute, out url) &&
-                        url.Scheme == "http" && url.Host == "127.0.0.1") {
-                    webUrl = url.AbsoluteUri;
-                    openItem.Enabled = openButton.Enabled = true;
-                    address.Text = "访问地址  ·  " + webUrl;
-                    address.ForeColor = ForeColor;
-                    SetStatus("运行中", Color.FromArgb(37, 137, 99));
-                }
-            } catch (IOException) { }
-        }
-        if (!ended && child != null && child.HasExited)
-        {
-            ended = true;
-            int code = child.ExitCode;
-            StopServer();
-            pending.Enqueue(code == 0 ? "服务已结束，可以关闭窗口。" :
-                "服务已退出（退出码 " + code + "），本次子进程已清理，请查看上方日志。");
-            FlushOutput();
-            openItem.Enabled = openButton.Enabled = false;
-            SetStatus(code == 0 ? "已停止" : "服务异常",
-                code == 0 ? Color.FromArgb(123, 132, 145) : Color.FromArgb(207, 79, 91));
-            ShowOutput();
-        }
+        openItem.Enabled = openButton.Enabled = false;
+        SetStatus(code == 0 ? "已停止" : "服务异常",
+            code == 0 ? Color.FromArgb(123, 132, 145) : Color.FromArgb(207, 79, 91));
     }
 
     private void ConfirmSetup(string prompt)
@@ -448,19 +568,20 @@ internal sealed class LauncherWindow : Form
         confirmingSetup = true;
         try {
             string question = prompt.Replace("按 Enter 同意", "是否").Replace("，输入其他内容取消", "？");
-            SetStatus("等待确认", Color.FromArgb(164, 112, 30));
-            pending.Enqueue(question);
-            FlushOutput();
             ShowOutput();
+            SetStatus("等待确认", Color.FromArgb(164, 112, 30));
+            QueueOutput(question);
+            FlushOutput();
             var result = MessageBox.Show(this, question + "\r\n\r\n请先查看日志中的操作说明；选择“否”将取消。",
                 "准备运行环境", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2);
             if (ended || child == null || child.HasExited) return;
             File.WriteAllText(readyFile + ".answer", result == DialogResult.Yes ? "\n" : "取消\n",
                 new UTF8Encoding(false));
+            answerEvent.Set();
             SetStatus(result == DialogResult.Yes ? "正在准备" : "正在取消", Color.FromArgb(50, 132, 217));
         } catch (IOException error) {
-            pending.Enqueue("无法提交环境确认，已停止本次服务：" + error.Message);
+            QueueOutput("无法提交环境确认，已停止本次服务：" + error.Message);
             ended = true;
             StopServer();
             SetStatus("确认失败", Color.FromArgb(207, 79, 91));
@@ -481,10 +602,13 @@ internal sealed class LauncherWindow : Form
 
     private void ShowOutput()
     {
+        bool wasBackground = !captureOutput;
+        captureOutput = true;
         tray.Visible = false;
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
+        if (wasBackground) QueueOutput("托盘期间未记录日志，现已恢复日志显示；仅记录恢复后的输出。");
     }
 
     private void OnWindowClosing(object sender, FormClosingEventArgs e)
@@ -495,8 +619,7 @@ internal sealed class LauncherWindow : Form
             if (AskToKeepRunning() && !ended && !child.HasExited)
             {
                 e.Cancel = true;
-                tray.Visible = true;
-                Hide();
+                EnterTray();
                 return;
             }
         }
@@ -587,16 +710,15 @@ internal sealed class LauncherWindow : Form
         if (disposing && !disposed)
         {
             disposed = true;
-            timer.Stop();
             StopServer();
             tray.Visible = false;
             tray.Dispose();
             menu.Dispose();
-            timer.Dispose();
             logTimeFont.Dispose();
             logLevelFont.Dispose();
             if (child != null) child.Dispose();
             if (gate != null) gate.Dispose();
+            if (answerEvent != null) answerEvent.Dispose();
             if (readyFile != null) {
                 foreach (string path in new[] { readyFile, readyFile + ".prompt", readyFile + ".answer" }) {
                     try { File.Delete(path); } catch (IOException) { }
@@ -604,6 +726,56 @@ internal sealed class LauncherWindow : Form
             }
         }
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class LauncherPreferences
+{
+    internal bool SilentStart;
+    internal bool OpenBrowser = true;
+    internal string LoadError;
+    private string path;
+
+    internal static LauncherPreferences Load(bool portable)
+    {
+        var settings = new LauncherPreferences();
+        string data = Environment.GetEnvironmentVariable("SIMPLE_LIVE_DATA_DIR");
+        if (String.IsNullOrEmpty(data)) data = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "simple-live-web");
+        settings.path = Path.Combine(data, portable ? "launcher-portable.ini" : "launcher-development.ini");
+        try {
+            if (File.Exists(settings.path)) {
+                foreach (string line in File.ReadAllLines(settings.path, Encoding.UTF8)) {
+                    string[] pair = line.Split(new[] { '=' }, 2);
+                    bool value;
+                    if (pair.Length != 2 || !Boolean.TryParse(pair[1].Trim(), out value)) continue;
+                    if (pair[0].Trim() == "silentStart") settings.SilentStart = value;
+                    else if (pair[0].Trim() == "openBrowser") settings.OpenBrowser = value;
+                }
+            }
+        } catch (Exception error) {
+            if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+            settings.SilentStart = false;
+            settings.OpenBrowser = true;
+            settings.LoadError = error.Message;
+        }
+        return settings;
+    }
+
+    internal void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            File.WriteAllText(temporary, "silentStart=" + SilentStart + "\nopenBrowser=" + OpenBrowser + "\n",
+                new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+        } finally {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }
 

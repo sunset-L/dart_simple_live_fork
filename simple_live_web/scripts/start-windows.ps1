@@ -382,10 +382,27 @@ function Open-WebPage([string]$Url) {
     }
 }
 
+function Send-LauncherEvent([string]$Kind, [string]$Text) {
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    [Console]::Out.WriteLine($env:SIMPLE_LIVE_LAUNCHER_EVENT_PREFIX + $Kind + ':' + $payload)
+    [Console]::Out.Flush()
+}
+
 function Read-SetupChoice([string]$Prompt) {
     if (-not $env:SIMPLE_LIVE_LAUNCHER_READY_FILE) { return (Read-Host $Prompt) }
     $request = $env:SIMPLE_LIVE_LAUNCHER_READY_FILE + '.prompt'
     $response = $env:SIMPLE_LIVE_LAUNCHER_READY_FILE + '.answer'
+    if ($env:SIMPLE_LIVE_LAUNCHER_EVENT_PREFIX -and $env:SIMPLE_LIVE_LAUNCHER_ANSWER_EVENT) {
+        $confirmation = [Threading.EventWaitHandle]::OpenExisting($env:SIMPLE_LIVE_LAUNCHER_ANSWER_EVENT)
+        try {
+            Send-LauncherEvent 'prompt' $Prompt
+            [void]$confirmation.WaitOne()
+            $answer = [IO.File]::ReadAllText($response)
+            Remove-Item -LiteralPath $response
+            return $answer.TrimEnd([char[]]"`r`n")
+        } finally { $confirmation.Dispose() }
+    }
+    # Compatibility with older launchers; current launchers use event notification above.
     [IO.File]::WriteAllText($request, $Prompt + "`n", (New-Object Text.UTF8Encoding($false)))
     while ($true) {
         if (Test-Path -LiteralPath $response -PathType Leaf) {
@@ -401,7 +418,7 @@ function Read-SetupChoice([string]$Prompt) {
 }
 function Show-RunInstructions {
     if ($env:SIMPLE_LIVE_LAUNCHER_READY_FILE) {
-        Write-Host '关闭日志窗口时询问是否后台运行：选“是”隐藏窗口并保留托盘；选“否”退出服务。'
+        Write-Host '关闭日志窗口时询问是否后台运行：选“保留托盘”隐藏窗口；选“立即关闭”退出服务。'
         Write-Host '托盘可打开网页、显示运行日志或直接退出；Ctrl+C 直接停止服务，关闭浏览器不停止服务。'
     } else {
         Write-Host '纯命令行模式：关闭窗口或按 Ctrl+C 会停止本次服务；关闭浏览器不停止服务。'
@@ -409,6 +426,12 @@ function Show-RunInstructions {
 }
 
 function Wait-Services([Diagnostics.Process[]]$Processes, [string]$Url) {
+    if ($env:SIMPLE_LIVE_LAUNCHER_EVENT_PREFIX) {
+        Send-LauncherEvent 'ready' $Url
+        $index = [SimpleLiveProcessGroup]::WaitForAnyExit($Processes)
+        throw "服务已退出（退出码 $($Processes[$index].ExitCode)），正在关闭本次启动的所有服务"
+    }
+    # Keep the interruptible console path for -NoTray and older launchers.
     if ($env:SIMPLE_LIVE_LAUNCHER_READY_FILE) {
         [IO.File]::WriteAllText($env:SIMPLE_LIVE_LAUNCHER_READY_FILE, $Url + "`n", (New-Object Text.UTF8Encoding($false)))
     }

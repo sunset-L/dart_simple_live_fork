@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 public sealed class SimpleLiveProcessGroup : IDisposable {
     [StructLayout(LayoutKind.Sequential)]
@@ -127,6 +128,24 @@ public sealed class SimpleLiveProcessGroup : IDisposable {
         } finally {
             CloseHandle(info.Thread);
             CloseHandle(info.Process);
+        }
+    }
+    sealed class ProcessExitWaitHandle : WaitHandle {
+        public ProcessExitWaitHandle(Process process) {
+            // The Process owns this handle; disposing the wait wrapper must not close it.
+            SafeWaitHandle = new Microsoft.Win32.SafeHandles.SafeWaitHandle(process.Handle, false);
+        }
+    }
+    public static int WaitForAnyExit(Process[] processes) {
+        if (processes == null || processes.Length == 0 || processes.Length > 64)
+            throw new ArgumentException("需要等待 1 到 64 个服务进程", "processes");
+        var handles = new WaitHandle[processes.Length];
+        try {
+            for (int i = 0; i < processes.Length; i++)
+                handles[i] = new ProcessExitWaitHandle(processes[i]);
+            return WaitHandle.WaitAny(handles);
+        } finally {
+            foreach (var handle in handles) if (handle != null) handle.Dispose();
         }
     }
     public void Dispose() {
