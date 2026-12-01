@@ -63,6 +63,7 @@ internal sealed class LauncherWindow : Form
     private readonly LauncherPreferences preferences;
     private CheckBox silentStartOption;
     private CheckBox openBrowserOption;
+    private CheckBox skipCloseConfirmationOption;
     private RichTextBox output;
     private Button copyButton;
     private Label logSummary;
@@ -99,6 +100,7 @@ internal sealed class LauncherWindow : Form
     private bool disposed;
     private bool childOwned;
     private bool confirmingSetup;
+    private bool confirmingClose;
     private int logCount;
 
     internal LauncherWindow(string root, bool portable, bool noBrowser)
@@ -152,6 +154,7 @@ internal sealed class LauncherWindow : Form
         SuspendLayout();
         silentStartOption = new CheckBox();
         openBrowserOption = new CheckBox();
+        skipCloseConfirmationOption = new CheckBox();
         output = new RichTextBox();
         copyButton = new Button();
         logSummary = new Label();
@@ -249,10 +252,18 @@ internal sealed class LauncherWindow : Form
         openBrowserOption.AutoSize = true;
         openBrowserOption.Margin = new Padding(0, 2, 24, 0);
         openBrowserOption.Checked = preferences.OpenBrowser;
+        skipCloseConfirmationOption.Text = "不再提醒";
+        skipCloseConfirmationOption.AutoSize = true;
+        skipCloseConfirmationOption.Margin = new Padding(0, 2, 24, 0);
+        skipCloseConfirmationOption.Checked = preferences.SkipCloseConfirmation;
+        skipCloseConfirmationOption.AccessibleDescription =
+            "关闭应用面板时不再询问，按上次确认的选择执行；尚未选择时默认保留托盘";
         silentStartOption.CheckedChanged += delegate { SaveOptions(); };
         openBrowserOption.CheckedChanged += delegate { SaveOptions(); };
+        skipCloseConfirmationOption.CheckedChanged += delegate { SaveOptions(); };
         options.Controls.Add(silentStartOption);
         options.Controls.Add(openBrowserOption);
+        options.Controls.Add(skipCloseConfirmationOption);
         options.Controls.Add(new Label {
             Text = "自动保存 · 静默启动下次生效", AutoSize = true,
             Margin = new Padding(0, 3, 0, 0), ForeColor = Color.FromArgb(123, 132, 145)
@@ -364,9 +375,19 @@ internal sealed class LauncherWindow : Form
 
     private void SaveOptions()
     {
-        if (silentStartOption == null || openBrowserOption == null) return;
+        if (silentStartOption == null || openBrowserOption == null ||
+                skipCloseConfirmationOption == null) return;
+        bool changed = preferences.SilentStart != silentStartOption.Checked ||
+            preferences.OpenBrowser != openBrowserOption.Checked ||
+            preferences.SkipCloseConfirmation != skipCloseConfirmationOption.Checked;
         preferences.SilentStart = silentStartOption.Checked;
         preferences.OpenBrowser = openBrowserOption.Checked;
+        preferences.SkipCloseConfirmation = skipCloseConfirmationOption.Checked;
+        if (changed) SavePreferences();
+    }
+
+    private void SavePreferences()
+    {
         try { preferences.Save(); }
         catch (Exception error) {
             if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
@@ -453,6 +474,7 @@ internal sealed class LauncherWindow : Form
         panelFonts.Clear();
         silentStartOption = null;
         openBrowserOption = null;
+        skipCloseConfirmationOption = null;
         output = null;
         copyButton = null;
         logSummary = null;
@@ -768,17 +790,28 @@ internal sealed class LauncherWindow : Form
         if (!stopping && e.CloseReason == CloseReason.UserClosing &&
                 !ended && IsServerRunning)
         {
-            if (AskToKeepRunning() && !ended && IsServerRunning)
+            e.Cancel = true;
+            if (confirmingClose) return;
+            DialogResult decision;
+            confirmingClose = true;
+            try {
+                decision = preferences.SkipCloseConfirmation ?
+                    (preferences.KeepInTrayOnClose ? DialogResult.Yes : DialogResult.No) :
+                    AskToKeepRunning();
+            } finally { confirmingClose = false; }
+            if (stopping) { e.Cancel = false; return; }
+            if (decision != DialogResult.Yes && decision != DialogResult.No) return;
+            if (decision == DialogResult.Yes && !ended && IsServerRunning)
             {
-                e.Cancel = true;
                 EnterTray();
                 return;
             }
+            e.Cancel = false;
         }
         stopping = true;
     }
 
-    private bool AskToKeepRunning()
+    private DialogResult AskToKeepRunning()
     {
         using (var headingFont = new Font(Font.FontFamily, 12F, FontStyle.Bold))
         using (var dialog = new Form()) {
@@ -789,18 +822,23 @@ internal sealed class LauncherWindow : Form
             dialog.Font = Font;
             dialog.BackColor = BackColor;
             dialog.ForeColor = ForeColor;
-            dialog.ClientSize = new Size(460, 196);
+            dialog.ClientSize = new Size(460, 226);
             dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
-            dialog.ControlBox = false;
+            dialog.ControlBox = true;
+            dialog.MinimizeBox = false;
+            dialog.MaximizeBox = false;
+            dialog.ShowIcon = false;
+            dialog.KeyPreview = true;
             dialog.ShowInTaskbar = false;
             dialog.StartPosition = FormStartPosition.CenterParent;
             var content = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
                 Padding = new Padding(24, 18, 24, 18)
             };
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             content.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             content.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             content.Controls.Add(new Label {
                 Text = "关闭窗口后继续在后台运行吗？", Dock = DockStyle.Fill,
@@ -812,6 +850,12 @@ internal sealed class LauncherWindow : Form
                 Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0),
                 ForeColor = Color.FromArgb(100, 116, 139)
             }, 0, 1);
+            var skipReminder = new CheckBox {
+                Text = "不再提醒（记住本次选择）", AutoSize = true,
+                Checked = preferences.SkipCloseConfirmation,
+                Margin = new Padding(0, 2, 0, 0)
+            };
+            content.Controls.Add(skipReminder, 0, 2);
             var buttons = new FlowLayoutPanel {
                 Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
                 WrapContents = false, Margin = Padding.Empty
@@ -824,17 +868,35 @@ internal sealed class LauncherWindow : Form
             StyleButton(keepButton, "保留托盘", true);
             buttons.Controls.Add(closeButton);
             buttons.Controls.Add(keepButton);
-            content.Controls.Add(buttons, 0, 2);
+            content.Controls.Add(buttons, 0, 3);
             dialog.Controls.Add(content);
             dialog.AcceptButton = keepButton;
-            dialog.CancelButton = closeButton;
+            // Closing the dialog or pressing Escape cancels; only the two buttons choose an action.
+            dialog.FormClosing += delegate {
+                if (dialog.DialogResult != DialogResult.Yes && dialog.DialogResult != DialogResult.No)
+                    dialog.DialogResult = DialogResult.Cancel;
+            };
+            dialog.KeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.KeyCode != Keys.Escape) return;
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                dialog.DialogResult = DialogResult.Cancel;
+            };
             dialog.ActiveControl = keepButton;
             dialog.Shown += delegate {
                 keepButton.Focus();
                 Cursor.Position = keepButton.PointToScreen(new Point(keepButton.Width / 2, keepButton.Height / 2));
             };
             dialog.ResumeLayout(true);
-            return dialog.ShowDialog(this) == DialogResult.Yes;
+            DialogResult result = dialog.ShowDialog(this);
+            if (result == DialogResult.Yes || result == DialogResult.No) {
+                preferences.SkipCloseConfirmation = skipReminder.Checked;
+                preferences.KeepInTrayOnClose = result == DialogResult.Yes;
+                if (skipCloseConfirmationOption != null)
+                    skipCloseConfirmationOption.Checked = preferences.SkipCloseConfirmation;
+                SavePreferences();
+            }
+            return result;
         }
     }
 
@@ -887,6 +949,8 @@ internal sealed class LauncherPreferences
 {
     internal bool SilentStart;
     internal bool OpenBrowser = true;
+    internal bool SkipCloseConfirmation;
+    internal bool KeepInTrayOnClose = true;
     internal string LoadError;
     private string path;
 
@@ -905,12 +969,16 @@ internal sealed class LauncherPreferences
                     if (pair.Length != 2 || !Boolean.TryParse(pair[1].Trim(), out value)) continue;
                     if (pair[0].Trim() == "silentStart") settings.SilentStart = value;
                     else if (pair[0].Trim() == "openBrowser") settings.OpenBrowser = value;
+                    else if (pair[0].Trim() == "skipCloseConfirmation") settings.SkipCloseConfirmation = value;
+                    else if (pair[0].Trim() == "keepInTrayOnClose") settings.KeepInTrayOnClose = value;
                 }
             }
         } catch (Exception error) {
             if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
             settings.SilentStart = false;
             settings.OpenBrowser = true;
+            settings.SkipCloseConfirmation = false;
+            settings.KeepInTrayOnClose = true;
             settings.LoadError = error.Message;
         }
         return settings;
@@ -921,7 +989,9 @@ internal sealed class LauncherPreferences
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
-            File.WriteAllText(temporary, "silentStart=" + SilentStart + "\nopenBrowser=" + OpenBrowser + "\n",
+            File.WriteAllText(temporary, "silentStart=" + SilentStart + "\nopenBrowser=" + OpenBrowser +
+                "\nskipCloseConfirmation=" + SkipCloseConfirmation +
+                "\nkeepInTrayOnClose=" + KeepInTrayOnClose + "\n",
                 new UTF8Encoding(false));
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
