@@ -70,6 +70,10 @@ class AccountService {
   final _qr = <String, ({String key, String revision, DateTime expires})>{};
   final _polling = <String>{};
 
+  bool get hasPendingLogin =>
+      _polling.isNotEmpty ||
+      _qr.values.any((session) => session.expires.isAfter(DateTime.now()));
+
   File get _file => File('${_directory.path}/accounts.json');
   String _token() => base64UrlEncode(
     List.generate(24, (_) => _random.nextInt(256)),

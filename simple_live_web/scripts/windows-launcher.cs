@@ -88,7 +88,7 @@ internal sealed class LauncherWindow : Form
     private EventWaitHandle gate;
     private EventWaitHandle answerEvent;
     private Process child;
-    private System.Threading.Timer portableStartupTimeout;
+    private WindowsPortableHost portableHost;
     private string readyFile;
     private string webUrl;
     private bool stopping;
@@ -492,39 +492,24 @@ internal sealed class LauncherWindow : Form
     private async void StartPortableServer()
     {
         try {
-            // Hash verification runs once at launch, off the UI thread; no PowerShell stays resident.
             await Task.Run((Action)ValidatePortableBundle);
             if (stopping || disposed) return;
-            int port = SelectPortablePort();
-            group = new SimpleLiveProcessGroup();
-            var info = new ProcessStartInfo {
-                FileName = Path.Combine(root, "runtime", "dartvm.exe"),
-                Arguments = "\"" + Path.Combine(root, "server", "server.dill") + "\"",
-                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
-            };
-            info.EnvironmentVariables["PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            info.EnvironmentVariables["SIMPLE_LIVE_SERVE_STATIC"] = "1";
-            info.EnvironmentVariables["NO_COLOR"] = "1";
-            info.EnvironmentVariables.Remove("FORCE_COLOR");
-            StreamReader stdout, stderr;
-            child = group.StartRedirected(info, out stdout, out stderr);
-            childOwned = true;
-            child.Exited += delegate { PostToUi(ServerExited); };
-            child.EnableRaisingEvents = true;
-            portableStartupTimeout = new System.Threading.Timer(delegate {
-                PostToUi(delegate {
-                    if (ended || stopping || webUrl != null) return;
+            portableHost = new WindowsPortableHost(root, QueueOutput,
+                delegate(string text) { PostToUi(delegate {
+                    if (!stopping && !ended) SetStatus(text, Color.FromArgb(37, 137, 99));
+                }); },
+                delegate(string error) { PostToUi(delegate {
+                    if (stopping || ended) return;
                     ended = true;
                     StopServer();
                     ShowOutput();
-                    SetStatus("启动超时", Color.FromArgb(207, 79, 91));
-                    QueueOutput("后端启动超过 120 秒，本次进程已清理；请检查随包文件并重新启动。");
-                });
-            }, null, 120000, Timeout.Infinite);
-            // Both readers drain asynchronously, even while tray mode discards log output.
-            ReadPortableOutput(stdout, true);
-            ReadPortableOutput(stderr, false);
-            QueueOutput("便携版直接管理后端，无常驻 PowerShell 或控制台辅助进程。");
+                    SetStatus("访问入口已停止", Color.FromArgb(207, 79, 91));
+                    QueueOutput(error);
+                    FlushOutput();
+                }); });
+            ServerReady(portableHost.Start());
+            SetStatus("休眠待命", Color.FromArgb(37, 137, 99));
+            QueueOutput("本机访问入口已就绪；首次访问自动启动后端，空闲 60 秒后自动休眠。");
         } catch (Exception error) {
             if (stopping || disposed) return;
             ended = true;
@@ -533,29 +518,6 @@ internal sealed class LauncherWindow : Form
             SetStatus("启动失败", Color.FromArgb(207, 79, 91));
             QueueOutput("便携版启动失败：" + error.Message);
             FlushOutput();
-        }
-    }
-
-    private async void ReadPortableOutput(StreamReader reader, bool stdout)
-    {
-        try {
-            using (reader) {
-                string line;
-                while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null) {
-                    const string prefix = "Simple Live Web: ";
-                    if (stdout && line.StartsWith(prefix, StringComparison.Ordinal)) {
-                        string url = line.Substring(prefix.Length);
-                        PostToUi(delegate { if (!stopping && !ended) ServerReady(url); });
-                    }
-                    QueueOutput(line);
-                }
-            }
-        } catch (ObjectDisposedException) { }
-        catch (IOException) { }
-        catch (Exception) {
-            PostToUi(delegate {
-                if (!stopping && !ended) QueueOutput("无法继续读取后端日志，请重新启动便携版。");
-            });
         }
     }
 
@@ -580,24 +542,6 @@ internal sealed class LauncherWindow : Form
                     throw new InvalidDataException("随包文件校验失败：" + required);
             }
         }
-    }
-
-    private static int SelectPortablePort()
-    {
-        int preferred = 23236;
-        string configured = Environment.GetEnvironmentVariable("SIMPLE_LIVE_WEB_PORT");
-        if (String.IsNullOrEmpty(configured)) configured = Environment.GetEnvironmentVariable("PORT");
-        if (!String.IsNullOrEmpty(configured) &&
-                (!Int32.TryParse(configured, out preferred) || preferred < 1024 || preferred > 65535))
-            throw new InvalidOperationException("端口必须是 1024 至 65535 之间的整数");
-        for (int port = preferred; port <= Math.Min(65535, preferred + 100); port++) {
-            var listener = new TcpListener(IPAddress.Loopback, port);
-            listener.ExclusiveAddressUse = true;
-            try { listener.Start(); return port; }
-            catch (SocketException) { }
-            finally { listener.Stop(); }
-        }
-        throw new IOException("未找到空闲端口，请设置 SIMPLE_LIVE_WEB_PORT 后重试");
     }
 
     public sealed class PortableManifest
@@ -670,7 +614,6 @@ internal sealed class LauncherWindow : Form
         Uri url;
         if (webUrl != null || !Uri.TryCreate(text.Trim(), UriKind.Absolute, out url) ||
                 url.Scheme != "http" || url.Host != "127.0.0.1") return;
-        if (portableStartupTimeout != null) { portableStartupTimeout.Dispose(); portableStartupTimeout = null; }
         webUrl = url.AbsoluteUri;
         openItem.Enabled = openButton.Enabled = true;
         address.Text = "访问地址  ·  " + webUrl;
@@ -744,12 +687,17 @@ internal sealed class LauncherWindow : Form
         if (wasBackground) QueueOutput("托盘期间未记录日志，现已恢复日志显示；仅记录恢复后的输出。");
     }
 
+    private bool IsServerRunning
+    {
+        get { return portable ? portableHost != null && portableHost.IsListening : child != null && !child.HasExited; }
+    }
+
     private void OnWindowClosing(object sender, FormClosingEventArgs e)
     {
         if (!stopping && e.CloseReason == CloseReason.UserClosing &&
-                !ended && child != null && !child.HasExited)
+                !ended && IsServerRunning)
         {
-            if (AskToKeepRunning() && !ended && !child.HasExited)
+            if (AskToKeepRunning() && !ended && IsServerRunning)
             {
                 e.Cancel = true;
                 EnterTray();
@@ -826,7 +774,7 @@ internal sealed class LauncherWindow : Form
 
     private void StopServer()
     {
-        if (portableStartupTimeout != null) { portableStartupTimeout.Dispose(); portableStartupTimeout = null; }
+        if (portableHost != null) { portableHost.Dispose(); portableHost = null; }
         if (group != null) { group.Dispose(); group = null; }
         if (child != null) {
             try {

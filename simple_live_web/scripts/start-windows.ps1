@@ -29,7 +29,7 @@ function Start-WindowsLauncher {
         if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
             throw '未找到 Windows 自带的 .NET Framework 编译器；可使用 start.bat -NoTray 启动纯命令行模式。'
         }
-        $inputs = @('scripts\windows-launcher.cs', 'scripts\windows-process-group.cs',
+        $inputs = @('scripts\windows-launcher.cs', 'scripts\windows-process-group.cs', 'scripts\windows-portable-host.cs',
             'scripts\create-windows-icon.ps1', 'public\assets\logo.png')
         $hashes = foreach ($file in $inputs) { (Get-FileHash -LiteralPath (Join-Path $root $file) -Algorithm SHA256).Hash }
         $hasher = [Security.Cryptography.SHA256]::Create()
@@ -42,7 +42,7 @@ function Start-WindowsLauncher {
             $icon = Join-Path $cache 'simple-live-web.ico'
             try {
                 & (Join-Path $PSScriptRoot 'create-windows-icon.ps1') -SourcePng (Join-Path $root 'public\assets\logo.png') -DestinationIco $icon
-                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs')
+                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs') (Join-Path $PSScriptRoot 'windows-portable-host.cs')
                 if ($LASTEXITCODE -ne 0) { throw '启动器编译失败；可使用 start.bat -NoTray 查看命令行日志。' }
             } finally {
                 if (Test-Path -LiteralPath $icon -PathType Leaf) { Remove-Item -LiteralPath $icon }

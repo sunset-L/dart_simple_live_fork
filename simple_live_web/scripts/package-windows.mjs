@@ -61,7 +61,7 @@ function buildLauncher(bundle, powershell, csc) {
       "-SourcePng", join(root, "public/assets/logo.png"), "-DestinationIco", icon,
     ]);
     run(csc, ["/nologo", "/target:winexe", "/platform:x64", "/codepage:65001", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll", "/reference:System.Web.Extensions.dll",
-      `/win32icon:${icon}`, `/out:${join(bundle, launcherName)}`, join(root, "scripts/windows-launcher.cs"), join(root, "scripts/windows-process-group.cs"),
+      `/win32icon:${icon}`, `/out:${join(bundle, launcherName)}`, join(root, "scripts/windows-launcher.cs"), join(root, "scripts/windows-process-group.cs"), join(root, "scripts/windows-portable-host.cs"),
     ]);
   } finally {
     if (existsSync(icon)) unlinkSync(icon);

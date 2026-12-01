@@ -34,6 +34,7 @@ import { PlayerBoundary } from "../../features/player/components/PlayerBoundary"
 import { PlayerSettings } from "../../features/player/components/PlayerSettings";
 import { DanmakuPanel } from "../../features/player/components/DanmakuPanel";
 import { usePlaybackSession } from "../../features/player/hooks/usePlaybackSession";
+import { usePlaybackActivity } from "../../features/player/hooks/usePlaybackActivity";
 import { useDanmaku } from "../../features/danmaku/useDanmaku";
 import { createFilter } from "../../features/danmaku/filter";
 import { usePlayerSettings } from "../../stores/playerSettings";
@@ -92,6 +93,7 @@ export function PlaybackPage({
   }, [site, roomId, session.authWarning, message]);
   const [paused, setPaused] = useState(true);
   const chat = useDanmaku(site, roomId, session.detail?.status === true, paused);
+  usePlaybackActivity(!paused && session.detail?.status === true, session.refresh);
   const { data, update } = useLibrary();
   const [settings, setSettings] = usePlayerSettings();
   const { data: preferences } = usePreferences();

@@ -14,6 +14,8 @@ class LanSyncReceiver {
   Timer? _expiry;
   DateTime? _expiresAt;
 
+  bool get isActive => _server != null;
+
   Future<Map<String, dynamic>> control(Map<String, dynamic> body) async {
     switch (body['action']) {
       case 'status':

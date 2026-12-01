@@ -33,6 +33,7 @@ final library = LibraryService();
 final preferences = PreferencesService();
 final liveStatuses = LiveStatusRoutes(sites);
 final lanSyncReceiver = LanSyncReceiver(library, accounts);
+final serverInstance = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
 Future<void> main() async {
   CoreLog.enableLog = false;
@@ -54,7 +55,7 @@ Future<void> main() async {
     stderr.writeln('账号数据读取失败，请在账号管理中检查本地数据文件');
   }
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
-  stdout.writeln('Simple Live Web: http://127.0.0.1:$port');
+  stdout.writeln('Simple Live Web: http://127.0.0.1:${server.port}');
   await for (final request in server) {
     unawaited(handle(request));
   }
@@ -82,6 +83,14 @@ Future<void> handle(HttpRequest request) async {
       }
     }
     if (!request.uri.path.startsWith('/api/')) {
+      if (request.uri.path == '/ws/activity') {
+        final socket = await WebSocketTransformer.upgrade(request);
+        upgraded = true;
+        socket.add(jsonEncode({'instance': serverInstance}));
+        // A passive playback lease needs no heartbeat or periodic work.
+        await socket.drain<void>();
+        return;
+      }
       if (request.uri.path == '/ws/danmaku') {
         await accounts.refresh();
         final socket = await WebSocketTransformer.upgrade(request);
@@ -108,6 +117,7 @@ Future<void> handle(HttpRequest request) async {
         result = {
           'status': true,
           'native': !const bool.fromEnvironment('SIMPLE_LIVE_NO_NATIVE'),
+          'canSleep': !accounts.hasPendingLogin && !lanSyncReceiver.isActive,
         };
       } else if (request.uri.path == '/api/library') {
         result = await library.read();
