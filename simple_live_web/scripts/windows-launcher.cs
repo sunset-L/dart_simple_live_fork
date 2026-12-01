@@ -288,7 +288,7 @@ internal sealed class LauncherWindow : Form
         tray.Icon = Icon;
         tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
         tray.ContextMenuStrip = menu;
-        tray.DoubleClick += delegate { OpenPage(); };
+        tray.DoubleClick += delegate { ShowOutput(); };
         // Only a saved silent-start preference or an explicit background choice creates the tray.
         tray.Visible = false;
         FormClosing += OnWindowClosing;
