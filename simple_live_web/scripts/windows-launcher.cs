@@ -282,7 +282,7 @@ internal sealed class LauncherWindow : Form
         openItem = menu.Items.Add("打开网页");
         openItem.Enabled = false;
         openItem.Click += delegate { OpenPage(); };
-        menu.Items.Add("显示运行日志").Click += delegate { ShowOutput(); };
+        menu.Items.Add("打开应用面板").Click += delegate { ShowOutput(); };
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出 Simple Live Web").Click += delegate { StopAndClose(); };
         tray.Icon = Icon;
