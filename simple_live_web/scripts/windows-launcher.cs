@@ -2,9 +2,11 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -53,8 +55,14 @@ internal sealed class LauncherWindow : Form
     private readonly bool portable;
     private readonly bool noBrowser;
     private readonly RichTextBox output = new RichTextBox();
-    private readonly TextBox input = new TextBox();
-    private readonly Button send = new Button();
+    private readonly Button copyButton = new Button();
+    private readonly Label logSummary = new Label();
+    private readonly TableLayoutPanel logColumns = new TableLayoutPanel();
+    private readonly Font logTimeFont = new Font("Consolas", 9F);
+    private readonly Font logLevelFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+    private static readonly Regex terminalCodes = new Regex(
+        @"\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-_])",
+        RegexOptions.Compiled);
     private readonly Button openButton = new Button();
     private readonly Label status = new Label();
     private readonly Label address = new Label();
@@ -72,6 +80,8 @@ internal sealed class LauncherWindow : Form
     private bool ended;
     private bool disposed;
     private bool childOwned;
+    private bool confirmingSetup;
+    private int logCount;
 
     internal LauncherWindow(string root, bool portable, bool noBrowser)
     {
@@ -89,19 +99,17 @@ internal sealed class LauncherWindow : Form
         ClientSize = new Size(936, 600);
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
-        input.Enabled = send.Enabled = false;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         var layout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
             Padding = new Padding(24, 16, 24, 8)
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, portable ? 0 : 86));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         Controls.Add(layout);
 
@@ -130,13 +138,18 @@ internal sealed class LauncherWindow : Form
         SetStatus("正在启动", Color.FromArgb(50, 132, 217));
         layout.Controls.Add(heading, 0, 0);
 
+        var connectionCard = new LauncherCard {
+            Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(16, 10, 10, 10)
+        };
         var connection = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-            BackColor = Color.White, Padding = new Padding(12, 6, 6, 6), Margin = Padding.Empty
+            BackColor = Color.White, Margin = Padding.Empty, Padding = Padding.Empty
         };
         connection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
-        address.Text = "服务就绪后将在这里显示访问地址";
+        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        // Explicit row sizing keeps centered text and buttons within the card at high DPI.
+        connection.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        address.Text = "等待服务就绪后显示访问地址";
         address.Dock = DockStyle.Fill;
         address.TextAlign = ContentAlignment.MiddleLeft;
         address.AutoEllipsis = true;
@@ -150,79 +163,88 @@ internal sealed class LauncherWindow : Form
         openButton.Click += delegate { OpenPage(); };
         connection.Controls.Add(address, 0, 0);
         connection.Controls.Add(openButton, 1, 0);
-        layout.Controls.Add(connection, 0, 1);
+        connectionCard.Controls.Add(connection);
+        layout.Controls.Add(connectionCard, 0, 1);
 
         var logHeading = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty
         };
-        logHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        logHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        logHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        logHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        logHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
+        logHeading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         logHeading.Controls.Add(new Label {
             Text = "运行日志", Dock = DockStyle.Fill, Margin = Padding.Empty,
             Font = new Font(Font, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft
         }, 0, 0);
-        logHeading.Controls.Add(new Label {
-            Text = "实时输出 · 可选中复制", Dock = DockStyle.Fill, Margin = Padding.Empty,
-            ForeColor = Color.FromArgb(123, 132, 145), TextAlign = ContentAlignment.MiddleRight
-        }, 1, 0);
+        logSummary.Text = "等待服务输出";
+        logSummary.Dock = DockStyle.Fill;
+        logSummary.Margin = new Padding(0, 0, 12, 0);
+        logSummary.ForeColor = Color.FromArgb(123, 132, 145);
+        logSummary.TextAlign = ContentAlignment.MiddleRight;
+        logHeading.Controls.Add(logSummary, 1, 0);
+        StyleButton(copyButton, "复制日志", false);
+        copyButton.Dock = DockStyle.Fill;
+        copyButton.Margin = new Padding(0, 7, 0, 7);
+        copyButton.Enabled = false;
+        copyButton.Click += delegate {
+            if (output.TextLength == 0) return;
+            try { Clipboard.SetText(output.Text); }
+            catch (System.Runtime.InteropServices.ExternalException) {
+                MessageBox.Show(this, "剪贴板正被占用，请稍后重试。", "复制日志",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        };
+        logHeading.Controls.Add(copyButton, 2, 0);
         layout.Controls.Add(logHeading, 0, 2);
 
-        var logPanel = new Panel {
-            Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(16, 12, 12, 12),
-            BackColor = Color.FromArgb(24, 27, 33)
+        var logCard = new LauncherCard {
+            Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(18, 10, 14, 14)
         };
+        var logLayout = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            BackColor = Color.White, Margin = Padding.Empty
+        };
+        logLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        logLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        logLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        logColumns.Dock = DockStyle.Fill;
+        logColumns.BackColor = Color.White;
+        logColumns.ColumnCount = 3;
+        logColumns.RowCount = 1;
+        logColumns.Margin = Padding.Empty;
+        logColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+        logColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
+        logColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        logColumns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        string[] columnNames = { "接收时间", "类型", "内容" };
+        for (int i = 0; i < columnNames.Length; i++) {
+            logColumns.Controls.Add(new Label {
+                Text = columnNames[i], Dock = DockStyle.Fill, Margin = Padding.Empty,
+                ForeColor = Color.FromArgb(148, 158, 173), TextAlign = ContentAlignment.MiddleLeft
+            }, i, 0);
+        }
+        logLayout.Controls.Add(logColumns, 0, 0);
         output.Dock = DockStyle.Fill;
+        output.Margin = Padding.Empty;
         output.ReadOnly = true;
         output.BorderStyle = BorderStyle.None;
-        output.BackColor = logPanel.BackColor;
-        output.ForeColor = Color.FromArgb(237, 240, 244);
-        output.Font = new Font("Consolas", 10F);
-        output.WordWrap = false;
+        output.BackColor = Color.White;
+        output.ForeColor = Color.FromArgb(51, 65, 85);
+        output.Font = new Font("Microsoft YaHei UI", 9.5F);
+        output.WordWrap = true;
+        output.ScrollBars = RichTextBoxScrollBars.Vertical;
         output.DetectUrls = false;
+        output.HideSelection = false;
         output.AccessibleName = "运行日志";
-        logPanel.Controls.Add(output);
-        layout.Controls.Add(logPanel, 0, 3);
-        if (!portable)
-        {
-            var prompt = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                Margin = new Padding(0, 12, 0, 0), Padding = new Padding(12, 0, 12, 10),
-                BackColor = Color.White
-            };
-            prompt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            prompt.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            prompt.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            prompt.Controls.Add(new Label {
-                Text = "环境确认  ·  仅在日志要求时启用，回车确认准备，输入其他内容取消。",
-                Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true,
-                ForeColor = Color.FromArgb(123, 132, 145), TextAlign = ContentAlignment.MiddleLeft
-            }, 0, 0);
-            var row = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
-            };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
-            input.Dock = DockStyle.Fill;
-            input.Margin = new Padding(0, 2, 10, 0);
-            input.BorderStyle = BorderStyle.FixedSingle;
-            input.AccessibleName = "环境准备确认输入";
-            StyleButton(send, "发送", false);
-            send.Dock = DockStyle.Fill;
-            send.Margin = Padding.Empty;
-            row.Controls.Add(input, 0, 0);
-            row.Controls.Add(send, 1, 0);
-            prompt.Controls.Add(row, 0, 1);
-            layout.Controls.Add(prompt, 0, 4);
-            send.Click += delegate { SendInput(); };
-            input.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; SendInput(); }
-            };
-        }
+        logLayout.Controls.Add(output, 0, 1);
+        logCard.Controls.Add(logLayout);
+        layout.Controls.Add(logCard, 0, 3);
         layout.Controls.Add(new Label {
-            Text = "关闭窗口时可选择后台运行   ·   Ctrl+C 退出服务   ·   关闭网页不影响服务",
+            Text = "关闭窗口可选择保留托盘   ·   Ctrl+C 立即退出   ·   日志可选中复制",
             Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true,
             ForeColor = Color.FromArgb(123, 132, 145), TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 5);
+        }, 0, 4);
         ResumeLayout(true);
         openItem = menu.Items.Add("打开网页");
         openItem.Enabled = false;
@@ -259,6 +281,8 @@ internal sealed class LauncherWindow : Form
         button.BackColor = primary ? Color.FromArgb(50, 132, 217) : Color.White;
         button.ForeColor = primary ? Color.White : Color.FromArgb(37, 42, 52);
         button.UseVisualStyleBackColor = false;
+        button.FlatAppearance.MouseOverBackColor = primary ?
+            Color.FromArgb(43, 117, 194) : Color.FromArgb(242, 246, 251);
         button.Cursor = Cursors.Hand;
     }
 
@@ -293,6 +317,8 @@ internal sealed class LauncherWindow : Form
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            info.EnvironmentVariables.Remove("FORCE_COLOR");
+            info.EnvironmentVariables["NO_COLOR"] = "1";
             info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_READY_FILE"] = readyFile;
             info.EnvironmentVariables["SIMPLE_LIVE_LAUNCHER_GATE"] = gateName;
             child = new Process { StartInfo = info };
@@ -309,7 +335,7 @@ internal sealed class LauncherWindow : Form
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
             gate.Set();
-            pending.Enqueue("关闭此窗口时会询问是否后台运行；选择“否”或按 Ctrl+C 将退出服务。");
+            pending.Enqueue("服务启动后可关闭窗口选择“保留托盘”；选择“立即关闭”或按 Ctrl+C 退出。");
             timer.Start();
         }
         catch (Exception error)
@@ -319,27 +345,64 @@ internal sealed class LauncherWindow : Form
             SetStatus("启动失败", Color.FromArgb(207, 79, 91));
             pending.Enqueue("启动失败：" + error.Message);
             FlushOutput();
-            input.Enabled = send.Enabled = false;
         }
     }
 
     private void FlushOutput()
     {
-        string line;
-        var text = new StringBuilder();
-        for (int i = 0; i < 300 && pending.TryDequeue(out line); i++) text.AppendLine(line);
-        if (text.Length == 0) return;
-        if (output.TextLength > 250000) {
-            output.Select(0, output.TextLength - 125000);
-            output.SelectedText = "";
+        string raw;
+        bool changed = false;
+        int[] widths = logColumns.GetColumnWidths();
+        if (widths.Length < 2 || widths[0] == 0 || widths[1] == 0) return;
+        for (int i = 0; i < 300 && pending.TryDequeue(out raw); i++) {
+            string line = terminalCodes.Replace(raw, "").Replace("\r", "").Replace("\t", "    ");
+            line = Regex.Replace(line, @"[\x00-\x08\x0B-\x1F\x7F]", "").TrimEnd();
+            if (String.IsNullOrWhiteSpace(line)) continue;
+            if (output.TextLength > 250000) {
+                int cut = output.Text.IndexOf('\n', output.TextLength - 125000);
+                output.Select(0, cut < 0 ? output.TextLength : cut + 1);
+                output.SelectedText = "";
+            }
+            string kind = "信息";
+            Color color = Color.FromArgb(100, 116, 139);
+            if (line.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.Contains("失败") || line.Contains("异常")) {
+                kind = "错误"; color = Color.FromArgb(195, 66, 83);
+            } else if (line.IndexOf("warn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.Contains("警告") || line.Contains("取消")) {
+                kind = "提示"; color = Color.FromArgb(161, 110, 27);
+            } else if (line.IndexOf("ready in", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.Contains("已就绪") || line.Contains("Simple Live Web:")) {
+                kind = "就绪"; color = Color.FromArgb(37, 137, 99);
+            } else if (line.Contains("正在") || line.Contains("启动")) {
+                kind = "启动"; color = Color.FromArgb(50, 132, 217);
+            }
+            output.Select(output.TextLength, 0);
+            output.SelectionIndent = 0;
+            output.SelectionHangingIndent = widths[0] + widths[1];
+            output.SelectionTabs = new[] { widths[0], widths[0] + widths[1] };
+            output.SelectionFont = logTimeFont;
+            output.SelectionColor = Color.FromArgb(148, 158, 173);
+            output.AppendText(DateTime.Now.ToString("HH:mm:ss") + "\t");
+            output.SelectionFont = logLevelFont;
+            output.SelectionColor = color;
+            output.AppendText(kind + "\t");
+            output.SelectionFont = output.Font;
+            output.SelectionColor = kind == "错误" ? color : output.ForeColor;
+            output.AppendText(line + Environment.NewLine);
+            logCount++;
+            changed = true;
         }
-        output.AppendText(text.ToString());
+        if (!changed) return;
+        logSummary.Text = "累计 " + logCount + " 条 · 本机接收时间";
+        copyButton.Enabled = true;
         output.SelectionStart = output.TextLength;
         output.ScrollToCaret();
     }
 
     private void ReadServerState()
     {
+        if (confirmingSetup) return;
         FlushOutput();
         if (webUrl == null && readyFile != null)
         {
@@ -349,10 +412,7 @@ internal sealed class LauncherWindow : Form
                     string prompt = File.ReadAllText(request);
                     if (prompt.EndsWith("\n", StringComparison.Ordinal)) {
                         File.Delete(request);
-                        pending.Enqueue(prompt.TrimEnd());
-                        input.Enabled = send.Enabled = true;
-                        SetStatus("等待确认", Color.FromArgb(164, 112, 30));
-                        if (Visible) input.Focus();
+                        ConfirmSetup(prompt.TrimEnd());
                     }
                 }
                 string text = File.ReadAllText(readyFile);
@@ -365,7 +425,6 @@ internal sealed class LauncherWindow : Form
                     address.Text = "访问地址  ·  " + webUrl;
                     address.ForeColor = ForeColor;
                     SetStatus("运行中", Color.FromArgb(37, 137, 99));
-                    input.Enabled = send.Enabled = false;
                 }
             } catch (IOException) { }
         }
@@ -377,7 +436,6 @@ internal sealed class LauncherWindow : Form
             pending.Enqueue(code == 0 ? "服务已结束，可以关闭窗口。" :
                 "服务已退出（退出码 " + code + "），本次子进程已清理，请查看上方日志。");
             FlushOutput();
-            input.Enabled = send.Enabled = false;
             openItem.Enabled = openButton.Enabled = false;
             SetStatus(code == 0 ? "已停止" : "服务异常",
                 code == 0 ? Color.FromArgb(123, 132, 145) : Color.FromArgb(207, 79, 91));
@@ -385,15 +443,29 @@ internal sealed class LauncherWindow : Form
         }
     }
 
-    private void SendInput()
+    private void ConfirmSetup(string prompt)
     {
-        if (!input.Enabled || ended || child == null || child.HasExited) return;
+        confirmingSetup = true;
         try {
-            File.WriteAllText(readyFile + ".answer", input.Text + "\n", new UTF8Encoding(false));
-            input.Clear();
-            SetStatus("正在准备", Color.FromArgb(50, 132, 217));
-            input.Enabled = send.Enabled = false;
-        } catch (IOException error) { pending.Enqueue("输入失败：" + error.Message); }
+            string question = prompt.Replace("按 Enter 同意", "是否").Replace("，输入其他内容取消", "？");
+            SetStatus("等待确认", Color.FromArgb(164, 112, 30));
+            pending.Enqueue(question);
+            FlushOutput();
+            ShowOutput();
+            var result = MessageBox.Show(this, question + "\r\n\r\n请先查看日志中的操作说明；选择“否”将取消。",
+                "准备运行环境", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+            if (ended || child == null || child.HasExited) return;
+            File.WriteAllText(readyFile + ".answer", result == DialogResult.Yes ? "\n" : "取消\n",
+                new UTF8Encoding(false));
+            SetStatus(result == DialogResult.Yes ? "正在准备" : "正在取消", Color.FromArgb(50, 132, 217));
+        } catch (IOException error) {
+            pending.Enqueue("无法提交环境确认，已停止本次服务：" + error.Message);
+            ended = true;
+            StopServer();
+            SetStatus("确认失败", Color.FromArgb(207, 79, 91));
+            FlushOutput();
+        } finally { confirmingSetup = false; }
     }
 
     private void OpenPage()
@@ -420,11 +492,7 @@ internal sealed class LauncherWindow : Form
         if (!stopping && e.CloseReason == CloseReason.UserClosing &&
                 !ended && child != null && !child.HasExited)
         {
-            var result = MessageBox.Show(this,
-                "是否转到后台运行？\r\n\r\n选择“是”：隐藏窗口，保留服务和右下角托盘图标。\r\n选择“否”：正常退出并停止本次服务。",
-                "Simple Live Web", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
-            if (result == DialogResult.Yes && !ended && !child.HasExited)
+            if (AskToKeepRunning() && !ended && !child.HasExited)
             {
                 e.Cancel = true;
                 tray.Visible = true;
@@ -433,6 +501,65 @@ internal sealed class LauncherWindow : Form
             }
         }
         stopping = true;
+    }
+
+    private bool AskToKeepRunning()
+    {
+        using (var dialog = new Form()) {
+            dialog.SuspendLayout();
+            dialog.Text = "关闭 Simple Live Web";
+            dialog.AutoScaleDimensions = new SizeF(96F, 96F);
+            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            dialog.Font = Font;
+            dialog.BackColor = BackColor;
+            dialog.ForeColor = ForeColor;
+            dialog.ClientSize = new Size(460, 196);
+            dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dialog.ControlBox = false;
+            dialog.ShowInTaskbar = false;
+            dialog.StartPosition = FormStartPosition.CenterParent;
+            var content = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                Padding = new Padding(24, 18, 24, 18)
+            };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            content.Controls.Add(new Label {
+                Text = "关闭窗口后继续在后台运行吗？", Dock = DockStyle.Fill,
+                Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font(Font.FontFamily, 12F, FontStyle.Bold)
+            }, 0, 0);
+            content.Controls.Add(new Label {
+                Text = "保留托盘：服务继续运行，可从右下角打开或退出。\r\n立即关闭：停止本次服务并退出。",
+                Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0),
+                ForeColor = Color.FromArgb(100, 116, 139)
+            }, 0, 1);
+            var buttons = new FlowLayoutPanel {
+                Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false, Margin = Padding.Empty
+            };
+            var closeButton = new Button { Size = new Size(116, 36), Margin = Padding.Empty,
+                DialogResult = DialogResult.No };
+            var keepButton = new Button { Size = new Size(116, 36), Margin = new Padding(0, 0, 10, 0),
+                DialogResult = DialogResult.Yes };
+            StyleButton(closeButton, "立即关闭", false);
+            StyleButton(keepButton, "保留托盘", true);
+            buttons.Controls.Add(closeButton);
+            buttons.Controls.Add(keepButton);
+            content.Controls.Add(buttons, 0, 2);
+            dialog.Controls.Add(content);
+            dialog.AcceptButton = keepButton;
+            dialog.CancelButton = closeButton;
+            dialog.ActiveControl = keepButton;
+            dialog.Shown += delegate {
+                keepButton.Focus();
+                Cursor.Position = keepButton.PointToScreen(new Point(keepButton.Width / 2, keepButton.Height / 2));
+            };
+            dialog.ResumeLayout(true);
+            return dialog.ShowDialog(this) == DialogResult.Yes;
+        }
     }
 
     private void StopAndClose()
@@ -466,6 +593,8 @@ internal sealed class LauncherWindow : Form
             tray.Dispose();
             menu.Dispose();
             timer.Dispose();
+            logTimeFont.Dispose();
+            logLevelFont.Dispose();
             if (child != null) child.Dispose();
             if (gate != null) gate.Dispose();
             if (readyFile != null) {
@@ -475,5 +604,32 @@ internal sealed class LauncherWindow : Form
             }
         }
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class LauncherCard : Panel
+{
+    internal LauncherCard()
+    {
+        DoubleBuffered = true;
+        BackColor = Color.White;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Parent == null ? SystemColors.Control : Parent.BackColor);
+        if (Width < 2 || Height < 2) return;
+        float diameter = Math.Min(24F * e.Graphics.DpiX / 96F, Math.Min(Width - 1, Height - 1));
+        var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
+        using (var shape = new GraphicsPath()) {
+            shape.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+            shape.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+            shape.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+            shape.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+            shape.CloseFigure();
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var fill = new SolidBrush(BackColor)) e.Graphics.FillPath(fill, shape);
+            using (var border = new Pen(Color.FromArgb(230, 235, 242))) e.Graphics.DrawPath(border, shape);
+        }
     }
 }
