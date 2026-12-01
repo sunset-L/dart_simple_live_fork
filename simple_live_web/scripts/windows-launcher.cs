@@ -61,25 +61,28 @@ internal sealed class LauncherWindow : Form
     private readonly bool portable;
     private readonly bool noBrowser;
     private readonly LauncherPreferences preferences;
-    private readonly CheckBox silentStartOption = new CheckBox();
-    private readonly CheckBox openBrowserOption = new CheckBox();
-    private readonly RichTextBox output = new RichTextBox();
-    private readonly Button copyButton = new Button();
-    private readonly Label logSummary = new Label();
-    private readonly TableLayoutPanel logColumns = new TableLayoutPanel();
-    private readonly Font logTimeFont = new Font("Consolas", 9F);
-    private readonly Font logLevelFont = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+    private CheckBox silentStartOption;
+    private CheckBox openBrowserOption;
+    private RichTextBox output;
+    private Button copyButton;
+    private Label logSummary;
+    private TableLayoutPanel logColumns;
+    private Font logTimeFont;
+    private Font logLevelFont;
+    private readonly List<Font> panelFonts = new List<Font>();
     private static readonly Lazy<Regex> terminalCodes = new Lazy<Regex>(delegate { return new Regex(
         @"\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-_])",
         RegexOptions.Compiled); });
-    private readonly Button openButton = new Button();
-    private readonly Label status = new Label();
-    private readonly Label address = new Label();
+    private Button openButton;
+    private Label status;
+    private Label address;
+    private string statusText = "正在启动";
+    private Color statusColor = Color.FromArgb(50, 132, 217);
     private readonly ConcurrentQueue<string> pending = new ConcurrentQueue<string>();
     private readonly NotifyIcon tray = new NotifyIcon();
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
     private readonly object outputLock = new object();
-    private volatile bool captureOutput = true;
+    private volatile bool captureOutput;
     private int outputScheduled;
     private bool startScheduled;
     private readonly string eventPrefix = "SimpleLiveWeb:" + Guid.NewGuid().ToString("N") + ":";
@@ -105,10 +108,8 @@ internal sealed class LauncherWindow : Form
         this.noBrowser = noBrowser;
         preferences = LauncherPreferences.Load(portable);
         Text = portable ? "Simple Live Web - 运行日志" : "Simple Live Web 开发版 - 运行日志";
-        SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Font = new Font("Microsoft YaHei UI", 9F);
         BackColor = Color.FromArgb(247, 248, 250);
         ForeColor = Color.FromArgb(37, 42, 52);
         MinimumSize = new Size(740, 540);
@@ -116,6 +117,58 @@ internal sealed class LauncherWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+
+        openItem = menu.Items.Add("打开网页");
+        openItem.Enabled = false;
+        openItem.Click += delegate { OpenPage(); };
+        menu.Items.Add("打开应用面板").Click += delegate { ShowOutput(); };
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("退出 Simple Live Web").Click += delegate { StopAndClose(); };
+        tray.Icon = Icon;
+        tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
+        tray.ContextMenuStrip = menu;
+        tray.DoubleClick += delegate { ShowOutput(); };
+        tray.Visible = false;
+        FormClosing += OnWindowClosing;
+        KeyDown += delegate(object sender, KeyEventArgs e) {
+            if (e.Control && e.KeyCode == Keys.C &&
+                    (output == null || !output.Focused || output.SelectionLength == 0))
+            {
+                e.SuppressKeyPress = true;
+                StopAndClose();
+            }
+        };
+    }
+
+    private Font OwnPanelFont(Font font)
+    {
+        panelFonts.Add(font);
+        return font;
+    }
+
+    private void EnsurePanel()
+    {
+        if (output != null) return;
+        SuspendLayout();
+        silentStartOption = new CheckBox();
+        openBrowserOption = new CheckBox();
+        output = new RichTextBox();
+        copyButton = new Button();
+        logSummary = new Label();
+        logColumns = new TableLayoutPanel();
+        openButton = new Button();
+        status = new Label();
+        address = new Label();
+        logTimeFont = OwnPanelFont(new Font("Consolas", 9F));
+        logLevelFont = OwnPanelFont(new Font("Microsoft YaHei UI", 9F, FontStyle.Bold));
+        Font = OwnPanelFont(new Font("Microsoft YaHei UI", 9F));
+
+        // Each rebuilt panel owns its DPI baseline; the hidden shell may already be scaled.
+        var panel = new UserControl();
+        panel.SuspendLayout();
+        panel.AutoScaleDimensions = new SizeF(96F, 96F);
+        panel.AutoScaleMode = AutoScaleMode.Dpi;
+        panel.Dock = DockStyle.Fill;
 
         var layout = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
@@ -128,7 +181,7 @@ internal sealed class LauncherWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        Controls.Add(layout);
+        panel.Controls.Add(layout);
 
         var heading = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty
@@ -139,7 +192,7 @@ internal sealed class LauncherWindow : Form
         heading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         heading.Controls.Add(new Label {
             Text = "Simple Live Web", Dock = DockStyle.Fill, Margin = Padding.Empty,
-            Font = new Font(Font.FontFamily, 19F, FontStyle.Bold),
+            Font = OwnPanelFont(new Font(Font.FontFamily, 19F, FontStyle.Bold)),
             TextAlign = ContentAlignment.MiddleLeft
         }, 0, 0);
         heading.Controls.Add(new Label {
@@ -150,9 +203,9 @@ internal sealed class LauncherWindow : Form
         status.Dock = DockStyle.Fill;
         status.Margin = new Padding(8, 4, 0, 4);
         status.TextAlign = ContentAlignment.MiddleCenter;
-        status.Font = new Font(Font, FontStyle.Bold);
+        status.Font = OwnPanelFont(new Font(Font, FontStyle.Bold));
         heading.Controls.Add(status, 1, 0);
-        SetStatus("正在启动", Color.FromArgb(50, 132, 217));
+        SetStatus(statusText, statusColor);
         layout.Controls.Add(heading, 0, 0);
 
         var connectionCard = new LauncherCard {
@@ -215,7 +268,7 @@ internal sealed class LauncherWindow : Form
         logHeading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         logHeading.Controls.Add(new Label {
             Text = "运行日志", Dock = DockStyle.Fill, Margin = Padding.Empty,
-            Font = new Font(Font, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft
+            Font = OwnPanelFont(new Font(Font, FontStyle.Bold)), TextAlign = ContentAlignment.MiddleLeft
         }, 0, 0);
         logSummary.Text = "等待服务输出";
         logSummary.Dock = DockStyle.Fill;
@@ -271,7 +324,7 @@ internal sealed class LauncherWindow : Form
         output.BorderStyle = BorderStyle.None;
         output.BackColor = Color.White;
         output.ForeColor = Color.FromArgb(51, 65, 85);
-        output.Font = new Font("Microsoft YaHei UI", 9.5F);
+        output.Font = OwnPanelFont(new Font("Microsoft YaHei UI", 9.5F));
         output.WordWrap = true;
         output.ScrollBars = RichTextBoxScrollBars.Vertical;
         output.DetectUrls = false;
@@ -285,28 +338,11 @@ internal sealed class LauncherWindow : Form
             Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true,
             ForeColor = Color.FromArgb(123, 132, 145), TextAlign = ContentAlignment.MiddleLeft
         }, 0, 5);
+        Controls.Add(panel);
+        UpdateConnection();
+        panel.ResumeLayout(true);
         ResumeLayout(true);
-        openItem = menu.Items.Add("打开网页");
-        openItem.Enabled = false;
-        openItem.Click += delegate { OpenPage(); };
-        menu.Items.Add("打开应用面板").Click += delegate { ShowOutput(); };
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出 Simple Live Web").Click += delegate { StopAndClose(); };
-        tray.Icon = Icon;
-        tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
-        tray.ContextMenuStrip = menu;
-        tray.DoubleClick += delegate { ShowOutput(); };
-        // Only a saved silent-start preference or an explicit background choice creates the tray.
-        tray.Visible = false;
-        FormClosing += OnWindowClosing;
-        KeyDown += delegate(object sender, KeyEventArgs e) {
-            if (e.Control && e.KeyCode == Keys.C &&
-                    (!output.Focused || output.SelectionLength == 0))
-            {
-                e.SuppressKeyPress = true;
-                StopAndClose();
-            }
-        };
+        captureOutput = true;
     }
 
     protected override void SetVisibleCore(bool value)
@@ -314,19 +350,21 @@ internal sealed class LauncherWindow : Form
         bool start = value && !startScheduled;
         if (start) {
             startScheduled = true;
-            if (silentStartOption.Checked) {
+            if (preferences.SilentStart) {
                 value = false;
                 EnterTray();
             }
-            // A hidden main form still needs a handle and message loop for worker notifications.
-            if (!IsHandleCreated) CreateHandle();
         }
+        if (value) EnsurePanel();
+        // The empty shell dispatches service/tray events without retaining panel controls.
+        if (start && !IsHandleCreated) CreateHandle();
         base.SetVisibleCore(value);
         if (start) PostToUi(StartServer);
     }
 
     private void SaveOptions()
     {
+        if (silentStartOption == null || openBrowserOption == null) return;
         preferences.SilentStart = silentStartOption.Checked;
         preferences.OpenBrowser = openBrowserOption.Checked;
         try { preferences.Save(); }
@@ -394,17 +432,38 @@ internal sealed class LauncherWindow : Form
 
     private void EnterTray()
     {
+        tray.Visible = true;
+        Hide();
+        ReleasePanel();
+    }
+
+    private void ReleasePanel()
+    {
         lock (outputLock) {
             captureOutput = false;
             string ignored;
             while (pending.TryDequeue(out ignored)) { }
         }
-        output.Clear();
+        if (output == null) return;
+        SuspendLayout();
+        ActiveControl = null;
+        while (Controls.Count > 0) Controls[0].Dispose();
+        Font = Control.DefaultFont;
+        foreach (Font font in panelFonts) font.Dispose();
+        panelFonts.Clear();
+        silentStartOption = null;
+        openBrowserOption = null;
+        output = null;
+        copyButton = null;
+        logSummary = null;
+        logColumns = null;
+        openButton = null;
+        status = null;
+        address = null;
+        logTimeFont = null;
+        logLevelFont = null;
         logCount = 0;
-        logSummary.Text = "托盘期间不记录日志";
-        copyButton.Enabled = false;
-        tray.Visible = true;
-        Hide();
+        ResumeLayout(false);
     }
 
     private static void StyleButton(Button button, string text, bool primary)
@@ -423,6 +482,9 @@ internal sealed class LauncherWindow : Form
 
     private void SetStatus(string text, Color color)
     {
+        statusText = text;
+        statusColor = color;
+        if (status == null) return;
         status.Text = "●  " + text;
         status.ForeColor = color;
         status.BackColor = Color.FromArgb((color.R + 2295) / 10,
@@ -559,6 +621,7 @@ internal sealed class LauncherWindow : Form
 
     private void FlushOutput()
     {
+        if (!captureOutput || output == null) return;
         string raw;
         bool changed = false;
         int[] widths = logColumns.GetColumnWidths();
@@ -615,11 +678,18 @@ internal sealed class LauncherWindow : Form
         if (webUrl != null || !Uri.TryCreate(text.Trim(), UriKind.Absolute, out url) ||
                 url.Scheme != "http" || url.Host != "127.0.0.1") return;
         webUrl = url.AbsoluteUri;
-        openItem.Enabled = openButton.Enabled = true;
-        address.Text = "访问地址  ·  " + webUrl;
-        address.ForeColor = ForeColor;
+        UpdateConnection();
         SetStatus("运行中", Color.FromArgb(37, 137, 99));
-        if (!noBrowser && openBrowserOption.Checked) OpenPage();
+        if (!noBrowser && preferences.OpenBrowser) OpenPage();
+    }
+
+    private void UpdateConnection()
+    {
+        openItem.Enabled = webUrl != null && !ended;
+        if (openButton == null) return;
+        openButton.Enabled = openItem.Enabled;
+        address.Text = webUrl == null ? "等待服务就绪后显示访问地址" : "访问地址  ·  " + webUrl;
+        address.ForeColor = webUrl == null ? Color.FromArgb(123, 132, 145) : ForeColor;
     }
 
     private void ServerExited()
@@ -634,7 +704,7 @@ internal sealed class LauncherWindow : Form
             "服务已退出（退出码 " + code + "），本次子进程已清理。" +
             (wasBackground ? "托盘期间未记录日志，可取消静默启动后重新启动查看。" : "请查看上方日志。"));
         FlushOutput();
-        openItem.Enabled = openButton.Enabled = false;
+        UpdateConnection();
         SetStatus(code == 0 ? "已停止" : "服务异常",
             code == 0 ? Color.FromArgb(123, 132, 145) : Color.FromArgb(207, 79, 91));
     }
@@ -678,8 +748,9 @@ internal sealed class LauncherWindow : Form
 
     private void ShowOutput()
     {
+        if (stopping || disposed || IsDisposed || Disposing) return;
         bool wasBackground = !captureOutput;
-        captureOutput = true;
+        EnsurePanel();
         tray.Visible = false;
         Show();
         WindowState = FormWindowState.Normal;
@@ -709,6 +780,7 @@ internal sealed class LauncherWindow : Form
 
     private bool AskToKeepRunning()
     {
+        using (var headingFont = new Font(Font.FontFamily, 12F, FontStyle.Bold))
         using (var dialog = new Form()) {
             dialog.SuspendLayout();
             dialog.Text = "关闭 Simple Live Web";
@@ -733,7 +805,7 @@ internal sealed class LauncherWindow : Form
             content.Controls.Add(new Label {
                 Text = "关闭窗口后继续在后台运行吗？", Dock = DockStyle.Fill,
                 Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font(Font.FontFamily, 12F, FontStyle.Bold)
+                Font = headingFont
             }, 0, 0);
             content.Controls.Add(new Label {
                 Text = "保留托盘：服务继续运行，可从右下角打开或退出。\r\n立即关闭：停止本次服务并退出。",
@@ -792,12 +864,12 @@ internal sealed class LauncherWindow : Form
         if (disposing && !disposed)
         {
             disposed = true;
+            captureOutput = false;
             StopServer();
             tray.Visible = false;
             tray.Dispose();
             menu.Dispose();
-            logTimeFont.Dispose();
-            logLevelFont.Dispose();
+            ReleasePanel();
             if (child != null) child.Dispose();
             if (gate != null) gate.Dispose();
             if (answerEvent != null) answerEvent.Dispose();
