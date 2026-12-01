@@ -55,7 +55,7 @@ function Start-WindowsLauncher {
     $arguments = '--root ' + (Quote-Argument $root)
     if (-not $Portable) { $arguments += ' --development' }
     if ($NoBrowser) { $arguments += ' --no-browser' }
-    Start-Process -FilePath $launcher -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $launcher -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Normal | Out-Null
 }
 
 # The GUI owns the job before allowing its worker to create child processes.
