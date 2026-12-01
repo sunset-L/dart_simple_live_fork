@@ -19,121 +19,55 @@ function Quote-Argument([string]$Value) {
 
 function Initialize-ProcessGroup {
     if ('SimpleLiveProcessGroup' -as [type]) { return }
-    Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public sealed class SimpleLiveProcessGroup : IDisposable {
-    [StructLayout(LayoutKind.Sequential)]
-    struct BasicLimits {
-        public long PerProcessTime, PerJobTime;
-        public uint Flags;
-        public UIntPtr MinWorkingSet, MaxWorkingSet;
-        public uint ActiveProcesses;
-        public UIntPtr Affinity;
-        public uint Priority, Scheduling;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct IoCounters {
-        public ulong ReadOperations, WriteOperations, OtherOperations;
-        public ulong ReadBytes, WriteBytes, OtherBytes;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct ExtendedLimits {
-        public BasicLimits Basic;
-        public IoCounters Io;
-        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
-    }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct StartupInfo {
-        public int Size;
-        public string Reserved, Desktop, Title;
-        public uint X, Y, Width, Height, XChars, YChars, Fill, Flags;
-        public ushort ShowWindow, ReservedBytes;
-        public IntPtr ReservedPointer, Input, Output, Error;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct ProcessInfo {
-        public IntPtr Process, Thread;
-        public uint ProcessId, ThreadId;
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(IntPtr job, int infoClass,
-        ref ExtendedLimits info, uint size);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool CreateProcess(string application, StringBuilder command,
-        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles,
-        uint flags, IntPtr environment, string directory,
-        ref StartupInfo startup, out ProcessInfo process);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern uint ResumeThread(IntPtr thread);
-    [DllImport("kernel32.dll")]
-    static extern bool TerminateProcess(IntPtr process, uint code);
-    [DllImport("kernel32.dll")]
-    static extern bool CloseHandle(IntPtr handle);
-    IntPtr job;
-
-    public SimpleLiveProcessGroup() {
-        job = CreateJobObject(IntPtr.Zero, null);
-        if (job == IntPtr.Zero) throw new Win32Exception();
-        var limits = new ExtendedLimits();
-        limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if (!SetInformationJobObject(job, 9, ref limits,
-                (uint)Marshal.SizeOf(typeof(ExtendedLimits)))) {
-            int error = Marshal.GetLastWin32Error();
-            Dispose();
-            throw new Win32Exception(error);
-        }
-    }
-    public Process Start(string executable, string arguments, string directory) {
-        var startup = new StartupInfo();
-        startup.Size = Marshal.SizeOf(typeof(StartupInfo));
-        ProcessInfo info;
-        var command = new StringBuilder("\"" + executable + "\" " + arguments);
-        if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
-                4, IntPtr.Zero, directory, ref startup, out info))
-            throw new Win32Exception();
-        try {
-            if (!AssignProcessToJobObject(job, info.Process))
-                throw new Win32Exception();
-            var process = Process.GetProcessById((int)info.ProcessId);
-            var processHandle = process.Handle;
-            if (ResumeThread(info.Thread) == uint.MaxValue)
-                throw new Win32Exception();
-            return process;
-        } catch {
-            TerminateProcess(info.Process, 1);
-            throw;
-        } finally {
-            CloseHandle(info.Thread);
-            CloseHandle(info.Process);
-        }
-    }
-    public void Dispose() {
-        if (job != IntPtr.Zero) {
-            CloseHandle(job);
-            job = IntPtr.Zero;
-        }
-    }
+    Add-Type -Path (Join-Path $PSScriptRoot 'windows-process-group.cs')
 }
-public static class SimpleLiveTrayWindow {
-    [DllImport("kernel32.dll")]
-    public static extern IntPtr GetConsoleWindow();
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindow(IntPtr window, int command);
-    [DllImport("user32.dll")]
-    public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")]
-    public static extern bool DestroyIcon(IntPtr icon);
+
+function Start-WindowsLauncher {
+    $launcher = Join-Path $root 'Simple Live Web.exe'
+    if (-not $Portable) {
+        $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
+            throw '未找到 Windows 自带的 .NET Framework 编译器；可使用 start.bat -NoTray 启动纯命令行模式。'
+        }
+        $inputs = @('scripts\windows-launcher.cs', 'scripts\windows-process-group.cs',
+            'scripts\create-windows-icon.ps1', 'public\assets\logo.png')
+        $hashes = foreach ($file in $inputs) { (Get-FileHash -LiteralPath (Join-Path $root $file) -Algorithm SHA256).Hash }
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try { $key = ([BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($hashes -join '|'))))).Replace('-', '').ToLowerInvariant() }
+        finally { $hasher.Dispose() }
+        $cache = Join-Path $runtime (Join-Path 'launcher' $key)
+        $launcher = Join-Path $cache 'Simple Live Web.exe'
+        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $cache -Force | Out-Null
+            $icon = Join-Path $cache 'simple-live-web.ico'
+            try {
+                & (Join-Path $PSScriptRoot 'create-windows-icon.ps1') -SourcePng (Join-Path $root 'public\assets\logo.png') -DestinationIco $icon
+                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs')
+                if ($LASTEXITCODE -ne 0) { throw '启动器编译失败；可使用 start.bat -NoTray 查看命令行日志。' }
+            } finally {
+                if (Test-Path -LiteralPath $icon -PathType Leaf) { Remove-Item -LiteralPath $icon }
+            }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        throw '缺少 Simple Live Web.exe，请完整解压发布包，或使用 start.bat -NoTray 排查。'
+    }
+    $arguments = '--root ' + (Quote-Argument $root)
+    if (-not $Portable) { $arguments += ' --development' }
+    if ($NoBrowser) { $arguments += ' --no-browser' }
+    Start-Process -FilePath $launcher -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden | Out-Null
 }
-'@
+
+# The GUI owns the job before allowing its worker to create child processes.
+if ($Worker -and $env:SIMPLE_LIVE_LAUNCHER_GATE) {
+    $gate = [Threading.EventWaitHandle]::OpenExisting($env:SIMPLE_LIVE_LAUNCHER_GATE)
+    try {
+        if (-not $gate.WaitOne(30000)) { throw '等待启动器接管进程超时，已取消启动。' }
+    } finally { $gate.Dispose() }
+}
+if (-not $Worker -and -not $CheckOnly -and -not $NoTray) {
+    try { Start-WindowsLauncher; exit 0 }
+    catch { Write-Host "无法启动窗口：$($_.Exception.Message)" -ForegroundColor Red; exit 1 }
 }
 
 # Assign suspended children before resuming them. An outer job owns the worker;
@@ -448,101 +382,43 @@ function Open-WebPage([string]$Url) {
     }
 }
 
-function Get-TrayIcon {
-    $executable = Join-Path $root 'Simple Live Web.exe'
-    if ($Portable -and (Test-Path -LiteralPath $executable -PathType Leaf)) {
-        return [Drawing.Icon]::ExtractAssociatedIcon($executable)
+function Read-SetupChoice([string]$Prompt) {
+    if (-not $env:SIMPLE_LIVE_LAUNCHER_READY_FILE) { return (Read-Host $Prompt) }
+    $request = $env:SIMPLE_LIVE_LAUNCHER_READY_FILE + '.prompt'
+    $response = $env:SIMPLE_LIVE_LAUNCHER_READY_FILE + '.answer'
+    [IO.File]::WriteAllText($request, $Prompt + "`n", (New-Object Text.UTF8Encoding($false)))
+    while ($true) {
+        if (Test-Path -LiteralPath $response -PathType Leaf) {
+            try { $answer = [IO.File]::ReadAllText($response) }
+            catch [IO.IOException] { Start-Sleep -Milliseconds 100; continue }
+            if ($answer.EndsWith("`n")) {
+                Remove-Item -LiteralPath $response
+                return $answer.TrimEnd([char[]]"`r`n")
+            }
+        }
+        Start-Sleep -Milliseconds 100
     }
-    $source = $null
-    $bitmap = $null
-    $borrowed = $null
-    $handle = [IntPtr]::Zero
-    try {
-        $source = [Drawing.Image]::FromFile((Join-Path $root 'public\assets\logo.png'))
-        $bitmap = New-Object Drawing.Bitmap -ArgumentList $source, 32, 32
-        $handle = $bitmap.GetHicon()
-        $borrowed = [Drawing.Icon]::FromHandle($handle)
-        return $borrowed.Clone()
-    } finally {
-        if ($borrowed) { $borrowed.Dispose() }
-        if ($handle -ne [IntPtr]::Zero) { [SimpleLiveTrayWindow]::DestroyIcon($handle) | Out-Null }
-        if ($bitmap) { $bitmap.Dispose() }
-        if ($source) { $source.Dispose() }
+}
+function Show-RunInstructions {
+    if ($env:SIMPLE_LIVE_LAUNCHER_READY_FILE) {
+        Write-Host '关闭日志窗口时询问是否后台运行：选“是”隐藏窗口并保留托盘；选“否”退出服务。'
+        Write-Host '托盘可打开网页、显示运行日志或直接退出；Ctrl+C 直接停止服务，关闭浏览器不停止服务。'
+    } else {
+        Write-Host '纯命令行模式：关闭窗口或按 Ctrl+C 会停止本次服务；关闭浏览器不停止服务。'
     }
 }
 
 function Wait-Services([Diagnostics.Process[]]$Processes, [string]$Url) {
-    $tray = $null
-    $menu = $null
-    $icon = $null
-    $useTray = $false
-    $state = @{ exit = $false; hidden = $false }
-    $consoleWindow = [IntPtr]::Zero
-    try {
-        if (-not $NoTray) {
-            try {
-                Add-Type -AssemblyName System.Windows.Forms
-                Add-Type -AssemblyName System.Drawing
-                $consoleWindow = [SimpleLiveTrayWindow]::GetConsoleWindow()
-                $menu = New-Object Windows.Forms.ContextMenuStrip
-                $openItem = $menu.Items.Add('打开网页')
-                $windowItem = $menu.Items.Add('收起命令窗口')
-                $windowItem.Enabled = $consoleWindow -ne [IntPtr]::Zero -and
-                    [SimpleLiveTrayWindow]::IsWindowVisible($consoleWindow)
-                [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
-                $exitItem = $menu.Items.Add('退出 Simple Live Web')
-                $tray = New-Object Windows.Forms.NotifyIcon
-                $tray.Text = if ($Portable) { 'Simple Live Web' } else { 'Simple Live Web 开发版' }
-                try { $icon = Get-TrayIcon }
-                catch { $icon = [Drawing.SystemIcons]::Application.Clone() }
-                $tray.Icon = $icon
-                $tray.ContextMenuStrip = $menu
-                $openPage = ${function:Open-WebPage}
-                $onOpen = { & $openPage $Url }.GetNewClosure()
-                $openItem.add_Click($onOpen)
-                $tray.add_DoubleClick($onOpen)
-                $windowItem.add_Click({
-                    if ($state.hidden) {
-                        [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 9) | Out-Null
-                        $state.hidden = $false
-                        $windowItem.Text = '收起命令窗口'
-                    } else {
-                        [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 0) | Out-Null
-                        $state.hidden = $true
-                        $windowItem.Text = '显示命令窗口'
-                    }
-                }.GetNewClosure())
-                $exitItem.add_Click({ $state.exit = $true }.GetNewClosure())
-                $tray.Visible = $true
-                $useTray = $true
-                Write-Host '系统托盘图标已就绪：双击打开网页，右键可收起命令窗口或退出服务。'
-                Write-Host '图标可能位于任务栏右下角的隐藏图标区域；使用 -NoTray 可仅保留命令窗口。'
-                if (-not $windowItem.Enabled) {
-                    Write-Host '当前终端不支持独立隐藏命令窗口，可手动最小化；托盘仍可打开网页或退出服务。'
-                }
-            } catch {
-                if ($tray) { $tray.Visible = $false }
-                Write-Host "无法创建系统托盘图标，继续使用命令窗口：$($_.Exception.Message)" -ForegroundColor Yellow
+    if ($env:SIMPLE_LIVE_LAUNCHER_READY_FILE) {
+        [IO.File]::WriteAllText($env:SIMPLE_LIVE_LAUNCHER_READY_FILE, $Url + "`n", (New-Object Text.UTF8Encoding($false)))
+    }
+    while ($true) {
+        foreach ($process in $Processes) {
+            if ($process.HasExited) {
+                throw "服务已退出（退出码 $($process.ExitCode)），正在关闭本次启动的所有服务，请查看上方输出"
             }
         }
-        while (-not $state.exit) {
-            foreach ($process in $Processes) {
-                if ($process.HasExited) {
-                    throw "服务已退出（退出码 $($process.ExitCode)），正在关闭本次启动的所有服务，请查看上方输出"
-                }
-            }
-            if ($useTray) {
-                [Windows.Forms.Application]::DoEvents()
-                Start-Sleep -Milliseconds 100
-            } else {
-                Start-Sleep -Seconds 1
-            }
-        }
-    } finally {
-        if ($tray) { $tray.Visible = $false; $tray.Dispose() }
-        if ($menu) { $menu.Dispose() }
-        if ($icon) { $icon.Dispose() }
-        if ($state.hidden) { [SimpleLiveTrayWindow]::ShowWindow($consoleWindow, 9) | Out-Null }
+        Start-Sleep -Seconds 1
     }
 }
 
@@ -594,7 +470,7 @@ function Start-Portable {
         Write-Host ''
         Write-Host "网页访问地址：$url" -ForegroundColor Green
         Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
-        Write-Host '关闭此命令窗口或按 Ctrl+C 即停止本次服务；关闭浏览器不会退出服务。'
+        Show-RunInstructions
         if (-not $NoBrowser) { Open-WebPage $url }
         Wait-Services @($api) $url
     } finally {
@@ -687,7 +563,7 @@ try {
         Write-Host '依赖准备不一定能解决权限、端口或配置问题；也可按错误提示手动处理后重新打开。'
         $prompt = '按 Enter 同意重新准备项目依赖并重试，输入其他内容取消'
         if ($missing.Count) { $prompt = '按 Enter 同意下载缺少的工具、准备项目依赖并重试，输入其他内容取消' }
-        $answer = Read-Host $prompt
+        $answer = Read-SetupChoice $prompt
         if ($answer -ne '') { Write-Host '已取消，未下载工具或更改项目依赖。'; exit 0 }
         foreach ($file in @('package-lock.json', 'pubspec.lock')) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
@@ -717,8 +593,8 @@ try {
     Write-Host "网页访问地址：http://127.0.0.1:$webPort" -ForegroundColor Green
     Write-Host "API 地址：http://127.0.0.1:$apiPort （不是网页入口）"
     Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
-    Write-Host '关闭此窗口或按 Ctrl+C，会关闭本次启动的所有服务；不会关闭其他窗口的服务。'
-    Write-Host '前端支持热更新；修改 Dart 后端后请关闭窗口，再双击 start.bat。'
+    Show-RunInstructions
+    Write-Host '前端支持热更新；修改 Dart 后端后请退出服务，再双击 start.bat。'
     if (-not $NoBrowser) { Open-WebPage "http://127.0.0.1:$webPort" }
     Wait-Services @($running.api, $running.web) "http://127.0.0.1:$webPort"
 } catch {

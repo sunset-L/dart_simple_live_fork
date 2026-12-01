@@ -60,8 +60,8 @@ function buildLauncher(bundle, powershell, csc) {
       "-File", join(root, "scripts/create-windows-icon.ps1"),
       "-SourcePng", join(root, "public/assets/logo.png"), "-DestinationIco", icon,
     ]);
-    run(csc, ["/nologo", "/target:exe", "/platform:x64", "/codepage:65001",
-      `/win32icon:${icon}`, `/out:${join(bundle, launcherName)}`, join(root, "scripts/windows-launcher.cs"),
+    run(csc, ["/nologo", "/target:winexe", "/platform:x64", "/codepage:65001", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+      `/win32icon:${icon}`, `/out:${join(bundle, launcherName)}`, join(root, "scripts/windows-launcher.cs"), join(root, "scripts/windows-process-group.cs"),
     ]);
   } finally {
     if (existsSync(icon)) unlinkSync(icon);
@@ -137,6 +137,7 @@ try {
     bom + readFileSync(join(root, "scripts/start-windows.ps1"), "utf8").replace(/^\uFEFF/, ""));
   writeFileSync(join(bundle, "start.bat"),
     readFileSync(join(root, "scripts/portable-start.bat"), "utf8").replace(/\r?\n/g, "\r\n"));
+  copyFileSync(join(root, "scripts/windows-process-group.cs"), join(bundle, "scripts/windows-process-group.cs"));
   copyFileSync(join(root, "scripts/portable-README.md"), join(bundle, "README.md"));
   collectLicenses(join(bundle, "licenses"), resolve(sdkBin, ".."));
   const gitResult = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", windowsHide: true });
@@ -166,7 +167,7 @@ try {
   console.log(`便携目录：${bundle}`);
   console.log(`ZIP：${zip}`);
   console.log(`解压后 ${(rawBytes / 1024 / 1024).toFixed(1)} MiB；ZIP ${(statSync(zip).size / 1024 / 1024).toFixed(1)} MiB`);
-  console.log(`完整解压后双击 ${launcherName}；无需安装工具，可通过系统托盘打开网页或退出服务，关闭命令窗口也会停止服务。`);
+  console.log(`完整解压后双击 ${launcherName}；无需安装工具，关闭启动窗口时可选择后台运行或退出；后台托盘可打开网页或停止服务。`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
