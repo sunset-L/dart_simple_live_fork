@@ -22,33 +22,67 @@ function Initialize-ProcessGroup {
     Add-Type -Path (Join-Path $PSScriptRoot 'windows-process-group.cs')
 }
 
-function Start-WindowsLauncher {
-    $launcher = Join-Path $root 'Simple Live Web.exe'
-    if (-not $Portable) {
-        $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-        if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
-            throw '未找到 Windows 自带的 .NET Framework 编译器；可使用 start.bat -NoTray 启动纯命令行模式。'
+function Initialize-DevelopmentLauncher {
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
+        throw '未找到 Windows 自带的 .NET Framework 编译器；可使用 start.bat -NoTray 启动纯命令行模式。'
+    }
+    $inputs = @('scripts\windows-launcher.cs', 'scripts\windows-process-group.cs', 'scripts\windows-portable-host.cs',
+        'scripts\create-windows-icon.ps1', 'public\assets\logo.png')
+    $hashes = foreach ($file in $inputs) { (Get-FileHash -LiteralPath (Join-Path $root $file) -Algorithm SHA256).Hash }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $key = ([BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($hashes -join '|'))))).Replace('-', '').ToLowerInvariant() }
+    finally { $hasher.Dispose() }
+    $cache = Join-Path $runtime 'launcher\development'
+    $launcher = Join-Path $cache 'Simple Live Web.exe'
+    $stamp = Join-Path $cache 'source.sha256'
+    $sourceDirectory = Join-Path $root 'scripts'
+    $pendingLauncher = Join-Path $cache 'Simple Live Web.pending.exe'
+    $icon = Join-Path $cache 'simple-live-web.ico'
+    New-Item -ItemType Directory -Path $cache -Force | Out-Null
+    $compileLock = $null
+    try {
+        try {
+            $compileLock = [IO.File]::Open((Join-Path $cache 'compile.lock'),
+                [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch {
+            throw '无法取得开发版启动器编译锁；若另一个启动窗口正在准备，请稍后重试。'
         }
-        $inputs = @('scripts\windows-launcher.cs', 'scripts\windows-process-group.cs', 'scripts\windows-portable-host.cs',
-            'scripts\create-windows-icon.ps1', 'public\assets\logo.png')
-        $hashes = foreach ($file in $inputs) { (Get-FileHash -LiteralPath (Join-Path $root $file) -Algorithm SHA256).Hash }
-        $hasher = [Security.Cryptography.SHA256]::Create()
-        try { $key = ([BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($hashes -join '|'))))).Replace('-', '').ToLowerInvariant() }
-        finally { $hasher.Dispose() }
-        $cache = Join-Path $runtime (Join-Path 'launcher' $key)
-        $launcher = Join-Path $cache 'Simple Live Web.exe'
-        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-            New-Item -ItemType Directory -Path $cache -Force | Out-Null
-            $icon = Join-Path $cache 'simple-live-web.ico'
+        if ((Test-Path -LiteralPath $launcher -PathType Leaf) -and
+                (Test-Path -LiteralPath $stamp -PathType Leaf) -and
+                ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $key)) {
+            return $launcher
+        }
+        try {
+            & (Join-Path $sourceDirectory 'create-windows-icon.ps1') -SourcePng (Join-Path $root 'public\assets\logo.png') -DestinationIco $icon
+            & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/win32icon:$icon" "/out:$pendingLauncher" (Join-Path $sourceDirectory 'windows-launcher.cs') (Join-Path $sourceDirectory 'windows-process-group.cs') (Join-Path $sourceDirectory 'windows-portable-host.cs')
+            if ($LASTEXITCODE -ne 0) { throw '启动器编译失败；可使用 start.bat -NoTray 查看命令行日志。' }
             try {
-                & (Join-Path $PSScriptRoot 'create-windows-icon.ps1') -SourcePng (Join-Path $root 'public\assets\logo.png') -DestinationIco $icon
-                & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'windows-launcher.cs') (Join-Path $PSScriptRoot 'windows-process-group.cs') (Join-Path $PSScriptRoot 'windows-portable-host.cs')
-                if ($LASTEXITCODE -ne 0) { throw '启动器编译失败；可使用 start.bat -NoTray 查看命令行日志。' }
-            } finally {
-                if (Test-Path -LiteralPath $icon -PathType Leaf) { Remove-Item -LiteralPath $icon }
+                if (Test-Path -LiteralPath $launcher -PathType Leaf) {
+                    [IO.File]::Replace($pendingLauncher, $launcher, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($pendingLauncher, $launcher)
+                }
+            } catch {
+                throw ('无法更新固定路径的开发版启动器；若开发版仍在运行，请从开发版托盘退出后重试。原因：' + $_.Exception.Message)
+            }
+            [IO.File]::WriteAllText($stamp, $key, [Text.Encoding]::ASCII)
+        } finally {
+            foreach ($temporaryFile in @($icon, $pendingLauncher)) {
+                if (Test-Path -LiteralPath $temporaryFile -PathType Leaf) {
+                    Remove-Item -LiteralPath $temporaryFile -ErrorAction SilentlyContinue
+                }
             }
         }
+        return $launcher
+    } finally {
+        if ($compileLock) { $compileLock.Dispose() }
     }
+}
+
+function Start-WindowsLauncher {
+    $launcher = Join-Path $root 'Simple Live Web.exe'
+    if (-not $Portable) { $launcher = Initialize-DevelopmentLauncher }
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw '缺少 Simple Live Web.exe，请完整解压发布包，或使用 start.bat -NoTray 排查。'
     }
