@@ -608,6 +608,16 @@ try {
     Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
     Write-Host '关闭此窗口或按 Ctrl+C，会关闭本次启动的所有服务；不会关闭其他窗口的服务。'
     Write-Host '前端支持热更新；修改 Dart 后端后请关闭窗口，再双击 start.bat。'
+    if (-not $NoBrowser) {
+        try {
+            # Explorer opens the browser outside the service job so cleanup only stops our server.
+            $shell = New-Object -ComObject Shell.Application
+            try { $shell.ShellExecute("http://127.0.0.1:$webPort") }
+            finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null }
+        } catch {
+            Write-Host '无法自动打开默认浏览器，请手动访问上面的网页地址。' -ForegroundColor Yellow
+        }
+    }
     while ($true) {
         if ($running.api.HasExited -or $running.web.HasExited) { throw '一个服务已退出，正在关闭本次启动的所有服务' }
         Start-Sleep -Seconds 1
