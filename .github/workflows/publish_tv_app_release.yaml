@@ -29,10 +29,10 @@ jobs:
         uses: ./.github/actions/build-android
         with:
           app-directory: simple_live_tv_app
-          keystore-base64: ${{ secrets.TV_KEYSTORE_BASE64 }}
-          store-password: ${{ secrets.TV_STORE_PASSWORD }}
-          key-password: ${{ secrets.TV_KEY_PASSWORD }}
-          key-alias: ${{ secrets.TV_KEY_ALIAS }}
+          keystore-base64: ${{ secrets.KEYSTORE_BASE64 }}
+          store-password: ${{ secrets.STORE_PASSWORD }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+          key-alias: ${{ secrets.KEY_ALIAS }}
 
       - name: 上传 APK 到 Actions Artifacts
         uses: actions/upload-artifact@v7

@@ -30,18 +30,17 @@
 新建或 fork 仓库不会复制原仓库的 Secrets。请在当前仓库
 **Settings → Secrets and variables → Actions → New repository secret** 中配置：
 
-| 手机端 Secret | TV 端 Secret | 内容 |
-| --- | --- | --- |
-| `KEYSTORE_BASE64` | `TV_KEYSTORE_BASE64` | 对应签名文件的完整 Base64 文本 |
-| `STORE_PASSWORD` | `TV_STORE_PASSWORD` | keystore 密码 |
-| `KEY_PASSWORD` | `TV_KEY_PASSWORD` | key 密码 |
-| `KEY_ALIAS` | `TV_KEY_ALIAS` | key 别名 |
+| 共用 Secret | 内容 |
+| --- | --- |
+| `KEYSTORE_BASE64` | 手机端签名文件的完整 Base64 文本 |
+| `STORE_PASSWORD` | keystore 密码 |
+| `KEY_PASSWORD` | key 密码 |
+| `KEY_ALIAS` | key 别名 |
 
-只运行手机端时，只需手机端四项；只运行 TV 时，只需 TV 四项。
-如需两个应用共用自己的签名文件，请将相同内容分别设置到两组 Secrets。
+手机端和 TV 端都使用这四项，无需另配 `TV_` 前缀的 Secrets。
 缺少任一项会在配置检查阶段明确失败，不会悄悄改成未签名包或每次生成不同的签名密钥。
 
-**应使用你自己的、妥善备份的签名文件。** 如果 Actions APK 需要覆盖安装已有 APK，必须使用相同签名。
+**应使用你自己的、妥善备份的签名文件。** 覆盖安装要求包名和签名一致。TV 端新包名为 `com.kk.simple_live_tv`，不能覆盖安装旧包名 `com.xycz.simple_live_tv` 的版本，也不会继承其应用数据。
 仓库里不要提交签名文件、密码或 Base64 文本；Secrets 的实际值由你在 GitHub 设置中填写。
 
 Windows PowerShell 中可以将本地签名文件转成 Base64 并复制到剪贴板（请替换示例路径）：
@@ -50,7 +49,7 @@ Windows PowerShell 中可以将本地签名文件转成 Base64 并复制到剪�
 [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\你的私有目录\release-key.jks')) | Set-Clipboard
 ```
 
-签名文件仅在 runner 临时目录还原，`key.properties` 在构建时生成；两者均不会上传到 Artifacts。
+签名文件仅在 runner 临时目录还原，`simple_live_app/android/key.properties` 在构建时生成，供两端读取；两者均不会上传到 Artifacts。
 密码通过环境变量传入，并以 Java Properties Unicode 转义保存，不直接拼接到 shell 命令。
 
 ## 工具链及产物
@@ -59,7 +58,7 @@ Windows PowerShell 中可以将本地签名文件转成 Base64 并复制到剪�
 - Flutter：分别读取应用的 `.fvmrc`，当前均为 `3.47.1`；使用固定的 FVM `4.3.2` 执行 Flutter 命令。
 - Java：17；Android API：36；Build Tools：35.0.0；NDK：28.2.13676358。
 - 每个 APK 的版本来自对应应用的 `pubspec.yaml`，不会因标签改变而自动升级。
-- 每次生成 `armeabi-v7a`、`arm64-v8a`、`x86_64` 三个正式 APK。
+- 手机端生成 `armeabi-v7a`、`arm64-v8a`、`x86_64` 三个正式 APK；TV 端只生成 `arm64-v8a` 正式 APK。
 - 文件名为 `simple-live-app-<版本及构建号>-<ABI>.apk` 或 `simple-live-tv-<版本及构建号>-<ABI>.apk`。
 - CI 获取依赖、检查 Android 工具链并构建；不运行单元、Widget、集成或真机测试。
 

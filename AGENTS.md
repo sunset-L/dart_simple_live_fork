@@ -28,7 +28,7 @@ The two clients and the console use `simple_live_core` through a relative path d
 - JDK：`D:\application\jdk-17`（Java 17）。仅在需要构建 Android 时，为当前终端设置 `JAVA_HOME` 并将 JDK 的 `bin` 加入 `PATH`，不修改系统级环境变量。
 - Gradle 用户缓存：本会话使用仓库 `.task-cache\gradle`，通过当前终端的 `GRADLE_USER_HOME` 指定。Gradle 本身由项目 Wrapper 管理，不另装 Gradle。
 
-本会话在 `simple_live_app` 目录执行构建前使用以下 PowerShell 环境设置（`$root` 指仓库根目录）：
+在 `simple_live_app` 或 `simple_live_tv_app` 目录执行构建前使用以下 PowerShell 环境设置（`$root` 指仓库根目录）：
 
 ```powershell
 $root = (Get-Location).Path | Split-Path -Parent
@@ -56,6 +56,17 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 ```
 
 成功产物：`build\app\outputs\flutter-apk\app-arm64-v8a-release.apk`。按仓库交付约定，Android 客户端相关改动构建成功后复制到 `D:\本地分享\workspace`，文件名标明版本、`arm64` 和改动内容。不要额外验证 APK 签名、架构、安装或哈希。
+
+### TV 端 Android 构建与交付
+
+- TV 端包名为 `com.kk.simple_live_tv`，默认只构建 ARM64（`arm64-v8a`）Release APK。仅改 TV 端时不构建手机 APK。
+- 在 `simple_live_tv_app` 目录复用上面的 Windows 会话级环境设置和固定 FVM 版本。TV Release 直接读取 `simple_live_app/android/key.properties`；无需另配或复制签名文件，配置缺失时停止构建，不生成未签名 APK。GitHub Actions 同样复用手机端签名 Secrets，见 [Actions 构建说明](.github/ACTIONS.md)。
+
+```powershell
+fvm flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
+```
+
+成功产物：`simple_live_tv_app\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk`。复制到 `D:\本地分享\workspace`，文件名标明 TV、版本、`arm64` 和改动内容；不额外验证签名、架构、安装或哈希。
 
 ### Web 构建与交付
 
