@@ -1,20 +1,18 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  Button,
-  ConfigProvider,
-  Dropdown,
-  Modal,
-  Popover,
-  Tooltip,
-} from "antd";
+import { Button, ConfigProvider, Dropdown, Modal, Popover } from "antd";
 import { ChevronDown, RefreshCw } from "lucide-react";
-import type Artplayer from "artplayer";
+import Artplayer from "artplayer";
 import danmuku from "artplayer-plugin-danmuku";
 import type { Quality, Source } from "../../../types/playback";
 import type { PlayerSettings as Settings } from "../../../stores/playerSettings";
 import { PlayerSettings } from "./PlayerSettings";
 import { PlaybackInfo } from "./PlaybackInfo";
+
+// Match ArtPlayer's native tooltips, including its mobile hover behavior.
+const controlButtonClassName = Artplayer.utils.isMobile
+  ? "player-control-button"
+  : "player-control-button hint--rounded hint--top";
 
 // The plugin exports its original icons at runtime, but omits them from its types.
 const danmakuIcons = (
@@ -76,8 +74,7 @@ function PlayerSelect({
     >
       <Button
         type="text"
-        className="player-control-button player-select-trigger"
-        title={`${label}：${selected?.label ?? "暂不可用"}`}
+        className={`${controlButtonClassName} player-select-trigger`}
         aria-label={`${label}：${selected?.label ?? "暂不可用"}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -273,19 +270,15 @@ export function PlayerControls({
     <ConfigProvider getPopupContainer={() => player.template.$player}>
       {slots.refresh &&
         createPortal(
-          <Tooltip title="刷新取流（R）" placement="top">
-            <Button
-              type="text"
-              className="player-control-button"
-              aria-label="刷新取流"
-              aria-keyshortcuts="R"
-              disabled={refreshing}
-              icon={
-                <RefreshCw size={20} className={refreshing ? "spin" : ""} />
-              }
-              onClick={onRefresh}
-            />
-          </Tooltip>,
+          <Button
+            type="text"
+            className={controlButtonClassName}
+            aria-label="刷新取流（R）"
+            aria-keyshortcuts="R"
+            disabled={refreshing || switching}
+            icon={<RefreshCw size={20} className={refreshing ? "spin" : ""} />}
+            onClick={onRefresh}
+          />,
           slots.refresh,
         )}
       {slots.line &&
@@ -329,16 +322,14 @@ export function PlayerControls({
       {slots.danmaku &&
         createPortal(
           <>
-            <Tooltip title={settings.enabled ? "隐藏弹幕" : "显示弹幕"}>
-              <Button
-                type="text"
-                className="player-control-button"
-                aria-label={settings.enabled ? "隐藏弹幕" : "显示弹幕"}
-                aria-pressed={settings.enabled}
-                icon={<DanmakuIcon name={settings.enabled ? "$on" : "$off"} />}
-                onClick={() => onSettings({ enabled: !settings.enabled })}
-              />
-            </Tooltip>
+            <Button
+              type="text"
+              className={controlButtonClassName}
+              aria-label={settings.enabled ? "隐藏弹幕" : "显示弹幕"}
+              aria-pressed={settings.enabled}
+              icon={<DanmakuIcon name={settings.enabled ? "$on" : "$off"} />}
+              onClick={() => onSettings({ enabled: !settings.enabled })}
+            />
             <Popover
               trigger="click"
               placement="topRight"
@@ -352,8 +343,7 @@ export function PlayerControls({
             >
               <Button
                 type="text"
-                className="player-control-button"
-                title="弹幕设置"
+                className={controlButtonClassName}
                 aria-label="弹幕设置"
                 aria-expanded={openMenu === "settings"}
                 icon={<DanmakuIcon name="$config" />}

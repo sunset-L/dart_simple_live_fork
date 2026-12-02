@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { theme } from "antd";
 import Artplayer from "artplayer";
@@ -50,6 +56,14 @@ export function PlayerSurface(props: Props) {
   const enableSound = useRef<() => void>(() => {});
   const seen = useRef(0);
   const { token } = theme.useToken();
+  const refreshStream = useCallback(() => {
+    const art = player.current;
+    if (
+      !art || art.isDestroy || latest.current.refreshing || latest.current.switching
+    ) return;
+    art.notice.show = "正在刷新取流";
+    latest.current.onRefresh();
+  }, []);
   useEffect(() => {
     if (!host.current) return;
     const art = new Artplayer({
@@ -173,9 +187,7 @@ export function PlayerSurface(props: Props) {
         event.code === "KeyR" && !event.isComposing && !event.defaultPrevented
       ) {
         event.preventDefault();
-        if (
-          !event.repeat && !latest.current.refreshing && !latest.current.switching
-        ) latest.current.onRefresh();
+        if (!event.repeat) refreshStream();
       }
     };
     document.addEventListener("keydown", keys);
@@ -290,7 +302,7 @@ export function PlayerSurface(props: Props) {
           source={props.source}
           sources={props.sources}
           settings={props.settings}
-          onRefresh={props.onRefresh}
+          onRefresh={refreshStream}
           onQuality={props.onQuality}
           onLine={props.onLine}
           onSettings={props.onSettings}
