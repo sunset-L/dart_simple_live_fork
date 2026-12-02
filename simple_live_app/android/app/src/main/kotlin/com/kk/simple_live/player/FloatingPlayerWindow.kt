@@ -57,7 +57,7 @@ import kotlin.math.roundToInt
  * - 关闭图标是一个灰白色的叉，无底色，避免糊在画面上显得笨重；
  *   默认隐藏，触摸小窗时淡入，2 秒无操作后淡出，隐藏时关闭热区仍有效。
  * - 轻点小窗 = 回到直播页；拖动 = 移动位置。
- * - 双击小窗 = 在「当前尺寸」与「横向占满」之间切换。
+ * - 双击小窗 = 按实际尺寸在「常规小窗」与「横向占满」之间切换；双指放大后可直接双击缩回。
  * - 拖动**允许拖出屏幕边缘**（拖动期间不做边界钳制），松手时再判定：
  *   - 水平方向被拖出超过**一半宽度** → 震动提示 + 半透明蒙版，
  *     松手即关闭小窗并销毁播放实例；
@@ -226,13 +226,16 @@ class FloatingPlayerWindow(
         private var rememberedDockSide: DockSide? = null
 
         /**
-         * 上次双指缩放后的宽度（像素）。
+         * 上次双指缩放或双击切换后的宽度（像素）。
          *
          * 与位置一样放在静态里，跨实例保留；高度每次按视频比例重新算，
          * 所以只记宽度一个值。null 表示还没缩放过，用调用方给的默认宽度。
          * 生命周期跟随进程——App 进程被杀后自然回到默认尺寸。
          */
         private var rememberedWidthPx: Int? = null
+
+        /** 小窗基准独立记忆，重新打开已放大的窗口后仍能双击缩回原来的小档。 */
+        private var rememberedCompactWidthPx: Int? = null
     }
 
     private val context = overlayContext(context)
@@ -335,9 +338,12 @@ class FloatingPlayerWindow(
      */
     fun isWindowShowing(): Boolean = isShowing
 
-    /** 「当前尺寸」模式下的小窗宽高（像素），由 show() 传入的尺寸确定 */
+    /** 自由缩放或尺寸切换后落定的宽高（像素）。 */
     private var baseWidthPx: Int = 0
     private var baseHeightPx: Int = 0
+
+    /** 双击缩回的小窗宽度；放大不能覆盖它，高度始终按当前视频比例计算。 */
+    private var compactWidthPx: Int = 0
 
     /** 最近已应用的视频显示比例；与用户缩放产生的整数尺寸分开保存。 */
     private var videoAspectRatio: Double = 0.0
@@ -399,7 +405,7 @@ class FloatingPlayerWindow(
 
         val w = (width * density).toInt()
         val h = (height * density).toInt()
-        // 上次双指缩放过的尺寸优先：用宽度按当前视频比例反推高度，
+        // 上次手动调整过的尺寸优先：用宽度按当前视频比例反推高度，
         // 保证记住尺寸的同时画面比例永远是对的（换房间换比例也不会变形）。
         val ratio = if (h > 0) w.toFloat() / h.toFloat() else 16f / 9f
         val restoredW = rememberedWidthPx?.let { fitWidth(it) }
@@ -416,6 +422,7 @@ class FloatingPlayerWindow(
 
         screenArea = currentScreenArea()
         fitBaseSizeIntoScreen()
+        compactWidthPx = min(rememberedCompactWidthPx ?: w.coerceAtLeast(1), baseWidthPx)
         val container = object : FrameLayout(context) {
             // 统一处理关闭热区和多指手势，避免子按钮吞掉缩放的第一根手指。
             override fun onInterceptTouchEvent(event: MotionEvent): Boolean = true
@@ -1048,7 +1055,7 @@ class FloatingPlayerWindow(
 
     // ------------------------------------------------------------ 尺寸切换
 
-    /** 在「当前尺寸」与「横向占满」之间切换 */
+    /** 按实际尺寸切换，双指放大不再把大窗误认成下一次应放大的小窗。 */
     private fun toggleSize() {
         if (dockedSide != null) {
             restoreDockedWindow()
@@ -1056,36 +1063,25 @@ class FloatingPlayerWindow(
         }
         val lp = params ?: return
         val view = rootView ?: return
-        if (baseWidthPx <= 0 || baseHeightPx <= 0) {
-            return
-        }
+        if (lp.width <= 0 || lp.height <= 0) return
 
-        val pad = edgePadding()
-
-        if (isFullWidth) {
-            lp.width = baseWidthPx
-            lp.height = baseHeightPx
-        } else {
-            val ratio = baseWidthPx.toFloat() / baseHeightPx.toFloat()
-            var w = maxWindowWidth()
-            var h = (w / ratio).toInt()
-            // 竖屏视频铺满宽度后会超出屏幕可用高度，此时改为按高度反推宽度，
-            // 保证画面比例不变（比例变了视频会被拉伸变形）。
-            // 底部同样要扣掉导航栏 / 手势条，否则铺满形态会压住小白条。
-            val maxH = maxWindowHeight()
-            if (h > maxH) {
-                h = maxH
-                w = (h * ratio).toInt()
-            }
-            lp.width = w.coerceAtLeast(1)
-            lp.height = h.coerceAtLeast(1)
+        val ratio = lp.width.toFloat() / lp.height.toFloat()
+        val maxW = min(maxWindowWidth(), (maxWindowHeight() * ratio).toInt()).coerceAtLeast(1)
+        val minW = minWindowWidth().coerceAtMost(maxW)
+        val tolerance = (2f * density).roundToInt().coerceAtLeast(1)
+        var compactW = compactWidthPx.coerceIn(minW, maxW)
+        // 竖屏视频或横屏设备上，默认小窗也可能已经顶到高度上限；仍保留可缩小的一档。
+        if (compactW >= maxW - tolerance) {
+            compactW = (maxW * 0.6f).roundToInt().coerceIn(minW, maxW)
         }
-        isFullWidth = !isFullWidth
+        val shrink = lp.width > compactW + tolerance
+        if (!shrink) compactWidthPx = lp.width.coerceIn(minW, maxW)
+        lp.width = if (shrink) compactW else maxW
+        lp.height = (lp.width / ratio).roundToInt().coerceIn(1, maxWindowHeight())
+        isFullWidth = !shrink
 
-        // 变宽后原来的 x 可能把窗口推到屏幕外，先按新尺寸摆正
-        if (isFullWidth) {
-            lp.x = pad
-        }
+        // 变宽后原来的 x 可能把窗口推到屏幕外，先按新尺寸摆正。
+        if (isFullWidth) lp.x = edgePadding()
         clampIntoScreen(lp, animate = false)
 
         try {
@@ -1093,6 +1089,7 @@ class FloatingPlayerWindow(
         } catch (e: Exception) {
             Log.w(TAG, "resize failed: $e")
         }
+        rememberWindowSize(lp)
         rememberPosition(lp)
     }
 
@@ -1732,15 +1729,22 @@ class FloatingPlayerWindow(
         animateBounds(lp, tw, th, tx, ty)
     }
 
+    /** 两种缩放入口共用尺寸记忆，但放大不覆盖双击缩回的小窗基准。 */
+    private fun rememberWindowSize(lp: WindowManager.LayoutParams) {
+        rememberedWidthPx = lp.width
+        baseWidthPx = lp.width
+        baseHeightPx = lp.height
+        if (compactWidthPx <= 0 || lp.width < compactWidthPx) {
+            compactWidthPx = lp.width
+        }
+        rememberedCompactWidthPx = compactWidthPx
+    }
+
     /** 缩放收尾「不需要动画」时的一次性落定 */
     private fun commitPinchSettle(lp: WindowManager.LayoutParams) {
         val view = rootView ?: return
         cancelSnapAnimation()
-        // 落定后这一刻的尺寸就是用户认可的尺寸：
-        // 同时写进静态记忆（下次打开沿用）与 base（双击切换的基准）。
-        rememberedWidthPx = lp.width
-        baseWidthPx = lp.width
-        baseHeightPx = lp.height
+        rememberWindowSize(lp)
         try {
             windowManager.updateViewLayout(view, lp)
         } catch (e: Exception) {
@@ -1810,9 +1814,7 @@ class FloatingPlayerWindow(
                     }
                     if (canceled) {
                         // 中间态已经是合法范围（收敛只会变小），直接拿它当记忆值
-                        rememberedWidthPx = lp.width
-                        baseWidthPx = lp.width
-                        baseHeightPx = lp.height
+                        rememberWindowSize(lp)
                         rememberPosition(lp)
                         return
                     }
@@ -1821,9 +1823,7 @@ class FloatingPlayerWindow(
                     lp.height = targetH
                     lp.x = targetX
                     lp.y = targetY
-                    rememberedWidthPx = targetW
-                    baseWidthPx = targetW
-                    baseHeightPx = targetH
+                    rememberWindowSize(lp)
                     rememberPosition(lp)
                 }
             })
@@ -2208,7 +2208,7 @@ class FloatingPlayerWindow(
         cancelSnapAnimation()
         cancelPendingLayoutUpdate()
         videoAspectRatio = ratio
-        // 保留双指缩放记住的宽度；竖屏流受屏幕高度限制后，再切横屏仍能恢复。
+        // 保留手动调整记住的宽度；竖屏流受屏幕高度限制后，再切横屏仍能恢复。
         baseWidthPx = rememberedWidthPx?.let { fitWidth(it) } ?: baseWidthPx.coerceAtLeast(1)
         baseHeightPx = (baseWidthPx / ratio).roundToInt().coerceAtLeast(1)
         fitBaseSizeIntoScreen()
