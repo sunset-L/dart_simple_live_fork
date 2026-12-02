@@ -343,7 +343,7 @@ nav button.active {
   background: var(--bg);
   z-index: 10;
 }
-.platform-tabs button {
+.platform-tabs > button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -353,10 +353,10 @@ nav button.active {
   background: transparent;
   color: var(--muted);
 }
-.platform-tabs button:hover {
+.platform-tabs > button:hover {
   background: var(--surface-soft);
 }
-.platform-tabs button.active {
+.platform-tabs > button.active {
   color: var(--primary);
   background: var(--primary-soft);
   font-weight: 600;
@@ -570,6 +570,13 @@ nav button.active {
 }
 .platform-tabs .ant-tabs-nav {
   margin: 0;
+}
+.platform-tab-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 16px;
+  white-space: nowrap;
 }
 .platform-tab-label {
   display: inline-flex;

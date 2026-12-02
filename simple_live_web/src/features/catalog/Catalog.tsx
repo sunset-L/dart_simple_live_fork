@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, Spin, Switch, Tabs, Tooltip } from "antd";
 import { ArrowLeft, Cloud, Compass, RefreshCw } from "lucide-react";
 import { api } from "../../services/libraryData";
@@ -47,9 +47,13 @@ export function Empty({
 function Platforms({
   site,
   onChange,
+  onRefresh,
+  extraActions,
 }: {
   site: string;
   onChange: (site: string) => void;
+  onRefresh?: () => void;
+  extraActions?: ReactNode;
 }) {
   return (
     <Tabs
@@ -57,6 +61,23 @@ function Platforms({
       aria-label="直播平台"
       activeKey={site}
       onChange={onChange}
+      tabBarExtraContent={
+        onRefresh || extraActions ? (
+          <div className="platform-tab-actions">
+            {extraActions}
+            {onRefresh && (
+              <Tooltip title="刷新">
+                <Button
+                  type="text"
+                  aria-label="刷新"
+                  onClick={onRefresh}
+                  icon={<RefreshCw size={18} />}
+                />
+              </Tooltip>
+            )}
+          </div>
+        ) : undefined
+      }
       items={platforms.map((item) => ({
         key: item.id,
         label: (
@@ -136,23 +157,9 @@ export function Catalog({
           setCategory(null);
           onSite(next);
         }}
-      />
-      <div className="content-heading">
-        <div className="heading-with-back">
-          {category && (
-            <Tooltip title="返回分类">
-              <Button
-                type="text"
-                aria-label="返回分类"
-                onClick={() => setCategory(null)}
-                icon={<ArrowLeft size={20} />}
-              />
-            </Tooltip>
-          )}
-          <h1>{title}</h1>
-        </div>
-        <div className="top-actions" style={{ alignItems: "center", gap: 8 }}>
-          {site === "douyu" && (
+        onRefresh={() => setRefresh((value) => value + 1)}
+        extraActions={
+          site === "douyu" && (
             <>
               <label className="muted" htmlFor="douyu-replay-filter">
                 过滤轮播
@@ -167,15 +174,22 @@ export function Catalog({
                 }
               />
             </>
+          )
+        }
+      />
+      <div className="content-heading">
+        <div className="heading-with-back">
+          {category && (
+            <Tooltip title="返回分类">
+              <Button
+                type="text"
+                aria-label="返回分类"
+                onClick={() => setCategory(null)}
+                icon={<ArrowLeft size={20} />}
+              />
+            </Tooltip>
           )}
-          <Tooltip title="刷新">
-            <Button
-              type="text"
-              aria-label="刷新"
-              onClick={() => setRefresh((value) => value + 1)}
-              icon={<RefreshCw size={18} />}
-            />
-          </Tooltip>
+          <h1>{title}</h1>
         </div>
       </div>
       {showCategories ? (
