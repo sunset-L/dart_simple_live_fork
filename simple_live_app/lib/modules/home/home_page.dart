@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/constant.dart';
+import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/home/home_controller.dart';
 import 'package:simple_live_app/modules/home/home_list_view.dart';
@@ -15,24 +17,34 @@ class HomePage extends GetView<HomeController> {
         titleSpacing: 8,
         title: TabBar(
           controller: controller.tabController,
-          labelPadding: AppStyle.edgeInsetsH20,
+          labelPadding: EdgeInsets.zero,
+          indicatorPadding: AppStyle.edgeInsetsH20,
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,
           tabAlignment: TabAlignment.center,
           tabs: Sites.supportSites
               .map(
-                (e) => Tab(
-                  //text: e.name,
+                (e) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onLongPress: e.id == Constant.kDouyu
+                      ? AppSettingsController.instance.toggleDouyuReplayFilter
+                      : null,
+                  child: Padding(
+                    padding: AppStyle.edgeInsetsH20,
+                    child: Tab(
+                      //text: e.name,
 
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        e.logo,
-                        width: 24,
+                      child: Row(
+                        children: [
+                          Image.asset(
+                            e.logo,
+                            width: 24,
+                          ),
+                          AppStyle.hGap8,
+                          Text(e.name),
+                        ],
                       ),
-                      AppStyle.hGap8,
-                      Text(e.name),
-                    ],
+                    ),
                   ),
                 ),
               )

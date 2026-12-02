@@ -22,6 +22,9 @@ class LocalStorageService extends GetxService {
   /// 首页排序
   static const String kHomeSort = "HomeSort";
 
+  /// 隐藏斗鱼轮播直播间
+  static const String kHideDouyuReplay = 'HideDouyuReplay';
+
   /// 显示模式
   /// * [0] 跟随系统
   /// * [1] 浅色模式

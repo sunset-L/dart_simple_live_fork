@@ -135,10 +135,15 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
         roomId: item['rid'].toString(),
         title: item['rn'].toString(),
         userName: item['nn'].toString(),
+        isRecord: item['rst']?.toString() == '3',
       );
       items.add(roomItem);
     }
-    var hasMore = page < result['data']['pgcnt'];
+    // 推荐列表会用 0 表示总页数未知，此时以源数据是否为空继续翻页。
+    final pageCount = int.tryParse(result['data']['pgcnt'].toString()) ?? 0;
+    final hasMore = pageCount > 0
+        ? page < pageCount
+        : (result['data']['rl'] as List).isNotEmpty;
     return LiveCategoryResult(hasMore: hasMore, items: items);
   }
 
@@ -520,10 +525,15 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
         roomId: item['rid'].toString(),
         title: item['rn'].toString(),
         userName: item['nn'].toString(),
+        isRecord: item['rst']?.toString() == '3',
       );
       items.add(roomItem);
     }
-    var hasMore = page < result['data']['pgcnt'];
+    // 推荐列表会用 0 表示总页数未知，此时以源数据是否为空继续翻页。
+    final pageCount = int.tryParse(result['data']['pgcnt'].toString()) ?? 0;
+    final hasMore = pageCount > 0
+        ? page < pageCount
+        : (result['data']['rl'] as List).isNotEmpty;
     return LiveCategoryResult(hasMore: hasMore, items: items);
   }
 
@@ -537,16 +547,15 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
 
   // 斗鱼取流依赖房间数据中的签名，不能只按 roomId 跳过详情。
   @override
-  Future<List<LivePlayQuality>?> getPlayQualitesByRoomId(
-          {required String roomId}) =>
-      Future.value(null);
+  Future<List<LivePlayQuality>?> getPlayQualitesByRoomId({
+    required String roomId,
+  }) => Future.value(null);
 
   @override
   Future<LivePlayUrl?> getPlayUrlsByRoomId({
     required String roomId,
     required LivePlayQuality quality,
-  }) =>
-      Future.value(null);
+  }) => Future.value(null);
 
   Future<LiveRoomDetail> _getRoomDetail({
     required String roomId,

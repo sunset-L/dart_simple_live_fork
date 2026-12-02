@@ -6,6 +6,7 @@ import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
 class AppSettingsController extends GetxController {
@@ -19,12 +20,27 @@ class AppSettingsController extends GetxController {
 
   var firstRun = false;
 
+  var hideDouyuReplay = false.obs;
+
+  void toggleDouyuReplayFilter() {
+    hideDouyuReplay.value = !hideDouyuReplay.value;
+    LocalStorageService.instance.setValue(
+      LocalStorageService.kHideDouyuReplay,
+      hideDouyuReplay.value,
+    );
+    SmartDialog.showToast(
+      hideDouyuReplay.value ? '已隐藏斗鱼轮播直播间' : '已显示斗鱼轮播直播间',
+    );
+  }
+
   @override
   void onInit() {
     themeMode.value = LocalStorageService.instance
         .getValue(LocalStorageService.kThemeMode, 0);
     firstRun = LocalStorageService.instance
         .getValue(LocalStorageService.kFirstRun, true);
+    hideDouyuReplay.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kHideDouyuReplay, false);
     danmuSize.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuSize, 16.0);
     danmuOpacity.value = LocalStorageService.instance

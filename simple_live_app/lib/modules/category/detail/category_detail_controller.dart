@@ -1,18 +1,16 @@
-import 'package:simple_live_app/app/controller/base_controller.dart';
+import 'package:simple_live_app/app/controller/room_list_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
-class CategoryDetailController extends BasePageController<LiveRoomItem> {
-  final Site site;
+class CategoryDetailController extends RoomListController {
   final LiveSubCategory subCategory;
   CategoryDetailController({
-    required this.site,
+    required Site site,
     required this.subCategory,
-  });
+  }) : super(site);
 
   @override
-  Future<List<LiveRoomItem>> getData(int page, int pageSize) async {
-    var result = await site.liveSite.getCategoryRooms(subCategory, page: page);
-    return result.items;
+  Future<LiveCategoryResult> getRoomPage(int page) {
+    return site.liveSite.getCategoryRooms(subCategory, page: page);
   }
 }

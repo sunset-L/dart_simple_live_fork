@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/constant.dart';
+import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/category/category_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_view.dart';
@@ -19,22 +21,32 @@ class CategoryPage extends GetView<CategoryController> {
           tabAlignment: TabAlignment.center,
           tabs: Sites.supportSites
               .map(
-                (e) => Tab(
-                  //text: e.name,
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        e.logo,
-                        width: 24,
+                (e) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onLongPress: e.id == Constant.kDouyu
+                      ? AppSettingsController.instance.toggleDouyuReplayFilter
+                      : null,
+                  child: Padding(
+                    padding: AppStyle.edgeInsetsH20,
+                    child: Tab(
+                      //text: e.name,
+                      child: Row(
+                        children: [
+                          Image.asset(
+                            e.logo,
+                            width: 24,
+                          ),
+                          AppStyle.hGap8,
+                          Text(e.name),
+                        ],
                       ),
-                      AppStyle.hGap8,
-                      Text(e.name),
-                    ],
+                    ),
                   ),
                 ),
               )
               .toList(),
-          labelPadding: AppStyle.edgeInsetsH20,
+          labelPadding: EdgeInsets.zero,
+          indicatorPadding: AppStyle.edgeInsetsH20,
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,
         ),
