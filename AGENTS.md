@@ -73,10 +73,11 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 - 日常 Web 开发使用 `npm.cmd run dev`：前端改动默认依靠 Vite 热更新；只有 Dart 后端、服务配置等改动确实需要重新加载时才重启对应开发服务。用户口中的“构建 Web 端”默认指构建可交付的 Windows 便携压缩包，执行 `npm.cmd run package:windows`；不要把它理解为只生成 `simple_live_web/dist` 的前端构建。只有用户明确说“纯前端构建”“执行 npm build”或明确需要 `dist` 时，才运行 `npm.cmd run build`。
 - 仅在用户明确要求“打包 Web 便携版”或 Windows 发布包时，从 `simple_live_web` 目录运行 `npm.cmd run package:windows`。该脚本会检查 TypeScript、构建前端、校验 QuickJS DLL 与源码版本、编译可移动后端并生成完整 Windows x64 ZIP；不要在此之前单独运行 `npm.cmd run build`，也不要改用手工 Dart 编译流程。
 - Web 源码按需静态检查：前端使用 `npm.cmd run check`；Dart 后端从 `simple_live_web` 目录运行 `dart analyze`。这些是静态检查，不生成 Web 构建产物。仅文档改动只核对文档并提交，不运行构建、启动服务或新增测试。
-- 便携包产物位于 `simple_live_web/release`，包括带版本与 UTC 时间后缀的完整目录和 ZIP。只交付完整 ZIP；不要提交 `dist`、`release`、缓存或个人数据，也不要默认复制到分享目录、推送 Git 或发布 Release。构建成功后报告 ZIP 路径、实际体积、对应源码提交和已完成的检查。
+- 便携包产物位于 `simple_live_web/release`，包括带版本与 UTC 时间后缀的完整目录和 ZIP。只交付完整 ZIP；不要提交 `dist`、`release`、缓存或个人数据，分享目录复制按下方本用户交付约定执行，不默认推送 Git 或发布 Release。构建成功后报告 ZIP 路径、实际体积、对应源码提交和已完成的检查。
 - 仅在确认所需工具或依赖缺失时检查对应项目环境；优先复用仓库脚本、固定版本和缓存，不擅自安装工具或获取无关依赖。Web 改动不触发 Android APK 构建，除非同时修改 Android 客户端或其共享代码。
 
 ### 本用户的 Web 便携包交付约定
+- 本用户每次要求打包或交付 Web 便携版时，还须由 Codex 将最新完整 ZIP 复制一份到 `D:\本地分享\workspace`，保留构建脚本生成的原始文件名；交付时报告该副本路径和实际体积。复用已有 release ZIP 时同样执行复制，不重复构建。此操作与下述桌面解压、快捷方式更新一并执行，不修改产品代码或打包脚本。
 - 仅适用于本用户在 Codex 对话中要求打包 `dart_simple_live-dev` 的 Web 端：构建成功后，由 Codex 将最新完整 ZIP 解压到当前用户的 `桌面\工具`，更新桌面 `Simple Live Web.lnk`，目标为新版本的 `Simple Live Web.exe`，使用该 EXE 内置图标并设置正确工作目录。
 - 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具` 的交付目录名去掉末尾 UTC 时间戳，保留版本号及架构，例如 `simple-live-web-0.1.0-windows-x64`；完整 ZIP 文件名保持构建脚本原样。同版本重新打包沿用该固定路径，降低托盘显示设置因 EXE 路径变化而丢失的情况；版本号变化仍会改变路径，不保证 Windows 跨版本保留托盘位置。这只是 Codex 交付操作约定，不修改产品代码或打包脚本。
 - 新版本解压和 release 快捷方式更新成功后，只删除 `桌面\工具` 下属于本项目的旧 release 解压目录，保留最新版；清理前必须核对绝对路径与目录身份，不影响其他工具。
