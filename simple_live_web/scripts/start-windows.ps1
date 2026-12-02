@@ -22,6 +22,27 @@ function Initialize-ProcessGroup {
     Add-Type -Path (Join-Path $PSScriptRoot 'windows-process-group.cs')
 }
 
+function Test-DevelopmentLauncherRunning {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $process = [Diagnostics.Process]::GetCurrentProcess()
+    try { $name = "Local\SimpleLiveWeb-$($identity.User.Value)-$($process.SessionId)-development" }
+    finally { $identity.Dispose(); $process.Dispose() }
+    $mutex = $null
+    $ownsMutex = $false
+    try {
+        try { $mutex = [Threading.Mutex]::OpenExisting($name) }
+        catch [Threading.WaitHandleCannotBeOpenedException] { return $false }
+        try { $ownsMutex = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
+        return (-not $ownsMutex)
+    } finally {
+        if ($mutex) {
+            if ($ownsMutex) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+    }
+}
+
 function Initialize-DevelopmentLauncher {
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
@@ -82,7 +103,14 @@ function Initialize-DevelopmentLauncher {
 
 function Start-WindowsLauncher {
     $launcher = Join-Path $root 'Simple Live Web.exe'
-    if (-not $Portable) { $launcher = Initialize-DevelopmentLauncher }
+    if (-not $Portable) {
+        $cachedLauncher = Join-Path $runtime 'launcher\development\Simple Live Web.exe'
+        # A running launcher handles activation even when its source hash changed.
+        if ((Test-Path -LiteralPath $cachedLauncher -PathType Leaf) -and
+                (Test-DevelopmentLauncherRunning)) {
+            $launcher = $cachedLauncher
+        } else { $launcher = Initialize-DevelopmentLauncher }
+    }
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw '缺少 Simple Live Web.exe，请完整解压发布包，或使用 start.bat -NoTray 排查。'
     }

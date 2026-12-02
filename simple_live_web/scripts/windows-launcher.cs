@@ -5,10 +5,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -40,10 +43,18 @@ internal static class WindowsLauncher
                 else
                     throw new ArgumentException("无法识别的启动参数：" + args[i]);
             }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using (var window = new LauncherWindow(root, portable, noBrowser))
-                Application.Run(window);
+            using (var instance = new LauncherInstance(portable)) {
+                if (!instance.IsPrimary) {
+                    instance.ActivateExisting();
+                    return 0;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var window = new LauncherWindow(root, portable, noBrowser)) {
+                    instance.Listen(window);
+                    Application.Run(window);
+                }
+            }
             return 0;
         }
         catch (Exception error)
@@ -52,6 +63,111 @@ internal static class WindowsLauncher
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+}
+
+// One GUI per user/session and mode, independent of the executable's folder.
+internal sealed class LauncherInstance : IDisposable
+{
+    private readonly string pipeName;
+    private readonly Mutex mutex;
+    private readonly object lifetime = new object();
+    private NamedPipeServerStream activationPipe;
+    private volatile bool disposed;
+    internal bool IsPrimary { get; private set; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint processId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
+
+    internal LauncherInstance(bool portable)
+    {
+        using (var identity = WindowsIdentity.GetCurrent())
+        using (var process = Process.GetCurrentProcess())
+            pipeName = "SimpleLiveWeb-" + identity.User.Value + "-" + process.SessionId +
+                (portable ? "-portable" : "-development");
+        mutex = new Mutex(false, "Local\\" + pipeName);
+        try { IsPrimary = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { IsPrimary = true; }
+    }
+
+    internal void ActivateExisting()
+    {
+        try {
+            using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut)) {
+                // Wait for the first launcher to finish creating its hidden UI shell.
+                client.Connect(5000);
+                uint processId;
+                if (GetNamedPipeServerProcessId(client.SafePipeHandle, out processId))
+                    AllowSetForegroundWindow(processId);
+                client.WriteByte(1);
+            }
+        } catch (Exception error) {
+            throw new InvalidOperationException(
+                "应用已在运行，但暂时无法唤醒面板；请稍后重试，或从托盘打开面板。", error);
+        }
+    }
+
+    internal void Listen(LauncherWindow window)
+    {
+        // Create only the lightweight shell; panel controls remain lazy in silent mode.
+        if (window.Handle == IntPtr.Zero) throw new InvalidOperationException("无法创建面板窗口");
+        ReceiveActivations(window, CreateActivationPipe());
+    }
+
+    private NamedPipeServerStream CreateActivationPipe()
+    {
+        lock (lifetime) {
+            if (disposed) return null;
+            // A previous client's closing handle must not block the next request.
+            activationPipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            return activationPipe;
+        }
+    }
+
+    private async void ReceiveActivations(LauncherWindow window, NamedPipeServerStream pipe)
+    {
+        try {
+            while (pipe != null) {
+                try {
+                    await pipe.WaitForConnectionAsync().ConfigureAwait(false);
+                    using (var timeout = new CancellationTokenSource(5000)) {
+                        var request = new byte[1];
+                        int count = await pipe.ReadAsync(request, 0, request.Length,
+                            timeout.Token).ConfigureAwait(false);
+                        if (count == 1 && request[0] == 1 && !disposed)
+                            window.ActivateExistingInstance();
+                    }
+                } catch (IOException) { }
+                catch (OperationCanceledException) { }
+                finally {
+                    lock (lifetime) {
+                        if (Object.ReferenceEquals(activationPipe, pipe)) activationPipe = null;
+                        pipe.Dispose();
+                    }
+                }
+                // A disconnected/timed-out second launcher never stops future activations.
+                pipe = CreateActivationPipe();
+            }
+        } catch (Exception error) {
+            if (!disposed) window.ReportActivationFailure(error.Message);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (lifetime) {
+            disposed = true;
+            if (activationPipe != null) activationPipe.Dispose();
+            activationPipe = null;
+        }
+        if (IsPrimary) mutex.ReleaseMutex();
+        mutex.Dispose();
     }
 }
 
@@ -766,6 +882,19 @@ internal sealed class LauncherWindow : Form
             MessageBox.Show(this, "无法打开浏览器，请手动访问：" + webUrl + "\r\n" + error.Message,
                 "Simple Live Web", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    internal void ActivateExistingInstance()
+    {
+        PostToUi(ShowOutput);
+    }
+
+    internal void ReportActivationFailure(string message)
+    {
+        PostToUi(delegate {
+            ShowOutput();
+            QueueOutput("重复启动唤醒监听已停止，请退出应用后重新启动：" + message);
+        });
     }
 
     private void ShowOutput()
