@@ -135,6 +135,8 @@ class NativePlayerManager private constructor() {
 
     private var floatingWindow: FloatingPlayerWindow? = null
     private var floatingWindowEnabled = true
+    private var floatingWindowReturnInSystemWindow = false
+    private var activityVisible = false
     private var floatingWindowCornerRadius = 0f
     private var floatingWindowDockEnabled = true
     private var floatingWindowDockVolumePercent = 30
@@ -405,6 +407,12 @@ class NativePlayerManager private constructor() {
         deviceOrientationListener = null
         stopLandscapeOrientationChanges()
         activity = null
+        activityVisible = false
+    }
+
+    fun onActivityVisibilityChanged(visible: Boolean) {
+        // 多窗口下失去焦点 / onPause 不代表不可见，使用 onStart / onStop 判断。
+        activityVisible = visible
     }
 
     /**
@@ -895,6 +903,8 @@ class NativePlayerManager private constructor() {
             "setFloatingWindowSettings" -> {
                 val args = arguments as? Map<*, *>
                 floatingWindowEnabled = args?.get("enabled") as? Boolean ?: true
+                floatingWindowReturnInSystemWindow =
+                    args?.get("returnInSystemWindow") as? Boolean ?: false
                 val radius = (args?.get("cornerRadius") as? Number)?.toFloat() ?: 0f
                 floatingWindowCornerRadius = if (radius.isFinite()) radius.coerceIn(0f, 16f) else 0f
                 floatingWindowDockEnabled = args?.get("dockEnabled") as? Boolean ?: true
@@ -908,7 +918,9 @@ class NativePlayerManager private constructor() {
                 )
                 updateFloatingVolumeGain()
                 // 关闭正在播放的小窗时由现有会话回到直播页，不销毁播放器或断流。
-                if (!floatingWindowEnabled && isFloating) onFloatingTap()
+                if (!floatingWindowEnabled && isFloating) {
+                    onFloatingTap(allowSystemWindow = false)
+                }
                 result.success(true)
             }
 
@@ -1703,19 +1715,24 @@ class NativePlayerManager private constructor() {
     }
 
     /** 把 App 拉回前台。只做这一步，画面接管由 Dart 侧复用已有页面实例完成。 */
-    private fun bringAppToFront() {
+    private fun bringAppToFront(openInSystemWindow: Boolean = false) {
         val context = appContext ?: return
         try {
             val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            intent?.addFlags(
+                ?: return
+            intent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
             // 不要加 FLAG_ACTIVITY_RESET_TASK_IF_NEEDED：
             // 它会在需要时把任务栈清回初始状态，直播页被弹掉，
             // 用户看到的就是「点小窗只打开了 App 首页」。
+            if (openInSystemWindow && SystemFloatingWindowLauncher.tryLaunch(context, intent)) {
+                return
+            }
             context.startActivity(intent)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to bring app to front", error)
         }
     }
 
@@ -1736,7 +1753,10 @@ class NativePlayerManager private constructor() {
     }
 
     /** 点击悬浮窗：先发事件让 Dart 侧准备，再把 App 拉回前台 */
-    fun onFloatingTap() {
+    fun onFloatingTap(allowSystemWindow: Boolean = true) {
+        // 在通知 Dart 接管前记录状态；App 已可见时保持其现有窗口形态。
+        val openInSystemWindow = allowSystemWindow && floatingWindowReturnInSystemWindow &&
+            !activityVisible && isFloatingVisible()
         floatingWindow?.setLoading(false)
         // 先拒绝尚未送达的换房取流结果，再通知 Dart 接管当前选中的房间。
         floatingRoomRevision++
@@ -1748,7 +1768,7 @@ class NativePlayerManager private constructor() {
             pendingFloatingTap = true
         }
         emit("floatingTap")
-        bringAppToFront()
+        bringAppToFront(openInSystemWindow)
     }
 
     fun onFloatingClosed() {

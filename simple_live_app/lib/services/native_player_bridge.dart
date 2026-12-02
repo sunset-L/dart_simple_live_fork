@@ -587,6 +587,7 @@ class NativePlayerBridge {
 
   Future<void> setFloatingWindowSettings({
     required bool enabled,
+    bool returnInSystemWindow = false,
     required double cornerRadius,
     required bool dockEnabled,
     bool dockVolumeEnabled = true,
@@ -597,6 +598,7 @@ class NativePlayerBridge {
         (dockVolumePercent ?? (dockVolumeEnabled ? 30 : 100)).clamp(10, 100);
     await _method.invokeMethod("setFloatingWindowSettings", {
       "enabled": enabled,
+      "returnInSystemWindow": returnInSystemWindow,
       "cornerRadius": cornerRadius,
       "dockEnabled": dockEnabled,
       "dockVolumeEnabled": percent < 100,

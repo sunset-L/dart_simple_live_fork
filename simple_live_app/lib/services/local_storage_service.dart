@@ -65,6 +65,8 @@ class LocalStorageService extends GetxService {
   static const String kFloatingWindowEnable = "FloatingWindowEnable";
   static const String kFloatingWindowTakeOverNewRoom =
       "FloatingWindowTakeOverNewRoom";
+  static const String kFloatingWindowReturnInSystemWindow =
+      "FloatingWindowReturnInSystemWindow";
   static const String kFloatingWindowCornerRadius =
       "FloatingWindowCornerRadius";
   static const String kFloatingWindowDockEnable = "FloatingWindowDockEnable";

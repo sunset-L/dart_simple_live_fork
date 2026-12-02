@@ -107,6 +107,24 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                   ),
                 ),
                 AppStyle.divider,
+                IgnorePointer(
+                  ignoring: !_supported,
+                  child: Opacity(
+                    opacity: _supported ? 1 : 0.5,
+                    child: Obx(
+                      () => SettingsSwitch(
+                        title: "返回时以系统小窗打开 App",
+                        subtitle:
+                            "在其他应用中点击直播浮窗时尝试以系统小窗返回。适配小米、魅族，效果取决于系统版本；不支持时仍正常返回",
+                        value:
+                            settings.floatingWindowReturnInSystemWindow.value,
+                        onChanged:
+                            settings.setFloatingWindowReturnInSystemWindow,
+                      ),
+                    ),
+                  ),
+                ),
+                AppStyle.divider,
                 SettingsAction(
                   title: "悬浮窗权限",
                   value: !_supported

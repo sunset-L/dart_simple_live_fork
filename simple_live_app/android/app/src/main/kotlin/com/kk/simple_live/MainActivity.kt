@@ -117,6 +117,16 @@ class MainActivity : FlutterActivity() {
         playerHost?.onConfigurationChanged(newConfig)
     }
 
+    override fun onStart() {
+        super.onStart()
+        NativePlayerManager.instance.onActivityVisibilityChanged(true)
+    }
+
+    override fun onStop() {
+        NativePlayerManager.instance.onActivityVisibilityChanged(false)
+        super.onStop()
+    }
+
     override fun onPostResume() {
         super.onPostResume()
         // Flutter 会在此时重应用系统栏配置；全屏回前台后补回隐藏状态。

@@ -67,6 +67,9 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kFloatingWindowEnable, true);
     floatingWindowTakeOverNewRoom.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowTakeOverNewRoom, true);
+    floatingWindowReturnInSystemWindow.value = LocalStorageService.instance
+        .getValue(
+            LocalStorageService.kFloatingWindowReturnInSystemWindow, false);
     floatingWindowCornerRadius.value = LocalStorageService.instance
         .getValue<num>(LocalStorageService.kFloatingWindowCornerRadius, 0)
         .toInt()
@@ -392,6 +395,14 @@ class AppSettingsController extends GetxController {
         .setValue(LocalStorageService.kFloatingWindowTakeOverNewRoom, value);
   }
 
+  var floatingWindowReturnInSystemWindow = false.obs;
+  void setFloatingWindowReturnInSystemWindow(bool value) {
+    floatingWindowReturnInSystemWindow.value = value;
+    LocalStorageService.instance.setValue(
+        LocalStorageService.kFloatingWindowReturnInSystemWindow, value);
+    syncFloatingWindowSettings();
+  }
+
   var floatingWindowCornerRadius = 0.obs;
   void setFloatingWindowCornerRadius(int value) {
     final radius = value.clamp(0, 16);
@@ -424,6 +435,7 @@ class AppSettingsController extends GetxController {
     try {
       await NativePlayerBridge.instance.setFloatingWindowSettings(
         enabled: floatingWindowEnable.value,
+        returnInSystemWindow: floatingWindowReturnInSystemWindow.value,
         cornerRadius: floatingWindowCornerRadius.value.toDouble(),
         dockEnabled: floatingWindowDockEnable.value,
         dockVolumePercent: floatingWindowDockVolumePercent.value,
