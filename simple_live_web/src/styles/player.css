@@ -223,14 +223,20 @@ html:has(.playback-page)::-webkit-scrollbar-thumb,
   height: 100%;
   overflow: hidden;
   pointer-events: none;
+  contain: layout paint style;
   z-index: 30;
 }
 .stage-danmaku > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: pre;
+  font: inherit;
+  will-change: transform;
   box-sizing: content-box;
   padding-block: var(--danmaku-vertical-gap, 0px);
   padding-inline: var(--danmaku-horizontal-gap, 0px);
-  /* The plugin restores its inline shadow whenever it reuses a node. */
-  text-shadow: none !important;
+  text-shadow: none;
   -webkit-text-stroke: var(--danmaku-stroke-width, 1px) #000;
   paint-order: stroke fill;
 }

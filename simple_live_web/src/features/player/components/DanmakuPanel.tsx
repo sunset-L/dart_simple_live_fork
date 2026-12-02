@@ -1,9 +1,25 @@
 import { RefreshCw, Wifi, WifiOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Tooltip } from "antd";
 import type { DanmakuMessage, DanmakuStatus } from "../../../types/playback";
 import { normalizeDanmakuColor } from "../../danmaku/color";
-export function DanmakuPanel({
+
+const DanmakuLine = memo(function DanmakuLine({
+  message,
+}: {
+  message: DanmakuMessage;
+}) {
+  return (
+    <div className="chat-line">
+      <strong title={message.userName}>{message.userName}:</strong>
+      <span style={{ color: normalizeDanmakuColor(message.color) }}>
+        {message.message}
+      </span>
+    </div>
+  );
+});
+
+export const DanmakuPanel = memo(function DanmakuPanel({
   messages,
   status,
   onReconnect,
@@ -14,6 +30,13 @@ export function DanmakuPanel({
 }) {
   const list = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
+  const lines = useMemo(
+    () =>
+      messages.map((message) => (
+        <DanmakuLine key={message.id} message={message} />
+      )),
+    [messages],
+  );
   useEffect(() => {
     if (follow && list.current)
       list.current.scrollTop = list.current.scrollHeight;
@@ -53,14 +76,7 @@ export function DanmakuPanel({
         }}
       >
         {messages.length ? (
-          messages.map((message) => (
-            <div className="chat-line" key={message.id}>
-              <strong title={message.userName}>{message.userName}:</strong>
-              <span style={{ color: normalizeDanmakuColor(message.color) }}>
-                {message.message}
-              </span>
-            </div>
-          ))
+          lines
         ) : (
           <div className="muted chat-empty">暂无弹幕</div>
         )}
@@ -72,4 +88,4 @@ export function DanmakuPanel({
       )}
     </section>
   );
-}
+});

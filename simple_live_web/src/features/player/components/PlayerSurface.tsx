@@ -3,31 +3,17 @@ import { createPortal } from "react-dom";
 import { theme } from "antd";
 import Artplayer from "artplayer";
 import { Timer, Volume2, X } from "lucide-react";
-import danmuku, {
-  type Result as DanmakuRenderer,
-} from "artplayer-plugin-danmuku";
+import {
+  createLiveDanmakuRenderer,
+  type LiveDanmakuRenderer,
+} from "../liveDanmakuRenderer";
 import type { DanmakuMessage, Source, Quality } from "../../../types/playback";
 import type { PlayerSettings } from "../../../stores/playerSettings";
 import { createStreamSession } from "../streamSession";
 import { watchIdlePlayback, type IdlePlaybackNotice } from "../idlePause";
-import { normalizeDanmakuColor } from "../../danmaku/color";
 import { PlayerControls } from "./PlayerControls";
 
 Artplayer.FULLSCREEN_WEB_IN_BODY = false;
-
-type DanmakuQueueState = "wait" | "ready" | "emit" | "stop";
-
-interface DanmakuQueueItem {
-  $state: DanmakuQueueState;
-  $lastStartTime: number;
-  $restTime: number;
-  $ref: HTMLElement | null;
-}
-
-interface ManagedDanmakuRenderer extends DanmakuRenderer {
-  queue?: DanmakuQueueItem[];
-  states?: Partial<Record<DanmakuQueueState, DanmakuQueueItem[]>>;
-}
 
 interface Props {
   danmakuContainer: RefObject<HTMLDivElement | null>;
@@ -56,19 +42,16 @@ export function PlayerSurface(props: Props) {
   const [controlPlayer, setControlPlayer] = useState<Artplayer | null>(null);
   const [idleNotice, setIdleNotice] = useState<IdlePlaybackNotice>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const renderer = useRef<DanmakuRenderer | null>(null);
+  const renderer = useRef<LiveDanmakuRenderer | null>(null);
   const latest = useRef(props);
   latest.current = props;
   const load = useRef<(source: Source) => void>(() => {});
   const stop = useRef<() => void>(() => {});
   const enableSound = useRef<() => void>(() => {});
   const seen = useRef(0);
-  const nextDanmakuCompaction = useRef(600);
   const { token } = theme.useToken();
   useEffect(() => {
     if (!host.current) return;
-    const emitter = document.createElement("div");
-    emitter.hidden = true;
     const art = new Artplayer({
       container: host.current,
       url: "",
@@ -90,38 +73,9 @@ export function PlayerSurface(props: Props) {
       theme:
         getComputedStyle(host.current).getPropertyValue("--primary").trim() ||
         "#1677ff",
-      plugins: [
-        (art) => {
-          const layer = art.template.$danmuku;
-          layer.classList.add("stage-danmaku");
-          (
-            latest.current.danmakuContainer.current ?? art.template.$player
-          ).append(layer);
-          // Let the renderer measure its own layer while ArtPlayer keeps its video frame.
-          const template = new Proxy(art.template, {
-            get: (target, key) =>
-              key === "$player" ? layer : Reflect.get(target, key, target),
-          });
-          const renderingPlayer = new Proxy(art, {
-            get: (target, key) => {
-              if (key === "template") return template;
-              const value = Reflect.get(target, key, target);
-              return typeof value === "function" && key !== "constructor"
-                ? value.bind(target)
-                : value;
-            },
-          });
-          return danmuku({
-            danmuku: [],
-            emitter: false,
-            mount: emitter,
-            antiOverlap: true,
-            synchronousPlayback: false,
-          })(renderingPlayer);
-        },
-      ],
     });
     const layer = art.template.$danmuku;
+    layer.classList.add("stage-danmaku");
     const positionDanmaku = () => {
       const container =
         art.fullscreen || art.fullscreenWeb
@@ -155,8 +109,11 @@ export function PlayerSurface(props: Props) {
       },
       true,
     );
-    renderer.current = art.plugins.artplayerPluginDanmuku as DanmakuRenderer;
-    nextDanmakuCompaction.current = 600;
+    renderer.current = createLiveDanmakuRenderer(
+      art,
+      layer,
+      latest.current.settings,
+    );
     const session = createStreamSession(art.video, {
       sources: () => latest.current.sources,
       state: (text) => latest.current.onState(text),
@@ -224,6 +181,7 @@ export function PlayerSurface(props: Props) {
       session.destroy();
       if (art.fullscreenWeb) art.fullscreenWeb = false;
       document.removeEventListener("keydown", keys);
+      renderer.current?.destroy();
       renderer.current = null;
       player.current = null;
       art.off("fullscreen", positionDanmaku);
@@ -245,110 +203,23 @@ export function PlayerSurface(props: Props) {
       player.current.loading.show = props.loading;
   }, [props.loading, props.source]);
   useEffect(() => {
-    const plugin = renderer.current,
-      settings = props.settings;
-    if (!plugin) return;
-    const fontSizeChanged = plugin.option.fontSize !== settings.size;
-    if (fontSizeChanged) {
-      plugin.option.fontSize = settings.size;
-      const height = player.current?.template.$danmuku.clientHeight ?? 0;
-      const fontSize = Math.round(
-        Math.min(Math.max(settings.size, 12), Math.max(height, 12)),
-      );
-      player.current?.template.$danmuku
-        .querySelectorAll<HTMLElement>('[data-state="emit"], [data-state="stop"]')
-        .forEach((item) => {
-          item.style.fontSize = `${fontSize}px`;
-        });
-    }
-    const height = player.current?.template.$danmuku.clientHeight ?? 400;
-    const bottomMargin = height * (1 - settings.area);
-    const topMargin = Math.min(
-      settings.topMargin,
-      Math.max(0, height - bottomMargin - settings.size * 1.2),
-    );
-    const configure = () =>
-      plugin.config({
-        danmuku: [],
-        emitter: false,
-        opacity: settings.opacity,
-        speed: settings.duration,
-        margin: [
-          topMargin,
-          bottomMargin,
-        ],
-        antiOverlap: settings.antiOverlap,
-      });
-    const danmakuLayer = player.current?.template.$danmuku;
-    danmakuLayer?.style.setProperty(
-      "--danmaku-stroke-width",
-      `${settings.strokeWidth}px`,
-    );
-    danmakuLayer?.style.setProperty(
-      "--danmaku-vertical-gap",
-      `${settings.verticalGap / 2}px`,
-    );
-    danmakuLayer?.style.setProperty(
-      "--danmaku-horizontal-gap",
-      `${settings.horizontalGap / 2}px`,
-    );
-    configure();
-    const observer = new ResizeObserver(() => {
-      configure();
-      player.current?.emit("resize");
-    });
-    if (player.current) observer.observe(player.current.template.$danmuku);
-    if (settings.enabled) plugin.show();
-    else plugin.hide();
-    return () => observer.disconnect();
+    renderer.current?.configure(props.settings);
   }, [props.settings]);
   useEffect(() => {
-    const plugin = renderer.current;
-    if (!plugin) return;
+    const live = renderer.current;
+    if (!live) return;
+    const messages: DanmakuMessage[] = [];
     for (const message of props.messages) {
       if ((message.id ?? 0) <= seen.current) continue;
       seen.current = message.id ?? seen.current;
       if (
-        !props.settings.enabled ||
-        document.hidden ||
-        player.current?.video.paused
-      )
-        continue;
-      plugin.emit({
-        text: message.message,
-        mode: 0,
-        color: normalizeDanmakuColor(message.color),
-        style: {
-          fontWeight: String(props.settings.weight * 100),
-        },
-      });
-      const managed = plugin as ManagedDanmakuRenderer;
-      const queue = managed.queue;
-      const states = managed.states;
-      const waiting = states?.wait;
-      if (
-        !Array.isArray(queue) ||
-        !states ||
-        !Array.isArray(waiting) ||
-        queue.length < nextDanmakuCompaction.current
-      )
-        continue;
-
-      const expired = new Set(
-        waiting.filter(
-          (item) =>
-            item.$lastStartTime > 0 &&
-            item.$restTime <= 0 &&
-            item.$ref === null,
-        ),
-      );
-      if (expired.size) {
-        managed.queue = queue.filter((item) => !expired.has(item));
-        states.wait = waiting.filter((item) => !expired.has(item));
-      }
-      nextDanmakuCompaction.current = (managed.queue ?? queue).length + 100;
+        props.settings.enabled &&
+        !document.hidden &&
+        !player.current?.video.paused
+      ) messages.push(message);
     }
-  }, [props.messages, props.settings]);
+    if (messages.length) live.emit(messages);
+  }, [props.messages, props.settings.enabled]);
   return (
     <>
       <div className="player-surface" ref={host} />

@@ -49,7 +49,7 @@ import { Picture } from "../../components/Picture";
 import { platforms } from "../../app/platforms";
 import { formatHeat } from "../../components/formatHeat";
 import { playbackApi } from "../../services/playbackApi";
-import type { RoomDetail } from "../../types/playback";
+import type { DanmakuMessage, RoomDetail } from "../../types/playback";
 import {
   updatePreferences,
   usePreferences,
@@ -193,14 +193,32 @@ export function PlaybackPage({
       }
     }
   };
-  const filter = useMemo(
-    () => createFilter(data.blocked, settings.fortune),
-    [data.blocked, settings.fortune],
-  );
+  const filter = useMemo(() => {
+    const accepts = createFilter(data.blocked, settings.fortune);
+    // Message objects survive history updates; evaluate rules once per message.
+    // A rule change replaces this cache so existing messages are re-evaluated.
+    const results = new WeakMap<DanmakuMessage, boolean>();
+    return (item: DanmakuMessage) => {
+      const cached = results.get(item);
+      if (cached !== undefined) return cached;
+      const accepted = accepts(item.message);
+      results.set(item, accepted);
+      return accepted;
+    };
+  }, [data.blocked, settings.fortune]);
   const messages = useMemo(
-    () => chat.messages.filter((item) => filter(item.message)),
+    () => chat.messages.filter(filter),
     [chat.messages, filter],
   );
+  const { chatMessages, superChats } = useMemo(() => {
+    const chatMessages: DanmakuMessage[] = [];
+    const superChats: DanmakuMessage[] = [];
+    for (const item of messages) {
+      if (item.type === "chat") chatMessages.push(item);
+      else if (item.type === "superChat") superChats.push(item);
+    }
+    return { chatMessages, superChats };
+  }, [messages]);
   const notify = useCallback(
     (text: string) => {
       void message.open({
@@ -500,23 +518,21 @@ export function PlaybackPage({
           )}
           {!sidebarCollapsed && panel === "chat" && (
             <DanmakuPanel
-              messages={messages.filter((item) => item.type === "chat")}
+              messages={chatMessages}
               status={chat.status}
               onReconnect={chat.reconnect}
             />
           )}
           {!sidebarCollapsed && panel === "sc" && (
             <div className="chat-list">
-              {messages
-                .filter((item) => item.type === "superChat")
-                .map((item) => (
-                  <article className="sc-message" key={item.id}>
-                    <strong>
-                      {item.userName} · ¥{item.price}
-                    </strong>
-                    <p>{item.message}</p>
-                  </article>
-                ))}
+              {superChats.map((item) => (
+                <article className="sc-message" key={item.id}>
+                  <strong>
+                    {item.userName} · ¥{item.price}
+                  </strong>
+                  <p>{item.message}</p>
+                </article>
+              ))}
             </div>
           )}
           {showFollows && (
