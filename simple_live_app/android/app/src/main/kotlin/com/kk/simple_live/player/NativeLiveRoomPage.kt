@@ -725,12 +725,12 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
 
     private fun showDanmakuSettings() {
         val popup = beginSheet("弹幕设置"); val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val entries = listOf(Triple("字号", "fontSize", 12..32), Triple("字重", "fontWeight", 1..9), Triple("描边粗细（占字号）", "strokeWidth", 0..20), Triple("不透明度", "opacity", 2..20), Triple("显示区域", "area", 2..20), Triple("滚动时长", "duration", 5..15), Triple("顶部边距", "topMargin", 0..72), Triple("底部边距", "bottomMargin", 0..72))
+        val entries = listOf(Triple("字号", "fontSize", 12..32), Triple("字重", "fontWeight", 1..9), Triple("描边粗细", "strokeWidth", 0..50), Triple("不透明度", "opacity", 2..20), Triple("显示区域", "area", 2..20), Triple("滚动时长", "duration", 5..15), Triple("顶部边距", "topMargin", 0..72), Triple("底部边距", "bottomMargin", 0..72))
         for ((label, key, range) in entries) {
-            val percent = key == "opacity" || key == "area" || key == "strokeWidth"
-            val scale = when (key) { "strokeWidth" -> 100.0; "opacity", "area" -> 20.0; else -> 1.0 }
-            val value = (data[key] as? Number)?.toDouble() ?: if (key == "strokeWidth") .09 else range.first / scale
-            fun displayValue(value: Double) = if (percent) "${(value * 100).roundToInt()}%" else value.toInt().toString()
+            val percent = key == "opacity" || key == "area"
+            val scale = when (key) { "strokeWidth" -> 10.0; "opacity", "area" -> 20.0; else -> 1.0 }
+            val value = (data[key] as? Number)?.toDouble() ?: if (key == "strokeWidth") 1.5 else range.first / scale
+            fun displayValue(value: Double) = when { key == "strokeWidth" -> String.format(java.util.Locale.ROOT, "%.1f dp", value); percent -> "${(value * 100).roundToInt()}%"; else -> value.toInt().toString() }
             val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(12), dp(16), 0) }
             header.addView(style.text(label, 16f), LinearLayout.LayoutParams(0, -2, 1f))
             val heading = style.text(displayValue(value), 16f)
@@ -739,7 +739,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { heading.text = displayValue((p + range.first) / scale) }
                 override fun onStartTrackingTouch(s: SeekBar) = Unit
-                override fun onStopTrackingTouch(s: SeekBar) { onAction(key, if (percent) (s.progress + range.first) / scale else s.progress + range.first) }
+                override fun onStopTrackingTouch(s: SeekBar) { onAction(key, if (scale != 1.0) (s.progress + range.first) / scale else s.progress + range.first) }
             }); box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
         }
         box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))

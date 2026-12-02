@@ -161,10 +161,12 @@ class DanmakuOverlayView(context: Context) : View(context) {
         topMargin: Float,
         bottomMargin: Float,
         maxConcurrentValue: Int,
-        strokeWidthRatio: Float = 0.09f,
+        strokeWidthDp: Float = 1.5f,
     ) {
         val newSizePx = max(6f, fontSizeSp * scaledDensity)
-        val newStrokeWidth = newSizePx * strokeWidthRatio.coerceIn(0f, 0.2f)
+        // 描边只按屏幕密度换算固定 dp，不跟随字号或系统字体缩放。
+        val strokeDp = if (strokeWidthDp.isFinite()) strokeWidthDp.coerceIn(0f, 5f) else 1.5f
+        val newStrokeWidth = strokeDp * resources.displayMetrics.density
         val newWeight = fontWeightValue.coerceIn(1, 9)
         // 字号、字重或描边改变时统一重新测量；只改透明度等参数不清空在场弹幕。
         if (paint.textSize != newSizePx || strokePaint.strokeWidth != newStrokeWidth || newWeight != fontWeight) {

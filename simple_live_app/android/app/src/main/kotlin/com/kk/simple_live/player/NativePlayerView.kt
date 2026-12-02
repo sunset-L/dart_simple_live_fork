@@ -297,7 +297,7 @@ class NativePlayerView(
             number("fontSize", 16f), number("fontWeight", 4f).toInt(),
             number("opacity", 1f), number("area", .8f), number("duration", 10f).toInt(),
             number("topMargin", 0f), number("bottomMargin", 0f), 80,
-            strokeWidthRatio = number("strokeWidth", .09f),
+            strokeWidthDp = number("strokeWidth", 1.5f),
         )
     }
 

@@ -137,15 +137,16 @@ class FloatingDanmuSettingsView extends GetView<AppSettingsController> {
               Obx(
                 () => SettingsNumber(
                   title: "描边粗细",
-                  subtitle: "占字号比例，0% 为关闭",
+                  subtitle: "固定大小，不随字号变化，0 dp 为关闭",
                   value:
-                      (controller.floatingDanmuStrokeWidth.value * 100).round(),
+                      (controller.floatingDanmuStrokeWidth.value * 10).round(),
                   min: 0,
-                  max: 20,
+                  max: 50,
                   step: 1,
-                  unit: "%",
+                  valueFormatter: (value) =>
+                      "${(value / 10).toStringAsFixed(1)} dp",
                   onChanged: (e) {
-                    controller.setFloatingDanmuStrokeWidth(e / 100.0);
+                    controller.setFloatingDanmuStrokeWidth(e / 10.0);
                   },
                 ),
               ),

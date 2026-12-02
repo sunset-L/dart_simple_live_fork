@@ -11,6 +11,7 @@ class SettingsNumber extends StatelessWidget {
   final int min;
   final int max;
   final String? displayValue;
+  final String Function(int)? valueFormatter;
   final Function(int)? onChanged;
   const SettingsNumber(
       {required this.title,
@@ -22,6 +23,7 @@ class SettingsNumber extends StatelessWidget {
       this.min = 0,
       this.unit = '',
       this.displayValue,
+      this.valueFormatter,
       Key? key})
       : super(key: key);
 
@@ -70,7 +72,7 @@ class SettingsNumber extends StatelessWidget {
               ),
             ),
             Text(
-              displayValue ?? "$value$unit",
+              displayValue ?? valueFormatter?.call(value) ?? "$value$unit",
               textAlign: TextAlign.center,
               style: Theme.of(context)
                   .textTheme
@@ -124,7 +126,8 @@ class SettingsNumber extends StatelessWidget {
                   ),
                   Obx(
                     () => Text(
-                      "${newValue.value}$unit",
+                      valueFormatter?.call(newValue.value) ??
+                          "${newValue.value}$unit",
                       style: Get.textTheme.titleMedium,
                     ),
                   ),

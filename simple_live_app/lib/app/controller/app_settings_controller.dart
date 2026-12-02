@@ -41,10 +41,11 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuBottomMargin, 0.0);
     danmuFontWeight.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuFontWeight, 4);
-    danmuStrokeWidth.value = LocalStorageService.instance
-        .getValue<num>(LocalStorageService.kDanmuStrokeWidth, 0.09)
-        .toDouble()
-        .clamp(0.0, 0.20);
+    danmuStrokeWidth.value = _loadDanmuStrokeWidth(
+      key: LocalStorageService.kDanmuStrokeWidthDp,
+      legacyKey: LocalStorageService.kDanmuStrokeWidth,
+      fontSize: danmuSize.value,
+    );
 
     floatingWindowEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowEnable, true);
@@ -82,10 +83,11 @@ class AppSettingsController extends GetxController {
     // 小窗弹幕其余参数各存一份，与播放器弹幕完全独立
     floatingDanmuFontWeight.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingDanmuFontWeight, 4);
-    floatingDanmuStrokeWidth.value = LocalStorageService.instance
-        .getValue<num>(LocalStorageService.kFloatingDanmuStrokeWidth, 0.09)
-        .toDouble()
-        .clamp(0.0, 0.20);
+    floatingDanmuStrokeWidth.value = _loadDanmuStrokeWidth(
+      key: LocalStorageService.kFloatingDanmuStrokeWidthDp,
+      legacyKey: LocalStorageService.kFloatingDanmuStrokeWidth,
+      fontSize: floatingDanmuSize.value,
+    );
     floatingDanmuOpacity.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingDanmuOpacity, 1.0);
     floatingDanmuArea.value = LocalStorageService.instance
@@ -315,14 +317,48 @@ class AppSettingsController extends GetxController {
         .setValue(LocalStorageService.kDanmuFontWeight, e);
   }
 
-  /// 弹幕描边粗细，占字号的比例，0 为关闭。
-  var danmuStrokeWidth = 0.09.obs;
+  double _normalizeDanmuStrokeWidth(Object? value) {
+    if (value is! num || !value.isFinite) return 1.5;
+    return (value.clamp(0.0, 5.0) * 10).round() / 10.0;
+  }
+
+  double _loadDanmuStrokeWidth({
+    required String key,
+    required String legacyKey,
+    required double fontSize,
+  }) {
+    final storage = LocalStorageService.instance;
+    final savedValue = storage.getValue<Object?>(key, null);
+    if (savedValue != null) {
+      return _normalizeDanmuStrokeWidth(savedValue);
+    }
+
+    final legacyRatio = storage.getValue<Object?>(legacyKey, null);
+    if (legacyRatio is! num ||
+        !legacyRatio.isFinite ||
+        legacyRatio < 0 ||
+        legacyRatio > 0.20) {
+      return 1.5;
+    }
+
+    // 仅首次升级时按各自已加载的字号换算，旧值 0 始终保留关闭语义。
+    var value = 1.5;
+    if (legacyRatio == 0) {
+      value = 0.0;
+    } else if (fontSize.isFinite && fontSize >= 0) {
+      value = _normalizeDanmuStrokeWidth(fontSize * legacyRatio);
+    }
+    storage.setValue(key, value);
+    return value;
+  }
+
+  /// 弹幕描边粗细，固定 dp，范围 0~5，精度 0.1，0 为关闭。
+  var danmuStrokeWidth = 1.5.obs;
   void setDanmuStrokeWidth(double e) {
-    if (!e.isFinite) return;
-    final value = e.clamp(0.0, 0.20);
+    final value = _normalizeDanmuStrokeWidth(e);
     danmuStrokeWidth.value = value;
     LocalStorageService.instance
-        .setValue(LocalStorageService.kDanmuStrokeWidth, value);
+        .setValue(LocalStorageService.kDanmuStrokeWidthDp, value);
   }
 
   var floatingWindowEnable = true.obs;
@@ -415,14 +451,13 @@ class AppSettingsController extends GetxController {
     _notifyFloatingDanmuChanged();
   }
 
-  /// 小窗弹幕描边粗细，占字号的比例，与播放器弹幕独立。
-  var floatingDanmuStrokeWidth = 0.09.obs;
+  /// 小窗弹幕描边粗细，固定 dp，与播放器弹幕独立，0 为关闭。
+  var floatingDanmuStrokeWidth = 1.5.obs;
   void setFloatingDanmuStrokeWidth(double e) {
-    if (!e.isFinite) return;
-    final value = e.clamp(0.0, 0.20);
+    final value = _normalizeDanmuStrokeWidth(e);
     floatingDanmuStrokeWidth.value = value;
     LocalStorageService.instance
-        .setValue(LocalStorageService.kFloatingDanmuStrokeWidth, value);
+        .setValue(LocalStorageService.kFloatingDanmuStrokeWidthDp, value);
     _notifyFloatingDanmuChanged();
   }
 

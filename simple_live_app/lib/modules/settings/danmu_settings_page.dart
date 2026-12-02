@@ -144,14 +144,15 @@ class DanmuSettingsView extends GetView<AppSettingsController> {
               Obx(
                 () => SettingsNumber(
                   title: "描边粗细",
-                  subtitle: "占字号比例，0% 为关闭",
-                  value: (controller.danmuStrokeWidth.value * 100).round(),
+                  subtitle: "固定大小，不随字号变化，0 dp 为关闭",
+                  value: (controller.danmuStrokeWidth.value * 10).round(),
                   min: 0,
-                  max: 20,
+                  max: 50,
                   step: 1,
-                  unit: "%",
+                  valueFormatter: (value) =>
+                      "${(value / 10).toStringAsFixed(1)} dp",
                   onChanged: (e) {
-                    controller.setDanmuStrokeWidth(e / 100.0);
+                    controller.setDanmuStrokeWidth(e / 10.0);
                   },
                 ),
               ),
