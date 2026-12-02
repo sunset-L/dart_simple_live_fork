@@ -24,6 +24,7 @@ export interface Room {
   cover: string;
   userName: string;
   online: number;
+  isRecord?: boolean;
 }
 
 export interface Category {

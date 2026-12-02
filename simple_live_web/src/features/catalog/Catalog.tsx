@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Spin, Tabs, Tooltip } from "antd";
+import { Button, Spin, Switch, Tabs, Tooltip } from "antd";
 import { ArrowLeft, Cloud, Compass, RefreshCw } from "lucide-react";
 import { api } from "../../services/libraryData";
 import {
@@ -11,6 +11,10 @@ import {
 } from "../../services/libraryData";
 import { LiveCard } from "../../components/LiveCard";
 import { Picture } from "../../components/Picture";
+import {
+  updatePreferences,
+  usePreferences,
+} from "../../stores/preferencesStorage";
 import {
   scrollLoadTriggerStyle,
   useScrollLoadMore,
@@ -84,6 +88,7 @@ export function Catalog({
   categories = false,
   onOpenPlayback,
 }: Props) {
+  const { data } = usePreferences();
   const [category, setCategory] = useState<Category | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [groups, setGroups] = useState<CategoryGroup[]>([]);
@@ -146,14 +151,32 @@ export function Catalog({
           )}
           <h1>{title}</h1>
         </div>
-        <Tooltip title="刷新">
-          <Button
-            type="text"
-            aria-label="刷新"
-            onClick={() => setRefresh((value) => value + 1)}
-            icon={<RefreshCw size={18} />}
-          />
-        </Tooltip>
+        <div className="top-actions" style={{ alignItems: "center", gap: 8 }}>
+          {site === "douyu" && (
+            <>
+              <label className="muted" htmlFor="douyu-replay-filter">
+                过滤轮播
+              </label>
+              <Switch
+                id="douyu-replay-filter"
+                aria-label="过滤轮播"
+                size="small"
+                checked={data.hideDouyuReplay}
+                onChange={(hideDouyuReplay) =>
+                  updatePreferences({ hideDouyuReplay })
+                }
+              />
+            </>
+          )}
+          <Tooltip title="刷新">
+            <Button
+              type="text"
+              aria-label="刷新"
+              onClick={() => setRefresh((value) => value + 1)}
+              icon={<RefreshCw size={18} />}
+            />
+          </Tooltip>
+        </div>
       </div>
       {showCategories ? (
         groupsLoading ? (
@@ -191,6 +214,7 @@ export function Catalog({
         <Rooms
           key={`${endpoint}:${refresh}`}
           endpoint={endpoint}
+          hideDouyuReplay={site === "douyu" && data.hideDouyuReplay}
           follows={follows}
           onFollow={onFollow}
           onOpenPlayback={onOpenPlayback}
@@ -209,11 +233,13 @@ function Loading() {
 }
 function Rooms({
   endpoint,
+  hideDouyuReplay,
   follows,
   onFollow,
   onOpenPlayback,
 }: {
   endpoint: string;
+  hideDouyuReplay: boolean;
   follows: Follow[];
   onFollow: (room: Room) => void;
   onOpenPlayback: (room: Room) => void;
@@ -258,11 +284,16 @@ function Rooms({
       });
     return () => controller.abort();
   }, [endpoint, page, retry]);
+  // Keep the raw pages so toggling the filter restores loaded replay rooms.
+  // Pagination follows the upstream hasMore even when a whole page is hidden.
+  const visibleRooms = hideDouyuReplay
+    ? rooms.filter((room) => room.siteId !== "douyu" || !room.isRecord)
+    : rooms;
   if (loading && !rooms.length) return <Loading />;
   return (
     <>
       <div className="live-card-grid">
-        {rooms.map((room) => {
+        {visibleRooms.map((room) => {
           const followed = follows.find(
             (user) => user.id === `${room.siteId}_${room.roomId}`,
           );
@@ -287,7 +318,9 @@ function Rooms({
           retry={() => setRetry((value) => value + 1)}
         />
       )}
-      {!error && !rooms.length && <Empty title="没有找到直播间" />}
+      {!error && !loading && !hasMore && !visibleRooms.length && (
+        <Empty title="没有找到直播间" />
+      )}
       {hasMore && !error && (
         <div
           ref={loadMoreRef}

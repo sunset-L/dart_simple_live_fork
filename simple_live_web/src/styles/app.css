@@ -409,6 +409,10 @@ nav button.active {
 .danger-text {
   color: var(--danger);
 }
+.follow-card-groups {
+  display: grid;
+  gap: 24px;
+}
 .live-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
@@ -1059,6 +1063,9 @@ nav button.active {
   margin-top: 18px;
 }
 @media (max-width: 760px) {
+  .page-back-top {
+    inset-block-end: 80px;
+  }
   .app-shell {
     display: block;
     padding-bottom: 61px;

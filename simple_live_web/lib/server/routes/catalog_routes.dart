@@ -77,6 +77,7 @@ Future<Object> readCatalogApi(Uri uri, Map<String, LiveSite> sites) async {
             'cover': room.cover,
             'userName': room.userName,
             'online': room.online,
+            'isRecord': room.isRecord,
           },
         )
         .toList(),
@@ -119,6 +120,7 @@ Future<LiveCategoryResult> _readDouyuRooms(String? category, int page) async {
         roomId: item['rid'].toString(),
         title: item['rn'].toString(),
         userName: item['nn'].toString(),
+        isRecord: item['rst']?.toString() == '3',
       ),
     );
   }

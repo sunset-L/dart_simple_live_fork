@@ -24,6 +24,7 @@ export function FollowPage({
   onAdd,
   notify,
   active,
+  refreshKey = 0,
 }: {
   data: Library;
   filter: string;
@@ -34,6 +35,7 @@ export function FollowPage({
   onAdd: () => void;
   notify: (message: string) => void;
   active: boolean;
+  refreshKey?: number;
 }) {
   const history = [...data.histories].sort(
     (left, right) => Date.parse(right.updateTime) - Date.parse(left.updateTime),
@@ -44,6 +46,9 @@ export function FollowPage({
   const followStatus = useFollowStatus(
     data.follows,
     active && filter !== "history",
+    false,
+    false,
+    refreshKey,
   );
   const historyStatus = useFollowStatus(
     visibleHistory,
@@ -62,12 +67,30 @@ export function FollowPage({
         ? followStatus.statuses[item.id]?.status === false
         : true,
   );
-  if (filter === "all")
-    visible.sort(
-      (left, right) =>
-        Number(followStatus.statuses[right.id]?.status === true) -
-        Number(followStatus.statuses[left.id]?.status === true),
-    );
+  const followGroups =
+    filter === "all"
+      ? [
+          {
+            key: "live",
+            items: visible.filter(
+              (item) => followStatus.statuses[item.id]?.status === true,
+            ),
+          },
+          {
+            key: "offline",
+            items: visible.filter(
+              (item) => followStatus.statuses[item.id]?.status === false,
+            ),
+          },
+          {
+            key: "unknown",
+            items: visible.filter((item) => {
+              const status = followStatus.statuses[item.id]?.status;
+              return status !== true && status !== false;
+            }),
+          },
+        ]
+      : [{ key: filter, items: visible }];
   const isHistory = filter === "history";
   const historyLoadMoreRef = useScrollLoadMore({
     hasMore: isHistory && historyVisibleCount < history.length,
@@ -166,24 +189,30 @@ export function FollowPage({
           <Empty title="暂无历史记录" />
         )
       ) : visible.length ? (
-        <div className="live-card-grid">
-          {visible.map((item) => {
-            const state = followStatus.statuses[item.id];
-            return (
-              <LiveCard
-                key={item.id}
-                {...item}
-                face={state?.face || item.face}
-                cover={state?.cover}
-                title={state?.title}
-                online={state?.online}
-                status={state?.status}
-                statusError={state?.error}
-                followed={true}
-                onFollow={() => onFollow(item)}
-              />
-            );
-          })}
+        <div className="follow-card-groups">
+          {followGroups
+            .filter((group) => group.items.length > 0)
+            .map((group) => (
+              <div className="live-card-grid" key={group.key}>
+                {group.items.map((item) => {
+                  const state = followStatus.statuses[item.id];
+                  return (
+                    <LiveCard
+                      key={item.id}
+                      {...item}
+                      face={state?.face || item.face}
+                      cover={state?.cover}
+                      title={state?.title}
+                      online={state?.online}
+                      status={state?.status}
+                      statusError={state?.error}
+                      followed={true}
+                      onFollow={() => onFollow(item)}
+                    />
+                  );
+                })}
+              </div>
+            ))}
         </div>
       ) : loading && data.follows.length && filter !== "all" ? (
         <div className="loading" role="status">

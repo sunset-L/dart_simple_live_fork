@@ -14,6 +14,7 @@ export const playerDefaults = {
   opacity: 0.9,
   size: 20,
   weight: 4,
+  strokeWidth: 1,
   duration: 8,
   area: 0.8,
   topMargin: 0,
@@ -33,6 +34,7 @@ interface Preferences {
   primaryColor: string;
   sidebarCollapsed: boolean;
   playbackSidebarCollapsed: boolean;
+  hideDouyuReplay: boolean;
   player: PlayerSettings;
   webdav: WebdavSettings;
 }
@@ -71,6 +73,7 @@ function legacyPreferences(): PreferencePatch {
           opacity: [0.1, 1],
           size: [8, 48],
           weight: [1, 9],
+          strokeWidth: [0, 4],
           duration: [1, 10],
           area: [0.1, 1],
           topMargin: [0, 48],
@@ -104,6 +107,7 @@ const defaults: Preferences = {
   primaryColor: "#1677ff",
   sidebarCollapsed: false,
   playbackSidebarCollapsed: false,
+  hideDouyuReplay: false,
   player: playerDefaults,
   webdav: { url: "", username: "", password: "" },
 };

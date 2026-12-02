@@ -10,6 +10,7 @@ import {
   App as AntApp,
   Button,
   Dropdown,
+  FloatButton,
   Input,
   Tabs,
   Tag,
@@ -64,6 +65,14 @@ export function PlaybackPage({
   const { message, modal } = AntApp.useApp();
   const stage = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const getSidebarScrollTarget = useCallback(
+    () =>
+      sidebar.current?.querySelector<HTMLElement>(
+        ".chat-list, .playback-settings-panel",
+      ) ?? window,
+    [],
+  );
   useLayoutEffect(() => {
     const container = stage.current;
     const playerFrame = frame.current;
@@ -472,6 +481,7 @@ export function PlaybackPage({
         </section>
         <aside
           id="playback-sidebar"
+          ref={sidebar}
           className="playback-sidebar"
           hidden={sidebarCollapsed}
         >
@@ -604,6 +614,17 @@ export function PlaybackPage({
             </div>
           )}
         </aside>
+        {!sidebarCollapsed && (
+          <FloatButton.BackTop
+            key={panel}
+            target={getSidebarScrollTarget}
+            visibilityHeight={100}
+            duration={0}
+            aria-label="回到顶部"
+            tooltip="回到顶部"
+            style={{ insetBlockEnd: 72 }}
+          />
+        )}
         <div className="playback-sidebar-edge">
           <button
             className="sidebar-toggle playback-sidebar-toggle"

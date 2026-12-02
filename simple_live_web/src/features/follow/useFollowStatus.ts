@@ -23,12 +23,14 @@ export function useFollowStatus(
   enabled = true,
   onlyMissing = false,
   fresh = false,
+  refreshKey = 0,
 ) {
   const [statuses, setStatuses] = useState<Record<string, FollowStatus>>({});
   const statusesRef = useRef(statuses);
   const [loading, setLoading] = useState(false);
   const [version, setVersion] = useState(0);
   const lastVersion = useRef(version);
+  const lastRefreshKey = useRef(0);
   const completedRooms = useRef<string | null>(null);
   const manualRefresh = useRef<((result: RefreshResult) => void) | undefined>(
     undefined,
@@ -44,8 +46,8 @@ export function useFollowStatus(
       Follow,
       "id" | "siteId" | "roomId"
     >[];
-    const isManualRefresh = version !== lastVersion.current;
-    lastVersion.current = version;
+    const isManualRefresh =
+      version !== lastVersion.current || refreshKey !== lastRefreshKey.current;
     if (!onlyMissing && completedRooms.current === rooms && !isManualRefresh)
       return;
     const items =
@@ -71,7 +73,11 @@ export function useFollowStatus(
       const avatars: { id: string; face: string }[] = [];
       let results: FollowRoomBatchResult[];
       try {
-        results = await readFollowRooms(items, controller.signal, fresh);
+        results = await readFollowRooms(
+          items,
+          controller.signal,
+          fresh || isManualRefresh,
+        );
       } catch (error) {
         if (controller.signal.aborted) return;
         results = items.map((item) => ({
@@ -82,6 +88,9 @@ export function useFollowStatus(
         }));
       }
       if (!controller.signal.aborted) {
+        // Consume refresh requests only after a non-aborted result is applied.
+        lastVersion.current = version;
+        lastRefreshKey.current = refreshKey;
         completedRooms.current = rooms;
         const next = { ...statusesRef.current };
         for (const result of results) {
@@ -114,7 +123,7 @@ export function useFollowStatus(
       running = false;
       setLoading(false);
     };
-  }, [rooms, enabled, version, onlyMissing, fresh]);
+  }, [rooms, enabled, version, onlyMissing, fresh, refreshKey]);
   return {
     statuses,
     loading,

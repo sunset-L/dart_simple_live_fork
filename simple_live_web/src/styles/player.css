@@ -229,6 +229,10 @@ html:has(.playback-page)::-webkit-scrollbar-thumb,
   box-sizing: content-box;
   padding-block: var(--danmaku-vertical-gap, 0px);
   padding-inline: var(--danmaku-horizontal-gap, 0px);
+  /* The plugin restores its inline shadow whenever it reuses a node. */
+  text-shadow: none !important;
+  -webkit-text-stroke: var(--danmaku-stroke-width, 1px) #000;
+  paint-order: stroke fill;
 }
 .art-video-player.art-fullscreen-web {
   --art-control-height: 46px;

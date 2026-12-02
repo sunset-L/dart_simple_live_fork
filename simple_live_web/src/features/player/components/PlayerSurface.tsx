@@ -281,6 +281,10 @@ export function PlayerSurface(props: Props) {
       });
     const danmakuLayer = player.current?.template.$danmuku;
     danmakuLayer?.style.setProperty(
+      "--danmaku-stroke-width",
+      `${settings.strokeWidth}px`,
+    );
+    danmakuLayer?.style.setProperty(
       "--danmaku-vertical-gap",
       `${settings.verticalGap / 2}px`,
     );

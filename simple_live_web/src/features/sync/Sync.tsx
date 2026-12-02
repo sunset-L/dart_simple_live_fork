@@ -95,7 +95,7 @@ export function Sync({ active, data, commit, notify }: Props) {
       action: "status",
     }).then((current) => {
       if (!mounted) return;
-      if (!current.status) {
+      if (!current.status || current.expiresAt <= Date.now()) {
         setReceiver(null);
         return;
       }
@@ -110,6 +110,36 @@ export function Sync({ active, data, commit, notify }: Props) {
     });
     return () => { mounted = false; };
   }, [active, tab]);
+
+  useEffect(() => {
+    if (!receiver) return;
+    const expiresAt = receiver.expiresAt;
+    let expiryTimer: number | undefined;
+    function checkExpiry() {
+      window.clearTimeout(expiryTimer);
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        expiryTimer = window.setTimeout(checkExpiry, remaining);
+        return;
+      }
+      setReceiver(null);
+      setReceiverAddress("");
+      setStatus((current) =>
+        current === "局域网接收已开启" ? "局域网接收已到期关闭" : current,
+      );
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") checkExpiry();
+    }
+    checkExpiry();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pageshow", checkExpiry);
+    return () => {
+      window.clearTimeout(expiryTimer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pageshow", checkExpiry);
+    };
+  }, [receiver]);
 
   async function run(label: string, action: () => Promise<void>) {
     if (locked.current) return;
@@ -155,7 +185,7 @@ export function Sync({ active, data, commit, notify }: Props) {
     if (action === "start" && !(await modal.confirm({
       title: "开启局域网接收？",
       content:
-        "接收服务会在本机局域网开放 10 分钟，期间同一局域网内的设备均可向此网页写入数据。传输使用 HTTP 明文（包括你选择的账号凭据），请仅在可信网络中开启；可随时关闭。",
+        "接收服务会在本机局域网开放 3 分钟，期间同一局域网内的设备均可向此网页写入数据。传输使用 HTTP 明文（包括你选择的账号凭据），请仅在可信网络中开启；可随时关闭。",
       okText: "开启接收",
       cancelText: "取消",
     }))) return;
@@ -503,7 +533,7 @@ export function Sync({ active, data, commit, notify }: Props) {
                     )}
                   </>
                 ) : (
-                  <p className="muted">开启后在 App 中输入此网页显示的 IP 和端口，即可将所选数据同步到这里。</p>
+                  <p className="muted">开启后 3 分钟自动关闭。在 App 中输入此网页显示的 IP 和端口，即可将所选数据同步到这里。</p>
                 )}
                 <div className="actions">
                   <Button

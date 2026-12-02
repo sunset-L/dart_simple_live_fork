@@ -20,9 +20,11 @@ const navigation = [
 export function Sidebar({
   activePage,
   onNavigate,
+  onRefreshFollows,
 }: {
   activePage: Page;
   onNavigate: (page: Page) => void;
+  onRefreshFollows: () => void;
 }) {
   const { data } = usePreferences();
   const collapsed = data.sidebarCollapsed;
@@ -59,6 +61,7 @@ export function Sidebar({
               aria-current={activePage === item.id ? "page" : undefined}
               className={activePage === item.id ? "active" : ""}
               onClick={() => onNavigate(item.id)}
+              onDoubleClick={item.id === "follow" ? onRefreshFollows : undefined}
             >
               <Icon size={20} />
               <span className="nav-label">{item.label}</span>

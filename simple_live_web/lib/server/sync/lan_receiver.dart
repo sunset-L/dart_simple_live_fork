@@ -62,9 +62,10 @@ class LanSyncReceiver {
     server ??= await HttpServer.bind(InternetAddress.anyIPv4, 0);
 
     _server = server;
-    final expiresAt = DateTime.now().add(const Duration(minutes: 10));
+    const lifetime = Duration(minutes: 3);
+    final expiresAt = DateTime.now().add(lifetime);
     _expiresAt = expiresAt;
-    _expiry = Timer(const Duration(minutes: 10), () {
+    _expiry = Timer(lifetime, () {
       if (identical(_server, server)) unawaited(_stop());
     });
     unawaited(_serve(server));

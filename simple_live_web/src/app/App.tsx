@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { App as AntApp, Button, Input, Tooltip } from "antd";
+import { App as AntApp, Button, FloatButton, Input, Tooltip } from "antd";
 import { ArrowLeft, Cloud, Download, RefreshCw, Trash2 } from "lucide-react";
 import { get } from "../services/apiClient";
 import { isShortLiveLink, openPlayback, parseLiveLink, type Page } from "./routes";
@@ -108,6 +108,7 @@ export function App() {
   const [search, setSearch] = useState("");
   const [addFollow, setAddFollow] = useState(false);
   const [filter, setFilter] = useState("all");
+  const [followRefreshKey, setFollowRefreshKey] = useState(0);
   const library = useRef(data);
   library.current = data;
 
@@ -175,6 +176,12 @@ export function App() {
       setHistoryParent(page === "follow" ? "follow" : "mine");
     if (next === "follow") setFollowVisited(true);
     location.hash = next;
+  }
+  function refreshFollows() {
+    setFilter("all");
+    go("follow");
+    setFollowRefreshKey((value) => value + 1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
   async function handleSearch(value: string) {
     const input = value.trim();
@@ -247,7 +254,11 @@ export function App() {
     );
   return (
     <div className="app-shell">
-      <Sidebar activePage={activeNav} onNavigate={go} />
+      <Sidebar
+        activePage={activeNav}
+        onNavigate={go}
+        onRefreshFollows={refreshFollows}
+      />
       <main className={`main ${isCatalog ? "has-search" : ""}`}>
         <header className="topbar">
           <div className="crumb">
@@ -386,6 +397,7 @@ export function App() {
               onAdd={() => setAddFollow(true)}
               notify={notify}
               active={page === "follow"}
+              refreshKey={followRefreshKey}
             />
             </div>
           )}
@@ -440,6 +452,11 @@ export function App() {
           )}
         </Suspense>
       </main>
+      <FloatButton.BackTop
+        className="page-back-top"
+        aria-label="回到顶部"
+        tooltip="回到顶部"
+      />
       {addFollow && (
         <Suspense fallback={null}>
           <AddFollow
