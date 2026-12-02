@@ -169,6 +169,14 @@ export function PlayerSurface(props: Props) {
       if (event.code === "Escape" && art.fullscreenWeb)
         art.fullscreenWeb = false;
       if (event.code === "KeyM") art.muted = !art.muted;
+      if (
+        event.code === "KeyR" && !event.isComposing && !event.defaultPrevented
+      ) {
+        event.preventDefault();
+        if (
+          !event.repeat && !latest.current.refreshing && !latest.current.switching
+        ) latest.current.onRefresh();
+      }
     };
     document.addEventListener("keydown", keys);
     return () => {

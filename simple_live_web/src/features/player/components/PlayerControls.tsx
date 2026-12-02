@@ -273,11 +273,12 @@ export function PlayerControls({
     <ConfigProvider getPopupContainer={() => player.template.$player}>
       {slots.refresh &&
         createPortal(
-          <Tooltip title="刷新取流" placement="top">
+          <Tooltip title="刷新取流（R）" placement="top">
             <Button
               type="text"
               className="player-control-button"
               aria-label="刷新取流"
+              aria-keyshortcuts="R"
               disabled={refreshing}
               icon={
                 <RefreshCw size={20} className={refreshing ? "spin" : ""} />
