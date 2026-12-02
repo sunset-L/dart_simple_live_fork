@@ -9,7 +9,7 @@ export const danmakuFields = [
     step: 0.05,
     unit: "%",
   },
-  { key: "size", label: "字号", min: 8, max: 48, step: 1, unit: "px" },
+  { key: "size", label: "字号", min: 12, max: 48, step: 1, unit: "px" },
   { key: "weight", label: "字体粗细", min: 1, max: 9, step: 1, unit: "" },
   { key: "strokeWidth", label: "字体描边", min: 0, max: 4, step: 0.5, unit: "px" },
   { key: "duration", label: "滚动时长", min: 1, max: 10, step: 1, unit: "秒" },

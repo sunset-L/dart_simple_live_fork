@@ -237,7 +237,7 @@ html:has(.playback-page)::-webkit-scrollbar-thumb,
   padding-block: var(--danmaku-vertical-gap, 0px);
   padding-inline: var(--danmaku-horizontal-gap, 0px);
   text-shadow: none;
-  -webkit-text-stroke: var(--danmaku-stroke-width, 1px) #000;
+  -webkit-text-stroke: var(--danmaku-stroke-width, 1px) #808080;
   paint-order: stroke fill;
 }
 .art-video-player.art-fullscreen-web {
