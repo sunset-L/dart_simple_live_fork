@@ -548,11 +548,14 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             "autoExitSettings" -> showAutoExitSettings(values, result)
             "shield" -> {
                 val popup = beginSheet("关键词屏蔽", side = false, heightPx = dp(340) + safeBottom)
+                popup.enableKeyboardAvoidance()
                 sheetResult = result
                 val input = NativePlayerInput(activity, style).apply {
                     setText((values["keywords"] as? List<*>)?.joinToString("\n") ?: "")
                     hint = "每行一个关键词，正则使用 /表达式/"
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                        android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
                     textSize = 14f; gravity = Gravity.TOP
                 }
                 popup.panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(dp(16), dp(12), dp(16), dp(8)) })

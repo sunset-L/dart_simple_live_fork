@@ -7,6 +7,8 @@ import android.graphics.Typeface
 import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -152,6 +154,10 @@ class NativePlayerSheet(
 ) : FrameLayout(context) {
     val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var closing = false
+    private var avoidKeyboard = false
+    private var keyboardBottom = 0
+    private var keyboardSafeTop = 0
+    private var originalBottomPadding = 0
     init {
         isClickable = true
         setBackgroundColor(if (side) Color.TRANSPARENT else 0x66000000)
@@ -164,6 +170,49 @@ class NativePlayerSheet(
         panel.alpha = 0f; panel.background = shape; panel.clipToOutline = true; panel.isClickable = true
         addView(panel, LayoutParams(if (side) style.dp(panelWidth) else minOf(style.dp(600), resources.displayMetrics.widthPixels),
             if (side) -1 else panelHeight, if (side && leftSide) Gravity.LEFT else if (side) Gravity.RIGHT else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+    }
+    /** 输入面板按 IME 占位上移；普通播放设置面板仍保持原来的布局。 */
+    fun enableKeyboardAvoidance() {
+        if (avoidKeyboard) return
+        avoidKeyboard = true
+        originalBottomPadding = panel.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            updateKeyboardInsets(insets)
+            insets
+        }
+        ViewCompat.getRootWindowInsets(this)?.let { updateKeyboardInsets(it) }
+        ViewCompat.requestApplyInsets(this)
+    }
+    private fun updateKeyboardInsets(insets: WindowInsetsCompat) {
+        if (closing) return
+        val bottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val top = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        ).top
+        if (keyboardBottom == bottom && keyboardSafeTop == top) return
+        keyboardBottom = bottom; keyboardSafeTop = top
+        requestLayout()
+    }
+    override fun onMeasure(w: Int, h: Int) {
+        if (avoidKeyboard) {
+            val availableHeight = MeasureSpec.getSize(h)
+            val bottom = keyboardBottom.coerceIn(0, availableHeight)
+            (panel.layoutParams as LayoutParams).apply {
+                bottomMargin = bottom
+                // 横屏或系统小窗内空间不足时缩短编辑区，保留标题和保存按钮。
+                height = minOf(panelHeight, (availableHeight - bottom - keyboardSafeTop).coerceAtLeast(0))
+            }
+            panel.setPadding(panel.paddingLeft, panel.paddingTop, panel.paddingRight,
+                if (bottom > 0) 0 else originalBottomPadding)
+        }
+        super.onMeasure(w, h)
+    }
+    private fun hideKeyboard() {
+        if (!avoidKeyboard) return
+        val input = panel.findFocus() ?: return
+        if (!input.onCheckIsTextEditor()) return
+        ViewCompat.getWindowInsetsController(this)?.hide(WindowInsetsCompat.Type.ime())
+        input.clearFocus()
     }
     fun header(title: String) {
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(style.dp(if (side) 0 else 16), 0, style.dp(4), 0) }
@@ -198,14 +247,16 @@ class NativePlayerSheet(
     fun dismiss(horizontal: Boolean = false) {
         if (closing) return
         closing = true
+        hideKeyboard()
         panel.animate().cancel()
         panel.animate().setDuration(200).setInterpolator(DecelerateInterpolator(1.5f))
             .translationX(if (side || horizontal) panel.width * if (leftSide) -1f else 1f else 0f)
-            .translationY(if (!side && !horizontal) panel.height.toFloat() else 0f)
+            .translationY(if (!side && !horizontal) (panel.height + keyboardBottom).toFloat() else 0f)
             .withEndAction { dispose(); finished() }.start()
     }
     fun dispose() {
         closing = true; panel.animate().cancel()
+        hideKeyboard()
         (parent as? ViewGroup)?.removeView(this)
     }
 }
