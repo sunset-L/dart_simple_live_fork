@@ -2163,6 +2163,7 @@ class FloatingPlayerWindow(
         topMargin: Float,
         bottomMargin: Float,
         maxConcurrent: Int,
+        strokeWidth: Float = 0.09f,
     ) {
         danmakuView?.applyOptions(
             fontSizeSp = fontSize,
@@ -2173,6 +2174,7 @@ class FloatingPlayerWindow(
             topMargin = topMargin,
             bottomMargin = bottomMargin,
             maxConcurrentValue = maxConcurrent,
+            strokeWidthRatio = strokeWidth,
         )
     }
 

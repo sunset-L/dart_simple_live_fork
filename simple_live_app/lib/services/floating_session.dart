@@ -453,6 +453,7 @@ class FloatingSession {
     await NativePlayerBridge.instance.setFloatingDanmakuOptions(
       fontSize: s.floatingDanmuSize.value,
       fontWeight: s.floatingDanmuFontWeight.value,
+      strokeWidth: s.floatingDanmuStrokeWidth.value,
       opacity: s.floatingDanmuOpacity.value,
       area: s.floatingDanmuArea.value,
       duration: s.floatingDanmuSpeed.value.toInt(),

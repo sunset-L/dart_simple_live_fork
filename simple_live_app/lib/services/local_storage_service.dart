@@ -52,6 +52,9 @@ class LocalStorageService extends GetxService {
   /// 弹幕字重
   static const String kDanmuFontWeight = "DanmuFontWeight";
 
+  /// 弹幕描边粗细，占字号的比例。
+  static const String kDanmuStrokeWidth = "DanmuStrokeWidth";
+
   /// 小窗启用、圆角（dp）和越界贴边收起。
   static const String kFloatingWindowEnable = "FloatingWindowEnable";
   static const String kFloatingWindowTakeOverNewRoom =
@@ -77,12 +80,13 @@ class LocalStorageService extends GetxService {
   /// 播放器那套字号（默认 16）在小窗里太小看不清，需要单独一档。
   static const String kFloatingDanmuSize = "FloatingDanmuSize";
 
-  /// 以下 6 项为小窗弹幕专属，与播放器弹幕的同名设置完全独立。
+  /// 以下样式参数为小窗弹幕专属，与播放器弹幕的同名设置完全独立。
   ///
   /// 小窗画面只有 240dp 宽、视野极窄，播放器那套值搬过来普遍偏大
   /// （显示区域 80% + 字重正常会让小窗几乎被弹幕糊满），
   /// 所以整套参数各留一份，互不影响。
   static const String kFloatingDanmuFontWeight = "FloatingDanmuFontWeight";
+  static const String kFloatingDanmuStrokeWidth = "FloatingDanmuStrokeWidth";
   static const String kFloatingDanmuOpacity = "FloatingDanmuOpacity";
   static const String kFloatingDanmuArea = "FloatingDanmuArea";
   static const String kFloatingDanmuSpeed = "FloatingDanmuSpeed";

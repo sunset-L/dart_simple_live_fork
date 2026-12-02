@@ -199,6 +199,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       'scaleMode': s.scaleMode.value,
       'fontSize': s.danmuSize.value,
       'fontWeight': s.danmuFontWeight.value,
+      'strokeWidth': s.danmuStrokeWidth.value,
       'opacity': s.danmuOpacity.value,
       'area': s.danmuArea.value,
       'duration': s.danmuSpeed.value,
@@ -288,6 +289,9 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       case 'fontWeight':
         if (value is num) s.setDanmuFontWeight(value.toInt());
         break;
+      case 'strokeWidth':
+        if (value is num) s.setDanmuStrokeWidth(value.toDouble());
+        break;
       case 'topMargin':
         if (value is num) s.setDanmuTopMargin(value.toDouble());
         break;
@@ -308,6 +312,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       s.scaleMode,
       s.danmuSize,
       s.danmuFontWeight,
+      s.danmuStrokeWidth,
       s.danmuOpacity,
       s.danmuArea,
       s.danmuSpeed,

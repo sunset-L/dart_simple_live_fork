@@ -86,7 +86,7 @@ class NativePlayerView(
     private var gestureBrightness = 0.5f
     private var dragging = false
     private var gestureActive = false
-    private var topEdgeGestureBlocked = false
+    private var edgeGestureBlocked = false
     private var gestureOnVolume = false
     private val brightness = NativePlayerBrightness(activity)
     private var roomBrightness: Float? = null
@@ -266,7 +266,7 @@ class NativePlayerView(
     fun update(values: Map<*, *>) {
         val previous = data
         fun changed(vararg keys: String) = previous.isEmpty() || keys.any { previous[it] != values[it] }
-        val optionsChanged = changed("fontSize", "fontWeight", "opacity", "area", "duration", "topMargin", "bottomMargin")
+        val optionsChanged = changed("fontSize", "fontWeight", "strokeWidth", "opacity", "area", "duration", "topMargin", "bottomMargin")
         data = values
         if (changed("title", "userName")) title.text = "${values["title"] ?: "直播间"} - ${values["userName"] ?: ""}"
         if (changed("popularity")) subtitle.text = values["popularity"]?.toString() ?: "0"
@@ -297,6 +297,7 @@ class NativePlayerView(
             number("fontSize", 16f), number("fontWeight", 4f).toInt(),
             number("opacity", 1f), number("area", .8f), number("duration", 10f).toInt(),
             number("topMargin", 0f), number("bottomMargin", 0f), 80,
+            strokeWidthRatio = number("strokeWidth", .09f),
         )
     }
 
@@ -462,16 +463,18 @@ class NativePlayerView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            // 全屏顶部至少留出48dp，状态栏/刘海较高时再向下留16dp。
-            // 使用忽略可见性的状态栏高度，沉浸模式下也保留稳定的下拉入口。
-            val statusTop = ViewCompat.getRootWindowInsets(this)
-                ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())?.top ?: 0
-            val blockedHeight = maxOf(dp(48), maxOf(statusTop, safeInsets[1]) + dp(16))
-            topEdgeGestureBlocked = fullscreen && event.y < blockedHeight
-            if (topEdgeGestureBlocked) cancelGesture(force = true)
+            // 全屏上下边缘至少各留48dp；系统栏/安全区较大时再向内留16dp。
+            // 忽略系统栏可见性，沉浸模式下也保留稳定的下拉和上滑入口。
+            val insets = ViewCompat.getRootWindowInsets(this)
+            val statusTop = insets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+            val navigationBottom = insets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+            val topBlockedHeight = maxOf(dp(48), maxOf(statusTop, safeInsets[1]) + dp(16))
+            val bottomBlockedHeight = maxOf(dp(48), maxOf(navigationBottom, safeInsets[3]) + dp(16))
+            edgeGestureBlocked = fullscreen && (event.y < topBlockedHeight || event.y >= height - bottomBlockedHeight)
+            if (edgeGestureBlocked) cancelGesture(force = true)
         }
         // 按起点屏蔽整段触摸，移出区域也不接手；直接点击子控件仍正常响应。
-        if (topEdgeGestureBlocked) return true
+        if (edgeGestureBlocked) return true
         if (locked) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

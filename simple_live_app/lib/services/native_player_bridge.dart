@@ -727,6 +727,7 @@ class NativePlayerBridge {
   Future<void> setFloatingDanmakuOptions({
     required double fontSize,
     required int fontWeight,
+    required double strokeWidth,
     required double opacity,
     required double area,
     required int duration,
@@ -738,6 +739,7 @@ class NativePlayerBridge {
       await _method.invokeMethod("setFloatingDanmakuOptions", {
         "fontSize": fontSize,
         "fontWeight": fontWeight,
+        "strokeWidth": strokeWidth,
         "opacity": opacity,
         "area": area,
         "duration": duration,

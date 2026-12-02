@@ -126,9 +126,26 @@ class FloatingDanmuSettingsView extends GetView<AppSettingsController> {
                     "粗",
                     "很粗",
                     "极粗"
-                  ][controller.floatingDanmuFontWeight.value - 1].toString(),
+                  ][controller.floatingDanmuFontWeight.value - 1]
+                      .toString(),
                   onChanged: (e) {
                     controller.setFloatingDanmuFontWeight(e);
+                  },
+                ),
+              ),
+              AppStyle.divider,
+              Obx(
+                () => SettingsNumber(
+                  title: "描边粗细",
+                  subtitle: "占字号比例，0% 为关闭",
+                  value:
+                      (controller.floatingDanmuStrokeWidth.value * 100).round(),
+                  min: 0,
+                  max: 20,
+                  step: 1,
+                  unit: "%",
+                  onChanged: (e) {
+                    controller.setFloatingDanmuStrokeWidth(e / 100.0);
                   },
                 ),
               ),

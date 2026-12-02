@@ -37,9 +37,6 @@ import kotlin.math.max
 class DanmakuOverlayView(context: Context) : View(context) {
 
     companion object {
-        /** 描边宽度与字号的比值，与 Flutter 侧观感对齐 */
-        private const val STROKE_RATIO = 0.09f
-
         /** 行高与字号的比值，行与行之间留一点呼吸 */
         private const val LINE_HEIGHT_RATIO = 1.55f
 
@@ -91,18 +88,6 @@ class DanmakuOverlayView(context: Context) : View(context) {
         get() = resources.displayMetrics.scaledDensity
 
     private var fontSizePx: Float = 16f * scaledDensity
-        set(value) {
-            // 时长/房间资料刷新也会同步样式；相同字号不能清掉在场弹幕。
-            if (field == value && paint.textSize == value) return
-            field = value
-            // 必须同时改 paint 与 strokePaint 的 textSize：
-            // 之前只改了 strokeWidth，字号永远是 Paint 默认的 12px，
-            // 表现为「调大字号只有描边变粗、字没变大」。
-            paint.textSize = value
-            strokePaint.textSize = value
-            strokePaint.strokeWidth = value * STROKE_RATIO
-            reMeasurePending()
-        }
 
     private var fontWeight: Int = 4
     private var opacity: Float = 1f
@@ -176,11 +161,18 @@ class DanmakuOverlayView(context: Context) : View(context) {
         topMargin: Float,
         bottomMargin: Float,
         maxConcurrentValue: Int,
+        strokeWidthRatio: Float = 0.09f,
     ) {
-        fontSizePx = max(6f, fontSizeSp * scaledDensity)
+        val newSizePx = max(6f, fontSizeSp * scaledDensity)
+        val newStrokeWidth = newSizePx * strokeWidthRatio.coerceIn(0f, 0.2f)
         val newWeight = fontWeightValue.coerceIn(1, 9)
-        if (newWeight != fontWeight) {
+        // 字号、字重或描边改变时统一重新测量；只改透明度等参数不清空在场弹幕。
+        if (paint.textSize != newSizePx || strokePaint.strokeWidth != newStrokeWidth || newWeight != fontWeight) {
+            fontSizePx = newSizePx
             fontWeight = newWeight
+            paint.textSize = newSizePx
+            strokePaint.textSize = newSizePx
+            strokePaint.strokeWidth = newStrokeWidth
             paint.typeface = typefaceFor(newWeight)
             strokePaint.typeface = paint.typeface
             reMeasurePending()
@@ -395,7 +387,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
 
         // 3) 绘制
         val alpha = (opacity * 255).toInt().coerceIn(0, 255)
-        strokePaint.alpha = (alpha * 0.85f).toInt()
+        strokePaint.alpha = alpha
         for (item in running) {
             if (item.x > width || item.x + item.width < 0) {
                 continue
@@ -408,7 +400,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
             // View 级 alpha 会触发整层重新合成，代价高得多
             paint.color = item.color
             paint.alpha = alpha
-            canvas.drawText(item.text, item.x, y, strokePaint)
+            // Android 的零宽描边仍会画发丝线，关闭时必须跳过绘制。
+            if (strokePaint.strokeWidth > 0f) canvas.drawText(item.text, item.x, y, strokePaint)
             canvas.drawText(item.text, item.x, y, paint)
         }
 

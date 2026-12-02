@@ -143,6 +143,21 @@ class DanmuSettingsView extends GetView<AppSettingsController> {
               AppStyle.divider,
               Obx(
                 () => SettingsNumber(
+                  title: "描边粗细",
+                  subtitle: "占字号比例，0% 为关闭",
+                  value: (controller.danmuStrokeWidth.value * 100).round(),
+                  min: 0,
+                  max: 20,
+                  step: 1,
+                  unit: "%",
+                  onChanged: (e) {
+                    controller.setDanmuStrokeWidth(e / 100.0);
+                  },
+                ),
+              ),
+              AppStyle.divider,
+              Obx(
+                () => SettingsNumber(
                   title: "滚动速度",
                   subtitle: "弹幕持续时间(秒)，越小速度越快",
                   value: controller.danmuSpeed.toInt(),

@@ -41,6 +41,10 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuBottomMargin, 0.0);
     danmuFontWeight.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuFontWeight, 4);
+    danmuStrokeWidth.value = LocalStorageService.instance
+        .getValue<num>(LocalStorageService.kDanmuStrokeWidth, 0.09)
+        .toDouble()
+        .clamp(0.0, 0.20);
 
     floatingWindowEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowEnable, true);
@@ -78,6 +82,10 @@ class AppSettingsController extends GetxController {
     // 小窗弹幕其余参数各存一份，与播放器弹幕完全独立
     floatingDanmuFontWeight.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingDanmuFontWeight, 4);
+    floatingDanmuStrokeWidth.value = LocalStorageService.instance
+        .getValue<num>(LocalStorageService.kFloatingDanmuStrokeWidth, 0.09)
+        .toDouble()
+        .clamp(0.0, 0.20);
     floatingDanmuOpacity.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingDanmuOpacity, 1.0);
     floatingDanmuArea.value = LocalStorageService.instance
@@ -307,6 +315,16 @@ class AppSettingsController extends GetxController {
         .setValue(LocalStorageService.kDanmuFontWeight, e);
   }
 
+  /// 弹幕描边粗细，占字号的比例，0 为关闭。
+  var danmuStrokeWidth = 0.09.obs;
+  void setDanmuStrokeWidth(double e) {
+    if (!e.isFinite) return;
+    final value = e.clamp(0.0, 0.20);
+    danmuStrokeWidth.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kDanmuStrokeWidth, value);
+  }
+
   var floatingWindowEnable = true.obs;
   void setFloatingWindowEnable(bool value) {
     floatingWindowEnable.value = value;
@@ -394,6 +412,17 @@ class AppSettingsController extends GetxController {
     floatingDanmuFontWeight.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kFloatingDanmuFontWeight, e);
+    _notifyFloatingDanmuChanged();
+  }
+
+  /// 小窗弹幕描边粗细，占字号的比例，与播放器弹幕独立。
+  var floatingDanmuStrokeWidth = 0.09.obs;
+  void setFloatingDanmuStrokeWidth(double e) {
+    if (!e.isFinite) return;
+    final value = e.clamp(0.0, 0.20);
+    floatingDanmuStrokeWidth.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kFloatingDanmuStrokeWidth, value);
     _notifyFloatingDanmuChanged();
   }
 

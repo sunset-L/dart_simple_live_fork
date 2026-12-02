@@ -751,6 +751,7 @@ class NativePlayerManager private constructor() {
                     window.updateDanmakuOptions(
                         fontSize = (args?.get("fontSize") as? Number)?.toFloat() ?: 16f,
                         fontWeight = (args?.get("fontWeight") as? Number)?.toInt() ?: 4,
+                        strokeWidth = (args?.get("strokeWidth") as? Number)?.toFloat() ?: 0.09f,
                         opacity = (args?.get("opacity") as? Number)?.toFloat() ?: 1f,
                         area = (args?.get("area") as? Number)?.toFloat() ?: 0.8f,
                         duration = (args?.get("duration") as? Number)?.toInt() ?: 10,
