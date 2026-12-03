@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
-import 'package:simple_live_app/services/local_storage_service.dart';
 
 class AppSearchController extends GetxController
     with GetSingleTickerProviderStateMixin {
@@ -13,14 +12,7 @@ class AppSearchController extends GetxController
   var searchMode = 0.obs;
 
   AppSearchController({String? initialSiteId}) {
-    final selectedSiteId = LocalStorageService.instance.getValue(
-      LocalStorageService.kSearchSiteId,
-      initialSiteId ?? '',
-    );
-    index = sites.indexWhere((site) => site.id == selectedSiteId);
-    if (index < 0) {
-      index = sites.indexWhere((site) => site.id == initialSiteId);
-    }
+    index = sites.indexWhere((site) => site.id == initialSiteId);
     if (index < 0) index = 0;
     tabController = TabController(
       length: sites.length,
@@ -32,18 +24,10 @@ class AppSearchController extends GetxController
 
   final TextEditingController searchController = TextEditingController();
 
-  void _rememberSite() {
-    LocalStorageService.instance.setValue(
-      LocalStorageService.kSearchSiteId,
-      sites[index].id,
-    );
-  }
-
   void _onTabChanged() {
     final currentIndex = tabController.index;
     if (index == currentIndex) return;
     index = currentIndex;
-    _rememberSite();
 
     final controller = Get.find<SearchListController>(tag: sites[index].id);
     if (controller.list.isEmpty &&
@@ -86,7 +70,6 @@ class AppSearchController extends GetxController
 
   @override
   void onClose() {
-    _rememberSite();
     tabController.removeListener(_onTabChanged);
     tabController.dispose();
     searchController.dispose();
