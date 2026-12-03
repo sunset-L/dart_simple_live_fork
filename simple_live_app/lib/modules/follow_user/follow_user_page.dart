@@ -11,6 +11,7 @@ import 'package:simple_live_app/modules/mine/history/history_page.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/filter_button.dart';
+import 'package:simple_live_app/widgets/follow_user_card.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
 import 'package:simple_live_app/widgets/status/app_empty_widget.dart';
@@ -39,10 +40,11 @@ class FollowUserPage extends GetView<FollowUserController> {
                 label: const Text("清空"),
               );
             }
-            return PopupMenuButton(
+            final gridMode = controller.gridMode.value;
+            return PopupMenuButton<int>(
               itemBuilder: (context) {
-                return const [
-                  PopupMenuItem(
+                return [
+                  const PopupMenuItem(
                     value: 0,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -53,7 +55,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 1,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -64,7 +66,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 2,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -75,7 +77,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 3,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -83,6 +85,17 @@ class FollowUserPage extends GetView<FollowUserController> {
                         Icon(Remix.file_text_line),
                         AppStyle.hGap12,
                         Text("导入文本"),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 4,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(gridMode ? Icons.view_list : Icons.grid_view),
+                        AppStyle.hGap12,
+                        Text(gridMode ? '切换单栏' : '切换双栏'),
                       ],
                     ),
                   ),
@@ -97,6 +110,8 @@ class FollowUserPage extends GetView<FollowUserController> {
                   FollowService.instance.exportText();
                 } else if (value == 3) {
                   FollowService.instance.inputText();
+                } else if (value == 4) {
+                  controller.toggleGridMode();
                 }
               },
             );
@@ -307,6 +322,9 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Obx(() {
+      final gridMode = widget.controller.gridMode.value;
+      var gridCount = MediaQuery.of(context).size.width ~/ 200;
+      if (gridCount < 2) gridCount = 2;
       final users = widget.controller.usersForFilter(widget.filter);
       final hasError = widget.controller.pageError.value;
       final loading = widget.controller.pageLoadding.value;
@@ -335,26 +353,40 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
         content = MasonryGridView.count(
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
-          crossAxisCount: widget.crossAxisCount,
+          crossAxisCount: gridMode ? gridCount : widget.crossAxisCount,
           crossAxisSpacing: 12,
+          mainAxisSpacing: gridMode ? 12 : 0,
+          padding: gridMode ? AppStyle.edgeInsetsA12 : null,
           itemCount: users.length,
           itemBuilder: (_, index) {
             final item = users[index];
+            void onTap() => AppNavigator.toLiveRoomDetail(
+                  site: Sites.allSites[item.siteId]!,
+                  roomId: item.roomId,
+                );
+            final VoidCallback? onLongPress = GetPlatform.isAndroid
+                ? () => AppNavigator.toLiveRoomDetail(
+                      site: Sites.allSites[item.siteId]!,
+                      roomId: item.roomId,
+                      preferFloating: true,
+                    )
+                : null;
+            if (gridMode) {
+              return FollowUserCard(
+                key: ValueKey(item.id),
+                item: item,
+                followed: true,
+                onFollowPressed: () => widget.controller.removeItem(item),
+                onTap: onTap,
+                onLongPress: onLongPress,
+              );
+            }
             return FollowUserItem(
               key: ValueKey(item.id),
               item: item,
               onRemove: () => widget.controller.removeItem(item),
-              onTap: () => AppNavigator.toLiveRoomDetail(
-                site: Sites.allSites[item.siteId]!,
-                roomId: item.roomId,
-              ),
-              onLongPress: GetPlatform.isAndroid
-                  ? () => AppNavigator.toLiveRoomDetail(
-                        site: Sites.allSites[item.siteId]!,
-                        roomId: item.roomId,
-                        preferFloating: true,
-                      )
-                  : null,
+              onTap: onTap,
+              onLongPress: onLongPress,
             );
           },
         );

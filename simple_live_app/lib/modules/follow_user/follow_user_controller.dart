@@ -10,6 +10,7 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/modules/mine/history/history_controller.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/local_storage_service.dart';
 
 enum FollowFilter {
   all('0', '全部'),
@@ -27,6 +28,7 @@ class FollowUserController extends BasePageController<FollowUser> {
   StreamSubscription<dynamic>? onUpdatedIndexedStream;
   StreamSubscription<dynamic>? onUpdatedListStream;
 
+  final gridMode = false.obs;
   final filterMode = FollowFilter.all.obs;
   List<FollowFilter> get pageFilters => FollowFilter.values;
   bool get isHistorySelected => filterMode.value == FollowFilter.history;
@@ -47,6 +49,8 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   @override
   void onInit() {
+    gridMode.value =
+        LocalStorageService.instance.getValue('FollowGridMode', false);
     historyController =
         Get.put(HistoryController(), tag: _historyControllerTag);
     onUpdatedIndexedStream = EventBus.instance.listen(
@@ -247,6 +251,12 @@ class FollowUserController extends BasePageController<FollowUser> {
       return;
     }
     setFilterMode(pageFilters[nextIndex]);
+  }
+
+  Future<void> toggleGridMode() async {
+    final enabled = !gridMode.value;
+    gridMode.value = enabled;
+    await LocalStorageService.instance.setValue('FollowGridMode', enabled);
   }
 
   void removeItem(FollowUser item) async {

@@ -1039,6 +1039,11 @@ class DouyinSite implements LiveSite {
   }
 
   @override
+  Future<LiveRoomProfile> getRoomProfile({required String roomId}) async {
+    return LiveRoomProfile.fromDetail(await getRoomDetail(roomId: roomId));
+  }
+
+  @override
   Future<bool> getLiveStatus({required String roomId}) async {
     var result = await getRoomDetail(roomId: roomId);
     return result.status;

@@ -15,6 +15,7 @@ import 'package:simple_live_core/src/model/live_play_url.dart';
 import 'package:simple_live_core/src/model/live_room_item.dart';
 import 'package:simple_live_core/src/model/live_search_result.dart';
 import 'package:simple_live_core/src/model/live_room_detail.dart';
+import 'package:simple_live_core/src/model/live_room_profile.dart';
 import 'package:simple_live_core/src/model/live_play_quality.dart';
 import 'package:simple_live_core/src/model/live_category_result.dart';
 import 'package:html_unescape/html_unescape.dart';
@@ -714,6 +715,32 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     }
     var hasMore = result["data"]["relateUser"].isNotEmpty;
     return LiveSearchAnchorResult(hasMore: hasMore, items: items);
+  }
+
+  @override
+  Future<LiveRoomProfile> getRoomProfile({required String roomId}) async {
+    final roomInfo = await _getRoomInfo(roomId);
+    final isLiving = roomInfo["show_status"] == 1 && roomInfo["videoLoop"] != 1;
+    String? showTime;
+    if (isLiving) {
+      try {
+        showTime = await getLiveStartTime(
+          roomId: roomId,
+        ).timeout(const Duration(seconds: 8));
+      } catch (_) {
+        // 开播时间为补充资料，失败不影响已经获取的状态、封面等信息。
+      }
+    }
+    final roomBiz = roomInfo["room_biz_all"];
+    return LiveRoomProfile(
+      status: isLiving,
+      cover: roomInfo["room_pic"]?.toString() ?? '',
+      title: roomInfo["room_name"]?.toString() ?? '',
+      userName: roomInfo["owner_name"]?.toString() ?? '',
+      userAvatar: roomInfo["owner_avatar"]?.toString() ?? '',
+      online: roomBiz is Map ? int.tryParse(roomBiz["hot"].toString()) ?? 0 : 0,
+      showTime: showTime,
+    );
   }
 
   @override
