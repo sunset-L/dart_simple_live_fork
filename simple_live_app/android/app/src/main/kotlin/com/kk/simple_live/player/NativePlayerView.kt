@@ -51,11 +51,16 @@ class NativePlayerView(
     private val durationText = TextView(activity)
     private val qualityChip = TextView(activity)
     private val lineChip = TextView(activity)
+    private val lineButton = icon("line", "选择线路") { showLines() }
     private val danmakuSettings = icon("danmakuSettings", "弹幕设置") { onShowPanel("danmakuSettings") }
     private val info = icon("info", "播放信息") { showMetrics() }
     private var safeInsets = intArrayOf(0, 0, 0, 0)
     private var fullscreen = false
-    private val expand = icon("fullscreen", "全屏") { onAction(if (fullscreen) "exit" else "fullscreen", null) }
+    private val expand = icon("fullscreen", "全屏") { onAction(if (fullscreen) "exit" else "fullscreen", null) }.apply {
+        // Remix 全屏字形较满，增加内边距以对齐其他工具栏图标的视觉尺寸。
+        val inset = dp(13)
+        setPadding(inset, inset, inset, inset)
+    }
     private val title = TextView(activity)
     private val tip = TextView(activity)
     private val status = TextView(activity)
@@ -149,8 +154,9 @@ class NativePlayerView(
         bottomBar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         setupChip(qualityChip, "quality", "画质") { showQuality() }
         setupChip(lineChip, "line", "线路") { showLines() }
-        bottomBar.addView(qualityChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(4) })
-        bottomBar.addView(lineChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(8) })
+        bottomBar.addView(qualityChip, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(4) })
+        bottomBar.addView(lineChip, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(8) })
+        bottomBar.addView(lineButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         bottomBar.addView(expand, LinearLayout.LayoutParams(dp(44), dp(44)))
         addView(bottomBar, LayoutParams(-1, dp(48), Gravity.BOTTOM))
         addView(lock, LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dp(12) })
@@ -180,17 +186,20 @@ class NativePlayerView(
         durationText.visibility = if (wide) VISIBLE else GONE
         info.visibility = if (wide) VISIBLE else GONE
         lineChip.visibility = if (wide) VISIBLE else GONE
+        lineButton.visibility = if (wide) GONE else VISIBLE
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun setupChip(chip: TextView, name: String, label: String, action: () -> Unit) {
-        chip.text = label; chip.contentDescription = label; chip.textSize = 12f
+        chip.text = label; chip.contentDescription = label; chip.textSize = 14f
         chip.maxLines = 1; chip.ellipsize = TextUtils.TruncateAt.END; chip.gravity = Gravity.CENTER
         chip.setTextColor(Color.WHITE); chip.setPadding(dp(8), 0, dp(8), 0)
         val image = NativeIcons.drawable(name)
-        image.setBounds(0, 0, dp(18), dp(18))
+        image.setBounds(0, 0, dp(22), dp(22))
         chip.setCompoundDrawables(image, null, null, null); chip.compoundDrawablePadding = dp(4)
-        chip.background = NativeIcons.background(0x55FFFFFF, dp(8).toFloat())
+        chip.background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x229E9E9E), null,
+            NativeIcons.background(Color.WHITE, dp(8).toFloat()))
         chip.setOnClickListener { action(); scheduleHide() }
     }
 

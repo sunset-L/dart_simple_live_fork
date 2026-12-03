@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 import 'package:flutter_easyrefresh/easy_refresh.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -61,52 +62,60 @@ class BasePageController<T> extends BaseController {
   var canLoadMore = false.obs;
   var list = <T>[].obs;
 
-  Future refreshData() async {
-    currentPage = 1;
-    list.value = [];
-    await loadData();
-  }
+  int _requestRevision = 0;
 
-  Future loadData() async {
+  Future refreshData() => _loadPage(1, refresh: true);
+
+  Future loadData() => _loadPage(currentPage);
+
+  Future<void> _loadPage(int page, {bool refresh = false}) async {
+    if (loadding && !refresh) return;
+    // 刷新保留现有列表，并使仍在途的旧请求失效。
+    final revision = refresh ? ++_requestRevision : _requestRevision;
+    loadding = true;
     try {
-      if (loadding) return;
-      loadding = true;
       pageError.value = false;
       pageEmpty.value = false;
       notLogin.value = false;
-      pageLoadding.value = currentPage == 1;
+      pageLoadding.value = page == 1 && list.isEmpty;
 
-      var result = await getData(currentPage, pageSize);
-      //是否可以加载更多
-      if (result.isNotEmpty) {
-        currentPage++;
-        canLoadMore.value = true;
-        pageEmpty.value = false;
-      } else {
-        canLoadMore.value = false;
-        if (currentPage == 1) {
-          pageEmpty.value = true;
-        }
-      }
-      // 赋值数据
-      if (currentPage == 1) {
-        list.value = result;
+      final result = await getData(page, pageSize);
+      if (revision != _requestRevision) return;
+      // 用请求页码决定替换或追加，成功后再更新下一页。
+      if (page == 1) {
+        list.assignAll(result);
       } else {
         list.addAll(result);
       }
+      currentPage = result.isNotEmpty ? page + 1 : page;
+      canLoadMore.value = result.isNotEmpty;
+      pageEmpty.value = list.isEmpty;
     } catch (e) {
-      handleError(e, showPageError: currentPage == 1);
+      if (revision == _requestRevision) {
+        handleError(e, showPageError: list.isEmpty);
+      }
     } finally {
-      loadding = false;
-      pageLoadding.value = false;
+      if (revision == _requestRevision) {
+        loadding = false;
+        pageLoadding.value = false;
+      }
     }
+  }
+
+  @override
+  void onClose() {
+    _requestRevision++;
+    super.onClose();
   }
 
   Future<List<T>> getData(int page, int pageSize) async {
     return [];
   }
 
+  void scrollToTop() => scrollControllerToTop(scrollController);
+
   void scrollToTopOrRefresh() {
+    if (!scrollController.hasClients) return;
     if (scrollController.offset > 0) {
       scrollController.animateTo(
         0,

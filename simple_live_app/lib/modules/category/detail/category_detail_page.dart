@@ -6,6 +6,7 @@ import 'package:simple_live_app/modules/category/detail/category_detail_controll
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/live_room_card.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class CategoryDetailPage extends GetView<CategoryDetailController> {
   const CategoryDetailPage({Key? key}) : super(key: key);
@@ -18,7 +19,10 @@ class CategoryDetailPage extends GetView<CategoryDetailController> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(controller.subCategory.name),
+        title: DoubleTapToTop(
+          onDoubleTap: controller.scrollToTop,
+          child: Text(controller.subCategory.name),
+        ),
       ),
       body: KeepAliveWrapper(
         child: PageGridView(

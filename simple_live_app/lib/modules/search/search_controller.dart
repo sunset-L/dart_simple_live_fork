@@ -58,6 +58,11 @@ class AppSearchController extends GetxController
     super.onInit();
   }
 
+  void scrollToTop({required int index, required String siteId}) {
+    tabController.animateTo(index);
+    Get.find<SearchListController>(tag: siteId).scrollToTop();
+  }
+
   void doSearch() {
     if (searchController.text.isEmpty) {
       return;

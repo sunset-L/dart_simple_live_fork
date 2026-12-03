@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
@@ -11,6 +12,7 @@ import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/filter_button.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 import 'package:simple_live_app/widgets/status/app_empty_widget.dart';
 import 'package:simple_live_app/widgets/status/app_error_widget.dart';
 import 'package:simple_live_app/widgets/status/app_loadding_widget.dart';
@@ -24,7 +26,10 @@ class FollowUserPage extends GetView<FollowUserController> {
     if (count < 1) count = 1;
     return Scaffold(
       appBar: AppBar(
-        title: const Text("关注用户"),
+        title: DoubleTapToTop(
+          onDoubleTap: controller.scrollToTop,
+          child: const Text("关注用户"),
+        ),
         actions: [
           Obx(() {
             if (controller.isHistorySelected) {
@@ -165,12 +170,18 @@ class FollowUserPage extends GetView<FollowUserController> {
                                             .withAlpha(24)
                                         : Colors.transparent,
                                   ),
-                                  child: FilterButton(
-                                    text: option.label,
-                                    selected: selected,
-                                    onTap: () {
-                                      controller.setFilterMode(option);
-                                    },
+                                  child: DoubleTapToTop(
+                                    onDoubleTap: () => controller.setFilterMode(
+                                      option,
+                                      scrollToTop: true,
+                                    ),
+                                    child: FilterButton(
+                                      text: option.label,
+                                      selected: selected,
+                                      onTap: () {
+                                        controller.setFilterMode(option);
+                                      },
+                                    ),
                                   ),
                                 );
                               },
@@ -183,11 +194,17 @@ class FollowUserPage extends GetView<FollowUserController> {
             ),
           ),
           Expanded(
-            child: NotificationListener<ScrollStartNotification>(
+            child: NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                if (notification.metrics.axis == Axis.horizontal &&
+                if (notification is ScrollStartNotification &&
                     notification.dragDetails != null) {
-                  controller.onFilterDragStarted();
+                  controller.cancelPendingScrollToTop();
+                  if (notification.metrics.axis == Axis.horizontal) {
+                    controller.onFilterDragStarted();
+                  }
+                } else if (notification is UserScrollNotification &&
+                    notification.direction != ScrollDirection.idle) {
+                  controller.cancelPendingScrollToTop();
                 }
                 return false;
               },
@@ -260,6 +277,7 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
     widget.controller.registerFilterScrollAction(
       widget.filter,
       _scrollToTopOrRefresh,
+      scrollToTop: () => scrollControllerToTop(_scrollController),
     );
   }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:simple_live_app/widgets/app_easy_refresh.dart';
 import 'package:flutter_easyrefresh/easy_refresh.dart';
 
 import 'package:get/get.dart';
@@ -20,7 +21,7 @@ class CategoryListView extends StatelessWidget {
   Widget build(BuildContext context) {
     return KeepAliveWrapper(
       child: Obx(
-        () => EasyRefresh(
+        () => AppEasyRefresh(
           firstRefresh: true,
           controller: controller.easyRefreshController,
           onRefresh: controller.refreshData,

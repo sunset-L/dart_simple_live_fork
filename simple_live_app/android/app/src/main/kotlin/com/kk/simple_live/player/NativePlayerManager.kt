@@ -1432,6 +1432,16 @@ class NativePlayerManager private constructor() {
         metricsHeight = 0
     }
 
+    private fun playbackUserAgent(headers: Map<String, String>?): String {
+        // 部分 CDN 的签名绑定取流 UA；Media3 的 setUserAgent 会覆盖请求头中的值。
+        return headers?.entries
+            ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36")
+    }
+
     @SuppressLint("UnsafeOptInUsageError")
     fun open(url: String, headers: Map<String, String>?, forceReload: Boolean = false) {
         val exoPlayer = ensurePlayer() ?: return
@@ -1456,10 +1466,7 @@ class NativePlayerManager private constructor() {
             .setReadTimeoutMs(15000)
             // 真实码率只能靠统计网络字节拿到，Format.bitrate 对直播流无效
             .setTransferListener(BitrateTransferListener())
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36"
-            )
+            .setUserAgent(playbackUserAgent(headers))
 
         if (!headers.isNullOrEmpty()) {
             httpFactory.setDefaultRequestProperties(headers)
@@ -1506,10 +1513,7 @@ class NativePlayerManager private constructor() {
             .setReadTimeoutMs(15000)
             // 真实码率只能靠统计网络字节拿到，Format.bitrate 对直播流无效
             .setTransferListener(BitrateTransferListener())
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36"
-            )
+            .setUserAgent(playbackUserAgent(headers))
 
         if (!headers.isNullOrEmpty()) {
             httpFactory.setDefaultRequestProperties(headers)

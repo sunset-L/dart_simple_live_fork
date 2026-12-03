@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class AutoExitSettingsPage extends GetView<AppSettingsController> {
   const AutoExitSettingsPage({Key? key}) : super(key: key);
@@ -13,7 +14,7 @@ class AutoExitSettingsPage extends GetView<AppSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("定时关闭设置"),
+        title: const ScrollToTopTitle(child: Text("定时关闭设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -55,7 +56,7 @@ class AutoExitSettingsPage extends GetView<AppSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 
   void setTimer(BuildContext context) async {

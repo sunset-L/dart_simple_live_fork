@@ -107,16 +107,10 @@ class FloatingPlayerWindow(
 
         /** 贴边 / 横向占满时与屏幕边缘保留的间隙 */
         private const val EDGE_PADDING_DP = 6f
-        private const val MAX_CORNER_RADIUS_DP = 16f
 
-        /**
-         * 底部最小间隙。
-         *
-         * 有些系统上报的底部 inset 是 0（手势导航下常见），
-         * 此时若只按 [EDGE_PADDING_DP] 摆位，小窗会压在手势条上。
-         * 用一个固定下限兜住，保证底部永远有一条缝。
-         */
-        private const val MIN_BOTTOM_GAP_DP = 24f
+        /** 竖屏下系统未上报底部区域时，为手势条预留的总间距。 */
+        private const val MIN_PORTRAIT_BOTTOM_GAP_DP = 24f
+        private const val MAX_CORNER_RADIUS_DP = 16f
 
         /** 弹回边缘的动画时长 */
         private const val SNAP_ANIM_DURATION = 220L
@@ -432,6 +426,13 @@ class FloatingPlayerWindow(
                 invalidateOutline()
             }
 
+            override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+                val appliedInsets = super.onApplyWindowInsets(insets)
+                mainHandler.removeCallbacks(screenChangeRunnable)
+                mainHandler.post(screenChangeRunnable)
+                return appliedInsets
+            }
+
             override fun onConfigurationChanged(newConfig: Configuration) {
                 super.onConfigurationChanged(newConfig)
                 mainHandler.removeCallbacks(screenChangeRunnable)
@@ -634,9 +635,14 @@ class FloatingPlayerWindow(
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // 与 screenSize() 使用相同的整屏原点，避免系统栏再次偏移窗口坐标。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setFitInsetsTypes(0)
+            }
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
@@ -648,15 +654,21 @@ class FloatingPlayerWindow(
         }
 
         val pad = edgePadding()
+        val top = topGap()
         val lp = WindowManager.LayoutParams(
             baseWidthPx,
             baseHeightPx,
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // 与 screenSize() 使用相同的整屏原点，避免系统栏再次偏移窗口坐标。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setFitInsetsTypes(0)
+            }
             gravity = Gravity.TOP or Gravity.START
             // 优先恢复上次的位置（同进程内有效）。
             // 没有记录时才用默认值：**屏幕正中**（水平、垂直都居中）。
@@ -669,9 +681,9 @@ class FloatingPlayerWindow(
             // 居中是相对**可用区域**居中，而不是相对整屏，
             // 否则在带小白条的机器上会整体偏下。
             val availW = (screenW - pad * 2).coerceAtLeast(baseWidthPx)
-            val availH = (screenH - pad - bottomGap()).coerceAtLeast(baseHeightPx)
+            val availH = (screenH - top - bottomGap()).coerceAtLeast(baseHeightPx)
             x = rx ?: (pad + (availW - baseWidthPx) / 2)
-            y = ry ?: (pad + (availH - baseHeightPx) / 2)
+            y = ry ?: (top + (availH - baseHeightPx) / 2)
         }
         // 初始位置也收敛到屏幕内（上次可能是在「横向占满」形态下关掉的，
         // 现在尺寸变小了，位置要跟着修正）
@@ -1097,6 +1109,19 @@ class FloatingPlayerWindow(
 
     private fun edgePadding(): Int = (EDGE_PADDING_DP * density).toInt()
 
+    /** 原点统一到整屏后，显式保留原先由系统父窗口提供的顶部避让。 */
+    private fun topGap(): Int {
+        val topInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.windowInsets.getInsets(
+                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
+            ).top
+        } else {
+            val resourceId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resourceId > 0) context.resources.getDimensionPixelSize(resourceId) else 0
+        }
+        return topInset + edgePadding()
+    }
+
     /** 窗口允许的最小宽度（像素），见 [MIN_WIDTH_DP] */
     private fun minWindowWidth(): Int = (MIN_WIDTH_DP * density).toInt()
 
@@ -1119,7 +1144,7 @@ class FloatingPlayerWindow(
      */
     private fun maxWindowHeight(): Int {
         val (_, screenH) = screenSize()
-        return (screenH - edgePadding() - bottomGap()).coerceAtLeast(1)
+        return (screenH - topGap() - bottomGap()).coerceAtLeast(1)
     }
 
     /**
@@ -1133,33 +1158,41 @@ class FloatingPlayerWindow(
     }
 
     /**
-     * 底部实际需要让出的高度（导航栏 / 手势条，如魅族小白条）。
+     * 竖屏同时避让导航栏和底部系统手势区，兼容只通过手势区上报的小白条。
+     * 两者均未上报时保留竖屏兜底间距，避免部分 ROM 的手势条压住画面。
+     * 横屏仍只使用当前可见导航栏的底部 inset，不恢复手势区域或固定留白。
      *
-     * 本窗口带 [WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS]，
-     * 系统**不会**替它避让系统栏，底部完全靠自己让位；只留 [EDGE_PADDING_DP]
-     * 那 6dp 的话，小白条会直接压在小窗画面上。
-     *
-     * 取值来源：
-     * - Android 11+：取 navigationBars 与 systemGestures 两类 inset 的较大者。
-     *   三键导航只报前者；全屏手势部分 ROM 只在后者里报底部手势区。
-     * - 更低版本：读 `navigation_bar_height` 资源（拿不到就当 0）。
-     * - 都取不到时退化为 [MIN_BOTTOM_GAP_DP] 的固定间距，
-     *   保证底部始终留出一条可见的缝，不会贴死屏幕物理边缘。
+     * 旧系统用同一显示屏的真实尺寸与应用尺寸的垂直差估算底部装饰区域；
+     * 该接口可能包含隐藏导航栏的稳定区域，仅作为方向感知的兼容估计。
      */
+    @Suppress("DEPRECATION")
     private fun bottomGap(): Int {
-        val fromSystem = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val insets = windowManager.currentWindowMetrics.windowInsets
-            max(
-                insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom,
-                insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures()).bottom
-            )
+        val portrait: Boolean
+        val bottomInset: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.currentWindowMetrics
+            portrait = metrics.bounds.height() >= metrics.bounds.width()
+            val insetTypes = if (portrait) {
+                WindowInsets.Type.navigationBars() or WindowInsets.Type.systemGestures()
+            } else {
+                WindowInsets.Type.navigationBars()
+            }
+            bottomInset = metrics.windowInsets.getInsets(insetTypes).bottom
         } else {
-            val res = context.resources
-            val resId = res.getIdentifier("navigation_bar_height", "dimen", "android")
-            if (resId > 0) res.getDimensionPixelSize(resId) else 0
+            val display = windowManager.defaultDisplay
+            val realSize = Point()
+            val usableSize = Point()
+            display.getRealSize(realSize)
+            display.getSize(usableSize)
+            portrait = realSize.y >= realSize.x
+            bottomInset = (realSize.y - usableSize.y).coerceAtLeast(0)
         }
-        val fixed = (MIN_BOTTOM_GAP_DP * density).toInt()
-        return max(fromSystem + edgePadding(), fixed)
+        val gap = bottomInset + edgePadding()
+        return if (portrait && bottomInset == 0) {
+            max(gap, (MIN_PORTRAIT_BOTTOM_GAP_DP * density).roundToInt())
+        } else {
+            gap
+        }
     }
 
     /** 屏幕可用尺寸（含系统栏区域，悬浮窗坐标以此为基准） */
@@ -1189,11 +1222,12 @@ class FloatingPlayerWindow(
     private fun currentScreenArea(): FloatingWindowArea {
         val (screenWidth, screenHeight) = screenSize()
         val padding = edgePadding()
+        val top = topGap()
         return FloatingWindowArea(
             left = padding,
-            top = padding,
+            top = top,
             width = (screenWidth - padding * 2).coerceAtLeast(1),
-            height = (screenHeight - padding - bottomGap()).coerceAtLeast(1),
+            height = (screenHeight - top - bottomGap()).coerceAtLeast(1),
         )
     }
 
@@ -1263,8 +1297,8 @@ class FloatingPlayerWindow(
 
     private fun dockY(lp: WindowManager.LayoutParams): Int {
         val (_, screenH) = screenSize()
-        val pad = edgePadding()
-        return lp.y.coerceIn(pad, (screenH - lp.height - bottomGap()).coerceAtLeast(pad))
+        val top = topGap()
+        return lp.y.coerceIn(top, (screenH - lp.height - bottomGap()).coerceAtLeast(top))
     }
 
     private fun positionAtDock(lp: WindowManager.LayoutParams, side: DockSide) {
@@ -1668,7 +1702,7 @@ class FloatingPlayerWindow(
     /**
      * 把窗口位置收敛到屏幕内，并留出边距。
      *
-     * 左右与顶部用 [EDGE_PADDING_DP]；底部用 [bottomGap]，
+     * 左右用 [EDGE_PADDING_DP]；顶部用 [topGap]；底部用 [bottomGap]，
      * 额外让开导航栏 / 手势条，否则小窗会盖住小白条。
      *
      * 超出边缘时「贴边」——正好停在边距线上，而不是弹回原来位置。
@@ -1676,13 +1710,14 @@ class FloatingPlayerWindow(
     private fun clampIntoScreen(lp: WindowManager.LayoutParams, animate: Boolean) {
         val (screenW, screenH) = screenSize()
         val pad = edgePadding()
+        val top = topGap()
         val bottom = bottomGap()
 
         val maxX = (screenW - lp.width - pad).coerceAtLeast(pad)
-        val maxY = (screenH - lp.height - bottom).coerceAtLeast(pad)
+        val maxY = (screenH - lp.height - bottom).coerceAtLeast(top)
 
         val targetX = lp.x.coerceIn(pad, maxX)
-        val targetY = lp.y.coerceIn(pad, maxY)
+        val targetY = lp.y.coerceIn(top, maxY)
         if (lp.x == targetX && lp.y == targetY) {
             return
         }
@@ -1706,6 +1741,7 @@ class FloatingPlayerWindow(
      */
     private fun settleAfterPinch(lp: WindowManager.LayoutParams) {
         val pad = edgePadding()
+        val top = topGap()
         val (screenW, screenH) = screenSize()
         val maxW = maxWindowWidth()
         val maxH = maxWindowHeight()
@@ -1719,7 +1755,7 @@ class FloatingPlayerWindow(
         var tx = lp.x + (lp.width - tw) / 2
         var ty = lp.y + (lp.height - th) / 2
         tx = tx.coerceIn(pad, (screenW - tw - pad).coerceAtLeast(pad))
-        ty = ty.coerceIn(pad, (screenH - th - bottomGap()).coerceAtLeast(pad))
+        ty = ty.coerceIn(top, (screenH - th - bottomGap()).coerceAtLeast(top))
 
         if (tw == lp.width && th == lp.height && tx == lp.x && ty == lp.y) {
             // 没越界：直接落定，不做动画（本来就没动，动画反而多一帧抖动）
@@ -1966,8 +2002,9 @@ class FloatingPlayerWindow(
         if (idleMillis >= FLING_HOLD_TIMEOUT_MS) return false
         val (screenW, screenH) = screenSize()
         val pad = edgePadding()
+        val top = topGap()
         val maxX = (screenW - lp.width - pad).coerceAtLeast(pad)
-        val maxY = (screenH - lp.height - bottomGap()).coerceAtLeast(pad)
+        val maxY = (screenH - lp.height - bottomGap()).coerceAtLeast(top)
         val releaseFactor = 1f - (
             (idleMillis - FLING_RELEASE_GRACE_MS).coerceAtLeast(0L).toFloat() /
                 (FLING_HOLD_TIMEOUT_MS - FLING_RELEASE_GRACE_MS)
@@ -2006,7 +2043,7 @@ class FloatingPlayerWindow(
         val minFlingX = max(pad - overshootX, -edgeLimit).coerceAtMost(lp.x)
         val maxFlingX = min(maxX + overshootX, screenW - lp.width + edgeLimit)
             .coerceAtLeast(lp.x)
-        val minFlingY = (pad - overshootY).coerceAtMost(lp.y)
+        val minFlingY = (top - overshootY).coerceAtMost(lp.y)
         val maxFlingY = (maxY + overshootY).coerceAtLeast(lp.y)
         val targetX = (lp.x + dirX * distancePx).roundToInt().coerceIn(minFlingX, maxFlingX)
         val targetY = (lp.y + dirY * distancePx).roundToInt().coerceIn(minFlingY, maxFlingY)

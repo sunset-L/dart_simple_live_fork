@@ -6,6 +6,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/remote_sync_webdav_controller.dart';
 import 'package:simple_live_app/widgets/none_border_circular_textfield.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class RemoteSyncWebDAVConfigPage extends StatefulWidget {
   const RemoteSyncWebDAVConfigPage({super.key});
@@ -41,7 +42,7 @@ class _RemoteSyncWebDAVConfigPageState
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("WebDAV账号配置"),
+        title: const ScrollToTopTitle(child: Text("WebDAV账号配置")),
         centerTitle: true,
         actions: [
           IconButton(
@@ -159,6 +160,6 @@ class _RemoteSyncWebDAVConfigPageState
           );
         },
       ),
-    );
+    ).withScrollToTop();
   }
 }

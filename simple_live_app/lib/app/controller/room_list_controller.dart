@@ -8,7 +8,7 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
-/// 首页和分类房间列表共用的轮播过滤；其他平台沿用原分页行为。
+/// 首页和分类列表共用的结果分页；斗鱼额外支持轮播过滤。
 abstract class RoomListController extends BasePageController<LiveRoomItem> {
   final Site site;
   RoomListController(this.site);
@@ -20,6 +20,7 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
   bool _hasLoaded = false;
 
   bool get _isDouyu => site.id == Constant.kDouyu;
+  bool get _usesResultPagination => _isDouyu || site.id == Constant.kBiliBili;
   bool get _hideReplay =>
       _isDouyu && AppSettingsController.instance.hideDouyuReplay.value;
 
@@ -59,30 +60,33 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
 
   @override
   Future<void> refreshData() async {
-    if (!_isDouyu) {
+    if (!_usesResultPagination) {
       await super.refreshData();
       return;
     }
     // 刷新可替代仍在途的旧请求，旧响应不能再覆盖本轮列表和页码。
-    _requestRevision++;
-    _allRooms.clear();
-    _roomIds.clear();
-    _hasLoaded = false;
-    currentPage = 1;
-    list.clear();
-    canLoadMore.value = false;
-    loadding = false;
-    await loadData();
+    await _loadRoomPages(refresh: true);
   }
 
   @override
   Future<void> loadData({bool silent = false}) async {
-    if (!_isDouyu) {
+    if (!_usesResultPagination) {
       await super.loadData();
       return;
     }
-    if (loadding || (_hasLoaded && !canLoadMore.value)) return;
-    final revision = _requestRevision;
+    await _loadRoomPages(silent: silent);
+  }
+
+  Future<void> _loadRoomPages({
+    bool refresh = false,
+    bool silent = false,
+  }) async {
+    if (!refresh && (loadding || (_hasLoaded && !canLoadMore.value))) return;
+    final revision = refresh ? ++_requestRevision : _requestRevision;
+    final rooms = refresh ? <LiveRoomItem>[] : _allRooms;
+    final roomIds = refresh ? <String>{} : _roomIds;
+    var page = refresh ? 1 : currentPage;
+    var hasMore = false;
     var hasNewVisibleRooms = false;
     var consecutiveDuplicatePages = 0;
     loadding = true;
@@ -92,23 +96,39 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
     if (!silent) pageLoadding.value = !_hasLoaded;
     try {
       do {
-        final result = await getRoomPage(currentPage);
+        final result = await getRoomPage(page);
         if (revision != _requestRevision) return;
         final newRooms =
-            result.items.where((room) => _roomIds.add(room.roomId)).toList();
-        _allRooms.addAll(newRooms);
-        _hasLoaded = true;
-        currentPage++;
+            result.items.where((room) => roomIds.add(room.roomId)).toList();
+        rooms.addAll(newRooms);
+        page++;
         // 容忍偶发重复页；连续两页没有新房间时停止，避免未知总页数接口无限重复末页。
         consecutiveDuplicatePages = result.items.isNotEmpty && newRooms.isEmpty
             ? consecutiveDuplicatePages + 1
             : 0;
-        canLoadMore.value = result.hasMore && consecutiveDuplicatePages < 2;
-        hasNewVisibleRooms =
-            newRooms.any((room) => !_hideReplay || !room.isRecord);
-        // 每次响应按最新开关过滤，切换发生在请求途中也不会回填旧状态。
-        _updateVisibleRooms();
-      } while (canLoadMore.value && !hasNewVisibleRooms);
+        hasMore = result.hasMore &&
+            result.items.isNotEmpty &&
+            consecutiveDuplicatePages < 2;
+        // 刷新需按最新开关检查本轮全部暂存房间，等待期间仍只过滤旧缓存。
+        hasNewVisibleRooms = (refresh ? rooms : newRooms)
+            .any((room) => !_hideReplay || !room.isRecord);
+        if (!refresh || hasNewVisibleRooms || !hasMore) {
+          // 刷新找到可见房间或耗尽后才提交；此前补页失败不影响旧缓存和分页。
+          if (refresh) {
+            _allRooms
+              ..clear()
+              ..addAll(rooms);
+            _roomIds
+              ..clear()
+              ..addAll(roomIds);
+          }
+          _hasLoaded = true;
+          currentPage = page;
+          canLoadMore.value = hasMore;
+          // 普通加载更多仍每页成功后立即追加并发布。
+          _updateVisibleRooms();
+        }
+      } while (hasMore && !hasNewVisibleRooms);
     } catch (e) {
       if (revision == _requestRevision) {
         if (silent) {

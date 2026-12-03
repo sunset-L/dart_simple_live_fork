@@ -9,6 +9,7 @@ import 'package:simple_live_app/modules/mine/history/history_swipe_delete.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class HistoryPage extends GetView<HistoryController> {
   const HistoryPage({Key? key}) : super(key: key);
@@ -17,7 +18,10 @@ class HistoryPage extends GetView<HistoryController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("观看记录"),
+        title: DoubleTapToTop(
+          onDoubleTap: controller.scrollToTop,
+          child: const Text("观看记录"),
+        ),
         actions: [
           TextButton.icon(
             onPressed: controller.clean,

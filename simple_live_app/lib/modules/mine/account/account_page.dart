@@ -5,6 +5,7 @@ import 'package:simple_live_app/modules/mine/account/account_controller.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class AccountPage extends GetView<AccountController> {
   const AccountPage({Key? key}) : super(key: key);
@@ -25,7 +26,7 @@ class AccountPage extends GetView<AccountController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("账号管理"),
+        title: const ScrollToTopTitle(child: Text("账号管理")),
       ),
       body: ListView(
         children: [
@@ -94,6 +95,6 @@ class AccountPage extends GetView<AccountController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

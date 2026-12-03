@@ -123,19 +123,36 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
   }
 
   @override
-  Future<LiveCategoryResult> getCategoryRooms(LiveSubCategory category,
-      {int page = 1}) async {
-    const baseUrl =
-        "https://api.live.bilibili.com/xlive/web-interface/v1/second/getList";
-
-    var url =
-        "$baseUrl?platform=web&parent_area_id=${category.parentId}&area_id=${category.id}&sort_type=&page=$page&w_webid=${await getAccessId()}";
-
-    var result = await getJsonWithWbiSign(baseUrl, url);
-
-    var hasMore = result["data"]["has_more"] == 1;
+  Future<LiveCategoryResult> getCategoryRooms(
+    LiveSubCategory category, {
+    int page = 1,
+  }) async {
+    const pageSize = 30;
+    // 固定使用按人气排序的分类分页，避免依赖推荐流的跨页顺序。
+    // getListByArea 会忽略分类参数，不能用于这里。
+    final result = await HttpClient.instance.getJson(
+      "https://api.live.bilibili.com/room/v3/area/getRoomList",
+      queryParameters: {
+        "platform": "web",
+        "parent_area_id": category.parentId,
+        "area_id": category.id,
+        "sort_type": "online",
+        "page_size": pageSize,
+        "page": page,
+      },
+      header: await getHeader(),
+    );
+    final data = result["data"];
+    final roomList = data is Map ? data["list"] : null;
+    if (result["code"] != 0 || roomList is! List) {
+      throw CoreError("哔哩哔哩分类加载失败${_biliErrHint(result)}");
+    }
+    final total = int.tryParse(data["count"].toString());
+    final hasMore =
+        roomList.isNotEmpty &&
+        (total == null ? roomList.length >= pageSize : page * pageSize < total);
     var items = <LiveRoomItem>[];
-    for (var item in result["data"]["list"]) {
+    for (var item in roomList) {
       var roomItem = LiveRoomItem(
         roomId: item["roomid"].toString(),
         title: item["title"].toString(),
@@ -299,14 +316,14 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
     if (urls.isEmpty) {
       throw CoreError("哔哩哔哩取流失败：无可用地址（清晰度：${quality.quality}）");
     }
-    // 对链接进行排序，包含mcdn的在后
-    urls.sort((a, b) {
-      if (a.contains("mcdn")) {
-        return 1;
-      } else {
-        return -1;
-      }
-    });
+    // 普通 CDN 优先，组内保留接口原顺序，不改变签名地址或流格式。
+    // 旧比较器对同组地址也返回非零值，会打乱默认线路。
+    final uniqueUrls = urls.toSet();
+    bool isMcdn(String url) => Uri.parse(url).host.contains("mcdn");
+    urls = [
+      ...uniqueUrls.where((url) => !isMcdn(url)),
+      ...uniqueUrls.where(isMcdn),
+    ];
     // 播放请求头必须带上登录 Cookie（以及设备指纹 buvid3/buvid4）。
     //
     // 这里原来只给了 referer 和 user-agent，没带 cookie，导致：
@@ -333,9 +350,16 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
 
     var result = await getJsonWithWbiSign(baseUrl, url);
 
-    var hasMore = (result["data"]["list"] as List).isNotEmpty;
+    final data = result["data"];
+    final roomList = data is Map ? data["list"] : null;
+    if (result["code"] != 0 || roomList is! List) {
+      throw CoreError("哔哩哔哩推荐加载失败${_biliErrHint(result)}");
+    }
+    final more = data["has_more"];
+    final hasMore =
+        roomList.isNotEmpty && (more == null || more == 1 || more == true);
     var items = <LiveRoomItem>[];
-    for (var item in result["data"]["list"]) {
+    for (var item in roomList) {
       var roomItem = LiveRoomItem(
         roomId: item["roomid"].toString(),
         title: item["title"].toString(),

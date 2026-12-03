@@ -6,6 +6,7 @@ import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class PlaySettingsPage extends GetView<AppSettingsController> {
   const PlaySettingsPage({Key? key}) : super(key: key);
@@ -14,7 +15,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("直播间设置"),
+        title: const ScrollToTopTitle(child: Text("直播间设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -199,6 +200,6 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

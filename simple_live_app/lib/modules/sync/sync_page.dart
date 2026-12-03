@@ -4,6 +4,7 @@ import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class SyncPage extends StatelessWidget {
   const SyncPage({super.key});
@@ -12,7 +13,7 @@ class SyncPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("数据同步"),
+        title: const ScrollToTopTitle(child: Text("数据同步")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -63,6 +64,6 @@ class SyncPage extends StatelessWidget {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

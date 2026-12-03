@@ -8,6 +8,22 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 独立工作目录复用依赖并以 --no-pub 构建时，插件注册文件也必须已生成。
+// Flutter 通过反射查找该类；缺失时仍能编译，但启动所需的原生插件不会注册。
+val flutterPluginRegistrant = layout.projectDirectory.file(
+    "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java"
+)
+tasks.named("preBuild") {
+    doFirst {
+        if (!flutterPluginRegistrant.asFile.isFile) {
+            throw GradleException(
+                "缺少 Flutter Android 插件注册文件 GeneratedPluginRegistrant.java。" +
+                    "请先为当前工作目录初始化 Flutter 插件，再执行 --no-pub 构建。"
+            )
+        }
+    }
+}
+
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {

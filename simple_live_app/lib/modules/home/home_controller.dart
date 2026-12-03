@@ -36,6 +36,11 @@ class HomeController extends GetxController
     super.onInit();
   }
 
+  void scrollToTop({required int index, required String siteId}) {
+    tabController.animateTo(index);
+    Get.find<HomeListController>(tag: siteId).scrollToTop();
+  }
+
   void refreshOrScrollTop() {
     var tabIndex = tabController.index;
     BasePageController controller;
