@@ -11,13 +11,15 @@ class DouyinTtwidLoginPage extends GetView<DouyinTtwidLoginController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('抖音 ttwid 授权'),
+        title: const Text('抖音网页登录授权'),
         actions: [
-          TextButton.icon(
-            onPressed: controller.saveTtwid,
-            icon: const Icon(Icons.check),
-            label: const Text('保存并返回'),
-          ),
+          Obx(() => TextButton.icon(
+                onPressed: controller.isSaving.value
+                    ? null
+                    : controller.saveAuthorization,
+                icon: const Icon(Icons.check),
+                label: Text(controller.isSaving.value ? '正在保存' : '保存授权'),
+              )),
         ],
       ),
       body: Column(
@@ -27,7 +29,7 @@ class DouyinTtwidLoginPage extends GetView<DouyinTtwidLoginController> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             color: Theme.of(context).colorScheme.surfaceContainerHighest,
             child: const Text(
-              '页面加载后会自动读取 ttwid。若页面提示登录，可先登录，再点击“保存并返回”。',
+              '请在官方网页完成登录，再点击“保存授权”。完整登录凭证将保存在本机，取流、搜索、弹幕授权需在账号管理中分别开启。',
               style: TextStyle(fontSize: 12),
             ),
           ),
@@ -53,9 +55,9 @@ class DouyinTtwidLoginPage extends GetView<DouyinTtwidLoginController> {
                 () => Text(
                   controller.isReading.value
                       ? '正在读取抖音 Cookie…'
-                      : controller.detectedTtwid.value.isNotEmpty
-                          ? '已检测到 ttwid，点击右上角保存'
-                          : '尚未检测到 ttwid，可登录后重试或返回手动填写',
+                      : controller.detectedLogin.value
+                          ? '已检测到登录凭证，可点击右上角保存完整授权'
+                          : '尚未检测到登录凭证，请完成登录后点击保存授权',
                   textAlign: TextAlign.center,
                 ),
               ),

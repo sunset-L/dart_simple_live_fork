@@ -10,13 +10,20 @@ import 'proto/douyin.pb.dart';
 class DouyinDanmakuArgs {
   final String webRid;
   final String roomId;
+
+  /// 授权身份可延迟到 refresh 解析，此时初始值为空，不能直接用于握手。
   final String userId;
   final String cookie;
+
+  /// 新连接前复核授权，避免缓存的房间详情继续使用旧账号身份。
+  final Future<DouyinDanmakuArgs> Function()? refresh;
+
   DouyinDanmakuArgs({
     required this.webRid,
     required this.roomId,
     required this.userId,
     required this.cookie,
+    this.refresh,
   });
   @override
   String toString() {
@@ -24,7 +31,7 @@ class DouyinDanmakuArgs {
       "webRid": webRid,
       "roomId": roomId,
       "userId": userId,
-      "cookie": cookie,
+      "cookie": cookie.isEmpty ? '' : '[REDACTED]',
     });
   }
 }
@@ -42,10 +49,35 @@ class DouyinDanmaku implements LiveDanmaku {
   String serverUrl = "wss://webcast3-ws-web-lq.douyin.com/webcast/im/push/v2/";
   late DouyinDanmakuArgs danmakuArgs;
   WebScoketUtils? webScoketUtils;
+  int _startGeneration = 0;
+  LiveRequestScope? _identityRequestScope;
 
   @override
   Future start(dynamic args) async {
-    danmakuArgs = args as DouyinDanmakuArgs;
+    final generation = ++_startGeneration;
+    _identityRequestScope?.cancel();
+    var currentArgs = args as DouyinDanmakuArgs;
+    final refresh = currentArgs.refresh;
+    if (refresh != null) {
+      final scope = LiveRequestScope();
+      _identityRequestScope = scope;
+      try {
+        currentArgs = await scope.run(refresh);
+      } on CoreError catch (error) {
+        if (generation == _startGeneration) onClose?.call(error.message);
+        return;
+      } catch (_) {
+        if (generation == _startGeneration) onClose?.call('抖音弹幕授权读取失败');
+        return;
+      } finally {
+        if (identical(_identityRequestScope, scope)) {
+          _identityRequestScope = null;
+        }
+      }
+    }
+    // stop 或更新一次 start 后，旧的异步身份解析不能再创建连接。
+    if (generation != _startGeneration) return;
+    danmakuArgs = currentArgs;
     var ts = DateTime.now().millisecondsSinceEpoch;
     final queryParameters = <String, String>{
       "app_name": "douyin_web",
@@ -123,8 +155,9 @@ class DouyinDanmaku implements LiveDanmaku {
       onReconnect: () {
         onClose?.call("与服务器断开连接，正在尝试重连");
       },
-      onClose: (e) {
-        onClose?.call("服务器连接失败$e");
+      onClose: (_) {
+        // WebSocket 握手错误可能包含请求头，不向上游日志传递原始异常。
+        onClose?.call("服务器连接失败");
       },
     );
     webScoketUtils?.connect();
@@ -204,6 +237,9 @@ class DouyinDanmaku implements LiveDanmaku {
 
   @override
   Future stop() async {
+    _startGeneration++;
+    _identityRequestScope?.cancel();
+    _identityRequestScope = null;
     onMessage = null;
     onClose = null;
     webScoketUtils?.close();

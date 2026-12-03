@@ -3,24 +3,27 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 
-/// 从抖音直播网页的 Cookie 存储中读取访客 ttwid。
+/// 通过原生 Cookie 存储读取网页登录授权，包含 HttpOnly 登录凭证。
 class DouyinTtwidLoginController extends BaseController {
   InAppWebViewController? webViewController;
   final CookieManager cookieManager = CookieManager.instance();
-  final detectedTtwid = ''.obs;
+  final detectedLogin = false.obs;
+  final cookieCount = 0.obs;
   final isReading = false.obs;
-  int cookieCount = 0;
+  final isSaving = false.obs;
+  Future<Map<String, List<Cookie>>>? _reading;
 
   void onWebViewCreated(InAppWebViewController controller) {
     webViewController = controller;
     controller.loadUrl(
-      urlRequest: URLRequest(url: WebUri('https://live.douyin.com/')),
+      urlRequest: URLRequest(url: WebUri('https://www.douyin.com/')),
     );
   }
 
   void onLoadStop(InAppWebViewController controller, Uri? uri) {
-    refreshTtwid(uri: uri);
+    if (_isDouyinUrl(uri)) refreshAuthorization();
   }
 
   void onUpdateVisitedHistory(
@@ -28,63 +31,78 @@ class DouyinTtwidLoginController extends BaseController {
     WebUri? uri,
     bool? isReload,
   ) {
-    refreshTtwid(uri: uri);
+    if (_isDouyinUrl(uri)) refreshAuthorization();
   }
 
-  Future<void> refreshTtwid({Uri? uri}) async {
-    if (isReading.value) return;
+  bool _isDouyinUrl(Uri? uri) =>
+      uri != null &&
+      uri.scheme == 'https' &&
+      (uri.host == 'douyin.com' || uri.host.endsWith('.douyin.com'));
+
+  Future<Map<String, List<Cookie>>> refreshAuthorization() {
+    final pending = _reading;
+    if (pending != null) return pending;
+    late final Future<Map<String, List<Cookie>>> request;
+    request = _readCookies().whenComplete(() {
+      if (identical(_reading, request)) _reading = null;
+    });
+    _reading = request;
+    return request;
+  }
+
+  Future<Map<String, List<Cookie>>> _readCookies() async {
     isReading.value = true;
-    cookieCount = 0;
     try {
-      final urls = <WebUri>[];
-      if (uri != null && _isDouyinHost(uri.host)) {
-        urls.add(WebUri(uri.toString()));
+      final cookies = <String, List<Cookie>>{};
+      for (final url in DouyinAccountService.authorizationUrls) {
+        cookies[url] = await cookieManager.getCookies(url: WebUri(url));
       }
-      urls.addAll([
-        WebUri('https://live.douyin.com/'),
-        WebUri('https://www.douyin.com/'),
-      ]);
-
-      final visited = <String>{};
-      for (final url in urls) {
-        if (!visited.add(url.toString())) continue;
-        final cookies = await cookieManager.getCookies(url: url);
-        cookieCount += cookies.length;
-        for (final cookie in cookies) {
-          if (cookie.name.toLowerCase() == 'ttwid' && cookie.value.isNotEmpty) {
-            detectedTtwid.value = cookie.value;
-            return;
-          }
-        }
+      if (!isClosed) {
+        cookieCount.value = {
+          for (final group in cookies.entries)
+            for (final cookie in group.value)
+              '${Uri.parse(group.key).host}:${cookie.name}:${cookie.domain}:${cookie.path}',
+        }.length;
+        detectedLogin.value = [
+          ...?cookies['https://www.douyin.com/'],
+          ...?cookies['https://live.douyin.com/'],
+        ].any((cookie) =>
+            const {'sessionid', 'sessionid_ss', 'sid_tt'}
+                .contains(cookie.name) &&
+            cookie.value.isNotEmpty);
       }
-      detectedTtwid.value = '';
+      return cookies;
     } catch (_) {
-      detectedTtwid.value = '';
+      if (!isClosed) {
+        detectedLogin.value = false;
+        cookieCount.value = 0;
+      }
+      return {};
     } finally {
-      isReading.value = false;
+      if (!isClosed) isReading.value = false;
     }
   }
 
-  bool _isDouyinHost(String host) =>
-      host == 'douyin.com' || host.endsWith('.douyin.com');
-
-  Future<void> saveTtwid() async {
-    if (isReading.value) {
-      SmartDialog.showToast('正在读取 Cookie，请稍后再试');
-      return;
+  Future<void> saveAuthorization() async {
+    if (isSaving.value) return;
+    isSaving.value = true;
+    try {
+      // 若自动读取尚未完成，先等它完成，再读取点击保存时的最新 Cookie。
+      final pending = _reading;
+      if (pending != null) await pending;
+      if (isClosed) return;
+      final cookies = await refreshAuthorization();
+      if (isClosed) return;
+      await DouyinAccountService.instance.saveAuthorization(cookies);
+      if (isClosed) return;
+      SmartDialog.showToast('抖音网页授权已保存，请按需启用取流、搜索或弹幕授权');
+      Get.back();
+    } on CoreError catch (error) {
+      if (!isClosed) SmartDialog.showToast(error.message);
+    } catch (_) {
+      if (!isClosed) SmartDialog.showToast('读取或保存授权失败，请稍后重试');
+    } finally {
+      if (!isClosed) isSaving.value = false;
     }
-    await refreshTtwid();
-    final value = detectedTtwid.value;
-    if (value.isEmpty) {
-      SmartDialog.showToast(
-        cookieCount == 0
-            ? '未读取到抖音 Cookie，请确认页面已加载'
-            : '已读取到 $cookieCount 条 Cookie，但没有 ttwid',
-      );
-      return;
-    }
-    DouyinAccountService.instance.setCookie('ttwid=$value');
-    SmartDialog.showToast('抖音 ttwid 已保存');
-    Get.back();
   }
 }

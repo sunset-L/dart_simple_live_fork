@@ -66,7 +66,7 @@ class RoutePath {
   /// 斗鱼 Web登录授权
   static const kDouyuWebLogin = "/settings/account/douyu/web_login";
 
-  /// ?? ttwid ????
+  /// 抖音网页登录授权
   static const kDouyinTtwidLogin = "/settings/account/douyin/ttwid_login";
 
   /// 数据同步

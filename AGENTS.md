@@ -28,17 +28,17 @@ The two clients and the console use `simple_live_core` through a relative path d
 - JDK：`D:\application\jdk-17`（Java 17）。仅在需要构建 Android 时，为当前终端设置 `JAVA_HOME` 并将 JDK 的 `bin` 加入 `PATH`，不修改系统级环境变量。
 - Gradle 用户缓存：本会话使用仓库 `.task-cache\gradle`，通过当前终端的 `GRADLE_USER_HOME` 指定。Gradle 本身由项目 Wrapper 管理，不另装 Gradle。
 
-在 `simple_live_app` 或 `simple_live_tv_app` 目录执行构建前使用以下 PowerShell 环境设置（`$root` 指仓库根目录）：
+在 `simple_live_app` 或 `simple_live_tv_app` 目录执行构建前使用以下 PowerShell 环境设置。`$cacheRoot` 指本机主工作区已存在的缓存；独立 worktree 也复用该目录，不从当前 worktree 路径推导或新建另一份 `.task-cache`。源码与构建命令仍使用当前 worktree：
 
 ```powershell
-$root = (Get-Location).Path | Split-Path -Parent
-$env:PATH = (Join-Path $root .task-cache\pub-cache\bin) + ';' + (Join-Path $root .task-cache\fvm\versions\3.47.1\bin) + ';' + $env:PATH
-$env:PUB_CACHE = (Join-Path $root .task-cache\pub-cache)
-$env:FVM_CACHE_PATH = (Join-Path $root .task-cache\fvm)
+$cacheRoot = 'C:\Users\kk\Desktop\work\dart_simple_live-dev\.task-cache'
+$env:PATH = (Join-Path $cacheRoot 'pub-cache\bin') + ';' + (Join-Path $cacheRoot 'fvm\versions\3.47.1\bin') + ';' + $env:PATH
+$env:PUB_CACHE = (Join-Path $cacheRoot 'pub-cache')
+$env:FVM_CACHE_PATH = (Join-Path $cacheRoot 'fvm')
 $env:FVM_USE_GIT_CACHE = 'false'
 $env:JAVA_HOME = 'D:\application\jdk-17'
 $env:ANDROID_HOME = 'D:\application\android-sdk'
-$env:GRADLE_USER_HOME = (Join-Path $root .task-cache\gradle)
+$env:GRADLE_USER_HOME = (Join-Path $cacheRoot 'gradle')
 ```
 
 工具用途和常用命令：
@@ -49,13 +49,38 @@ $env:GRADLE_USER_HOME = (Join-Path $root .task-cache\gradle)
 - 测试：本会话按仓库策略未运行测试。除非用户明确要求，不新增或运行 Flutter/Dart/原生测试。
 - Git：修改完成并验证后，只提交本次改动；默认不推送，除非用户明确要求。
 
-手机端 ARM64 Release APK 构建命令（从 `simple_live_app` 目录运行）：
+### 手机端 ARM64 Release 构建、符号与交付
+
+- 本约定仅适用于 `simple_live_app` 的 Android ARM64 Release；TV 端继续使用下节的构建规则。
+- 默认使用固定 FVM Flutter `3.47.1` 和 `--split-debug-info` 分离 Dart 调试符号，不加 `--obfuscate`，不删除功能、不自行升版本。目的为减小安装包，不承诺加速、降低内存或改善稳定性。依赖未变化时继续使用 `--no-pub`。
+- 符号保存在上述主工作区缓存的 `.task-cache/release-symbols/<版本>/<时间戳>-<源码短SHA>/`，版本取当前 `pubspec.yaml` 的完整 `version`（包含构建号），源码 SHA 取当前构建 worktree。每次构建使用独立目录，已存在则停止并另取新时间戳，不覆盖、清空或复用前次目录。
+
+手机端统一构建命令（先执行上方环境设置，再从当前 worktree 的 `simple_live_app` 目录运行）：
 
 ```powershell
-fvm flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
+$versionMatches = @(Get-Content -LiteralPath 'pubspec.yaml' -Encoding UTF8 | Select-String '^version:\s*(\S+)\s*$')
+if ($versionMatches.Count -ne 1) { throw '未找到唯一的 App 版本号' }
+$version = $versionMatches[0].Matches[0].Groups[1].Value
+$sourceCommit = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw '读取当前源码提交失败' }
+$sourceShortSha = (git rev-parse --short HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw '读取当前源码短 SHA 失败' }
+$timestamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+$symbolsDirectory = Join-Path $cacheRoot "release-symbols\$version\$timestamp-$sourceShortSha"
+New-Item -ItemType Directory -Path $symbolsDirectory -ErrorAction Stop | Out-Null
+fvm flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub "--split-debug-info=$symbolsDirectory"
+if ($LASTEXITCODE -ne 0) { throw '手机端 ARM64 Release 构建失败' }
 ```
 
 成功产物：`build\app\outputs\flutter-apk\app-arm64-v8a-release.apk`。按仓库交付约定，Android 客户端相关改动构建成功后复制到 `D:\本地分享\workspace`，文件名标明版本、`arm64` 和改动内容。不要额外验证 APK 签名、架构、安装或哈希。
+
+- 每次成功构建并交付后，确认本次独立符号目录保留 `app.android-arm64.symbols`，并以 UTF-8 写入同目录的 `build-info.json`，至少记录：完整源码 commit、源码是否有未提交改动、完整版本号、构建时间、固定 Flutter 版本、实际完整构建参数（含 `--split-debug-info` 路径）、APK 实际字节数、构建产物路径、分享副本路径及符号目录路径。未提交源码构建时须如实注明，不能把 HEAD 描述为包含全部改动的源码提交。
+- 符号文件和构建记录与本次 APK 一一对应；保留历次目录用于后续排障，不提交 `.symbols`、`build-info.json` 或 `.task-cache` 等本机缓存到 Git。构建失败不能报告交付成功，也不能用前次 APK 或符号冒充本次产物。
+- `--split-debug-info` 会使 Dart 堆栈需要符号化还原；即使未混淆，也应保留对应符号。取得原始堆栈后，使用同次构建的 `app.android-arm64.symbols` 还原函数名和代码位置；其他版本或其他次构建的符号不能替代，丢失会影响排障。示例（在 Flutter 项目目录使用固定 FVM 版本，替换为真实文件路径）：
+
+```powershell
+fvm flutter symbolize -i '原始堆栈.log' -d '<本次对应符号目录>\app.android-arm64.symbols'
+```
 
 ### 独立 worktree 的 Android 构建准备
 
@@ -131,6 +156,6 @@ cd simple_live_tv_app && fvm flutter analyze --no-pub
 
 - 用户询问、选项、操作说明、进度更新和结果说明优先使用中文；新增或调整的界面文案使用中文，第三方工具的英文输出以中文概述。
 - 仅当本次改动涉及 `simple_live_app` 的 Android 客户端代码，或修改了会影响该 Android 客户端的共享代码时，才为 `simple_live_app` 构建 64 位 Android 正式安装包（ARM64 / `arm64-v8a`）；纯 Web 等不影响 Android 客户端的改动不构建 APK。
-- 在 `simple_live_app` 目录按“当前 Windows 构建环境”中的会话级环境设置，使用固定版本执行：`fvm flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub`。依赖发生变化时，先按上面的要求获取依赖并完成代码检查。
+- 在当前 worktree 的 `simple_live_app` 目录按“当前 Windows 构建环境”和“手机端 ARM64 Release 构建、符号与交付”执行统一命令，默认带 `--split-debug-info`，不开 `--obfuscate`，并保留同次构建的符号与记录。依赖发生变化时，先按上面的要求获取依赖并完成代码检查。
 - 构建成功后，将 APK 直接复制到 `D:\本地分享\workspace`，文件名应能识别版本、架构和本次修改内容。
 - 按用户要求，打包后不额外进行 APK 架构、签名、安装或哈希验证；打包前仅完成代码逻辑检查及必要的静态分析，不自动运行测试，App 测试由用户完成。

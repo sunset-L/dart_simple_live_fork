@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
+import 'package:simple_live_core/src/douyin_search.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
 class DouyinSite implements LiveSite {
@@ -32,12 +33,53 @@ class DouyinSite implements LiveSite {
   static const Duration _guestTtwidCacheDuration = Duration(hours: 6);
   static const Duration _guestTtwidFailureCacheDuration = Duration(minutes: 1);
 
-  /// 用户设置的访客 ttwid 覆盖值；留空时自动获取匿名 Cookie。
+  /// 用户手动设置的 Cookie（兼容单独的 ttwid）；留空时自动获取匿名凭证。
+  ///
+  /// 仅用于取流，搜索与弹幕不会借用该值。
   String cookie = "";
+
+  /// 仅在取流授权开启时返回完整 Cookie；为空时沿用手动 ttwid/游客路径。
+  Future<String> Function()? streamCookieProvider;
+
+  /// 仅在弹幕授权开启时返回完整 Cookie；与取流、搜索授权相互独立。
+  Future<String> Function()? danmakuCookieProvider;
+
+  /// 可选的网页登录态，仅用于搜索和用户资料。
+  Future<String> Function()? searchCookieProvider;
+
+  DouyinSearchClient get _searchClient => DouyinSearchClient(() async {
+    final searchCookie = await _readCookieProvider(searchCookieProvider);
+    if (searchCookie.isNotEmpty) return searchCookie;
+    // 不经过取流请求头，也不使用手动覆盖值，防止搜索借用其他授权。
+    return await _getGuestTtwid() ?? '';
+  });
+
+  Future<String> _readCookieProvider(
+    Future<String> Function()? provider,
+  ) async {
+    try {
+      return (await provider?.call() ?? '').trim();
+    } on CoreError {
+      rethrow;
+    } catch (_) {
+      // provider 的异常可能包含凭证，不将原始异常交给日志或调用方。
+      throw CoreError('读取抖音授权失败，请到“账号管理”的“抖音直播”重新登录');
+    }
+  }
+
   String? _cachedGuestTtwid;
   DateTime? _guestTtwidFetchedAt;
   Future<String?>? _guestTtwidRequest;
   int _guestTtwidGeneration = 0;
+
+  // 复用连接但不保存 Cookie，所有凭证仅通过每次请求的 Options 传入。
+  late final Dio _cookieClient = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 20),
+      receiveTimeout: const Duration(seconds: 20),
+      sendTimeout: const Duration(seconds: 20),
+    ),
+  );
 
   void _logDebug(String msg) {
     // 同时使用 print 和 CoreLog 确保日志输出
@@ -57,12 +99,120 @@ class DouyinSite implements LiveSite {
       requestHeaders["Referer"] = referer;
     }
 
-    // 手动配置仅作为覆盖；默认从公开页面获取访客 ttwid，不使用账号登录态。
-    final ttwid = cookie.isNotEmpty ? cookie : await _getGuestTtwid();
-    if (ttwid != null && ttwid.isNotEmpty) {
-      requestHeaders["cookie"] = ttwid;
+    final streamCookie = await _readCookieProvider(streamCookieProvider);
+    // 未授权时完全保留原有手动 ttwid/游客路径。
+    final requestCookie = streamCookie.isNotEmpty
+        ? streamCookie
+        : (cookie.isNotEmpty ? cookie : await _getGuestTtwid());
+    if (requestCookie != null && requestCookie.isNotEmpty) {
+      requestHeaders["cookie"] = requestCookie;
     }
     return requestHeaders;
+  }
+
+  Map<String, String> _parseCookie(String value) {
+    final cookies = <String, String>{};
+    for (final pair in value.split(';')) {
+      final separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      cookies[pair.substring(0, separator).trim()] = pair
+          .substring(separator + 1)
+          .trim();
+    }
+    return cookies;
+  }
+
+  /// 签名参数与请求头必须取自同一次 provider 返回的完整 Cookie。
+  String _signRequestUrl(Uri uri, Map<String, dynamic> requestHeaders) {
+    final cookies = <String, String>{};
+    for (final entry in requestHeaders.entries) {
+      if (entry.key.toLowerCase() == 'cookie') {
+        cookies.addAll(_parseCookie(entry.value.toString()));
+      }
+    }
+    final msToken = cookies['msToken'];
+    final fingerprint = cookies['s_v_web_id'];
+    // getAbogusUrl 会追加现有或动态生成的 token，只保留这一个实际值。
+    final query = Map<String, String>.from(uri.queryParameters)
+      ..remove('msToken');
+    if (fingerprint != null && fingerprint.isNotEmpty) {
+      query['verifyFp'] = fingerprint;
+      query['fp'] = fingerprint;
+    }
+    return DouyinSign.getAbogusUrl(
+      uri.replace(queryParameters: query).toString(),
+      kDefaultUserAgent,
+      msToken: msToken,
+    );
+  }
+
+  /// 带 Cookie 的请求不能进入会记录完整请求头及 Set-Cookie 的共享拦截器。
+  Future<dynamic> _getWithHeaders(
+    String url, {
+    Map<String, dynamic>? queryParameters,
+    required Map<String, dynamic> header,
+    ResponseType responseType = ResponseType.json,
+    String method = 'GET',
+  }) async {
+    final hasCookie = header.entries.any(
+      (entry) =>
+          entry.key.toLowerCase() == 'cookie' &&
+          entry.value.toString().trim().isNotEmpty,
+    );
+    if (!hasCookie && method != 'HEAD') {
+      if (responseType == ResponseType.plain) {
+        return HttpClient.instance.getText(
+          url,
+          queryParameters: queryParameters,
+          header: header,
+        );
+      }
+      return HttpClient.instance.getJson(
+        url,
+        queryParameters: queryParameters,
+        header: header,
+      );
+    }
+
+    try {
+      final response = await _cookieClient.request<dynamic>(
+        url,
+        queryParameters: queryParameters,
+        options: Options(
+          method: method,
+          headers: header,
+          responseType: responseType,
+          receiveDataWhenStatusError: true,
+        ),
+        cancelToken: LiveRequestScope.currentCancelToken,
+      );
+      return method == 'HEAD' ? response : response.data;
+    } on DioException catch (error) {
+      // 保留原 HEAD 方法在非成功状态下仍读取 Set-Cookie 的语义。
+      if (method == 'HEAD' &&
+          error.type == DioExceptionType.badResponse &&
+          error.response != null) {
+        return error.response!;
+      }
+      // 不透传异常、响应体或请求头，避免调用方日志间接输出登录态。
+      switch (error.type) {
+        case DioExceptionType.cancel:
+          throw CoreError('请求已取消');
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+          throw CoreError('网络请求超时，请检查网络后重试');
+        case DioExceptionType.connectionError:
+          throw CoreError('无法连接到服务器，请检查网络后重试');
+        case DioExceptionType.badCertificate:
+          throw CoreError('服务器证书校验失败');
+        default:
+          throw CoreError(
+            '抖音请求失败，请稍后重试',
+            statusCode: error.response?.statusCode ?? 0,
+          );
+      }
+    }
   }
 
   Future<String?> _getGuestTtwid({bool forceRefresh = false}) {
@@ -193,10 +343,11 @@ class DouyinSite implements LiveSite {
   @override
   Future<List<LiveCategory>> getCategores() async {
     List<LiveCategory> categories = [];
-    var result = await HttpClient.instance.getText(
+    var result = await _getWithHeaders(
       "https://live.douyin.com/",
       queryParameters: {},
       header: await getRequestHeaders(),
+      responseType: ResponseType.plain,
     );
 
     final categoryData = _extractCategoryData(result);
@@ -288,8 +439,8 @@ class DouyinSite implements LiveSite {
     try {
       final decoded = json.decode(raw);
       return decoded is List ? decoded : null;
-    } catch (e) {
-      CoreLog.error(e);
+    } catch (_) {
+      _logDebug('抖音分类数据解析失败');
       return null;
     }
   }
@@ -375,12 +526,10 @@ class DouyinSite implements LiveSite {
         "req_from": '2',
       },
     );
-    var requestUrl = DouyinSign.getAbogusUrl(uri.toString(), kDefaultUserAgent);
+    final requestHeaders = await getRequestHeaders();
+    final requestUrl = _signRequestUrl(uri, requestHeaders);
 
-    var result = await HttpClient.instance.getJson(
-      requestUrl,
-      header: await getRequestHeaders(),
-    );
+    var result = await _getWithHeaders(requestUrl, header: requestHeaders);
 
     var hasMore = (result["data"]["data"] as List).length >= 15;
     var items = <LiveRoomItem>[];
@@ -430,12 +579,10 @@ class DouyinSite implements LiveSite {
         "req_from": '2',
       },
     );
-    var requestUrl = DouyinSign.getAbogusUrl(uri.toString(), kDefaultUserAgent);
+    final requestHeaders = await getRequestHeaders();
+    final requestUrl = _signRequestUrl(uri, requestHeaders);
 
-    var result = await HttpClient.instance.getJson(
-      requestUrl,
-      header: await getRequestHeaders(),
-    );
+    var result = await _getWithHeaders(requestUrl, header: requestHeaders);
 
     var hasMore = (result["data"]["data"] as List).length >= 15;
     var items = <LiveRoomItem>[];
@@ -458,6 +605,9 @@ class DouyinSite implements LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
+    if (roomId.startsWith(DouyinSearchClient.userRoomPrefix)) {
+      return _getRoomDetailBySearchUser(roomId);
+    }
     // 有两种roomId，一种是webRid，一种是roomId
     // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
     // roomId一般长度为19位，例如：7376429659866598196
@@ -472,6 +622,41 @@ class DouyinSite implements LiveSite {
     return await getRoomDetailByRoomId(roomId);
   }
 
+  /// 未开播主播以 sec_uid 定位用户资料，开播后再解析真正的房间号。
+  Future<LiveRoomDetail> _getRoomDetailBySearchUser(String reference) async {
+    final secUserId = reference.substring(
+      DouyinSearchClient.userRoomPrefix.length,
+    );
+    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(secUserId)) {
+      throw CoreError('无效的抖音主播标识');
+    }
+    final result = await _searchClient.user(secUserId);
+    final user = DouyinSearchClient.map(result['user']);
+    if (user.isEmpty) throw CoreError('未获取到主播资料，请重新搜索后重试');
+    final live = DouyinSearchClient.room(user);
+    final resolved = DouyinSearchClient.roomId(user, live);
+    if (resolved.isNotEmpty) return getRoomDetail(roomId: resolved);
+    if ('${user['live_status']}' == '1') {
+      throw CoreError('主播正在直播，但未获取到直播间地址，请重新搜索后重试');
+    }
+    return LiveRoomDetail(
+      roomId: reference,
+      title: DouyinSearchClient.text(user['nickname']),
+      cover: '',
+      userName: DouyinSearchClient.text(user['nickname']),
+      userAvatar: DouyinSearchClient.image(
+        user['avatar_thumb'] ?? user['avatar_larger'],
+      ),
+      online: 0,
+      status: false,
+      url: 'https://www.douyin.com/user/$secUserId',
+      introduction: DouyinSearchClient.text(user['signature']),
+      notice: '',
+      danmakuData: null,
+      data: null,
+    );
+  }
+
   /// 通过roomId获取直播间信息
   /// - [roomId] 直播间ID
   /// - 返回直播间信息
@@ -483,9 +668,7 @@ class DouyinSite implements LiveSite {
     // 通过房间信息获取WebRid
     var webRid = roomData["data"]["room"]["owner"]["web_rid"].toString();
 
-    // 读取用户唯一ID，用于弹幕连接
-    // 似乎这个参数不是必须的，先随机生成一个
-    //var userUniqueId = await _getUserUniqueId(webRid);
+    // 游客连接保留随机 ID；授权身份由 _getDanmakuArgs 独立解析。
     var userUniqueId = generateRandomNumber(12).toString();
 
     var room = roomData["data"]["room"];
@@ -501,8 +684,12 @@ class DouyinSite implements LiveSite {
     }
 
     var roomStatus = status == 2;
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    final danmakuCookie = await (danmakuCookieFuture ?? _getGuestTtwid()) ?? "";
+    final danmakuArgs = await _getDanmakuArgs(
+      webRid: webRid,
+      roomId: roomId,
+      guestUserId: userUniqueId,
+      guestCookieFuture: danmakuCookieFuture,
+    );
 
     return LiveRoomDetail(
       roomId: webRid,
@@ -517,12 +704,7 @@ class DouyinSite implements LiveSite {
       url: "https://live.douyin.com/$webRid",
       introduction: owner["signature"].toString(),
       notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: danmakuCookie,
-      ),
+      danmakuData: danmakuArgs,
       data: room["stream_url"],
     );
   }
@@ -537,18 +719,26 @@ class DouyinSite implements LiveSite {
         webRid,
         danmakuCookieFuture: danmakuCookieFuture,
       );
-    } catch (e) {
-      CoreLog.error(e);
+    } catch (_) {
+      if (LiveRequestScope.currentCancelToken?.isCancelled ?? false) {
+        throw CoreError('请求已取消');
+      }
+      _logDebug('直播间 API 解析失败，尝试备用来源');
     }
 
     // 访客 Cookie 可能已失效，自动刷新一次后再尝试 API。
-    if (cookie.isEmpty && _cachedGuestTtwid != null) {
+    if (cookie.isEmpty &&
+        _cachedGuestTtwid != null &&
+        (await _readCookieProvider(streamCookieProvider)).isEmpty) {
       _guestTtwidFetchedAt = null;
       await _getGuestTtwid(forceRefresh: true);
       try {
         return await _getRoomDetailByWebRidApi(webRid);
-      } catch (e) {
-        CoreLog.error(e);
+      } catch (_) {
+        if (LiveRequestScope.currentCancelToken?.isCancelled ?? false) {
+          throw CoreError('请求已取消');
+        }
+        _logDebug('刷新游客凭证后 API 解析仍失败，尝试网页来源');
       }
     }
     return await getRoomDetailByWebRidHtml(webRid);
@@ -568,17 +758,19 @@ class DouyinSite implements LiveSite {
     var userData = data["user"];
     var roomId = roomData["id_str"].toString();
 
-    // 读取用户唯一ID，用于弹幕连接
-    // 似乎这个参数不是必须的，先随机生成一个
-    //var userUniqueId = await _getUserUniqueId(webRid);
+    // 游客连接保留随机 ID；授权身份由 _getDanmakuArgs 独立解析。
     var userUniqueId = generateRandomNumber(12).toString();
 
     var owner = roomData["owner"];
 
     var roomStatus = (asT<int?>(roomData["status"]) ?? 0) == 2;
 
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    final danmakuCookie = await (danmakuCookieFuture ?? _getGuestTtwid()) ?? "";
+    final danmakuArgs = await _getDanmakuArgs(
+      webRid: webRid,
+      roomId: roomId,
+      guestUserId: userUniqueId,
+      guestCookieFuture: danmakuCookieFuture,
+    );
     return LiveRoomDetail(
       roomId: webRid,
       title: roomData["title"].toString(),
@@ -596,12 +788,7 @@ class DouyinSite implements LiveSite {
       url: "https://live.douyin.com/$webRid",
       introduction: owner?["signature"]?.toString() ?? "",
       notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: danmakuCookie,
-      ),
+      danmakuData: danmakuArgs,
       data: roomStatus ? roomData["stream_url"] : {},
     );
   }
@@ -611,18 +798,28 @@ class DouyinSite implements LiveSite {
   /// - 返回直播间信息
   /// 供播放器确认实际分辨率偏低时尝试网页备用来源。
   Future<LiveRoomDetail> getRoomDetailByWebRidHtml(String webRid) async {
-    var roomData = await _getRoomDataByHtml(webRid);
+    final streamCookie = await _readCookieProvider(streamCookieProvider);
+    final requestCookie = streamCookie.isNotEmpty ? streamCookie : cookie;
+    var roomData = await _getRoomDataByHtml(
+      webRid,
+      requestCookie: requestCookie,
+    );
     var roomId = roomData["roomStore"]["roomInfo"]["room"]["id_str"].toString();
-    var userUniqueId = roomData["userStore"]["odin"]["user_unique_id"]
-        .toString();
+    // 取流授权网页中的 UID 属于账号，不能搭配游客 Cookie 连接弹幕。
+    final guestUserId = requestCookie.isEmpty
+        ? roomData["userStore"]["odin"]["user_unique_id"].toString()
+        : generateRandomNumber(12).toString();
 
     var room = roomData["roomStore"]["roomInfo"]["room"];
     var owner = room["owner"];
     var anchor = roomData["roomStore"]["roomInfo"]["anchor"];
     var roomStatus = (asT<int?>(room["status"]) ?? 0) == 2;
 
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    final danmakuCookie = await _getGuestTtwid() ?? "";
+    final danmakuArgs = await _getDanmakuArgs(
+      webRid: webRid,
+      roomId: roomId,
+      guestUserId: guestUserId,
+    );
 
     return LiveRoomDetail(
       roomId: webRid,
@@ -641,34 +838,108 @@ class DouyinSite implements LiveSite {
       url: "https://live.douyin.com/$webRid",
       introduction: owner?["signature"]?.toString() ?? "",
       notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: danmakuCookie,
-      ),
+      danmakuData: danmakuArgs,
       data: roomStatus ? room["stream_url"] : {},
     );
   }
 
-  /// 读取用户的唯一ID
-  /// - [webRid] 直播间RID
-  // ignore: unused_element
-  Future<String> _getUserUniqueId(String webRid) async {
+  /// 独立解析弹幕身份，禁止复用取流请求的账号 Cookie 或 UID。
+  Future<DouyinDanmakuArgs> _getDanmakuArgs({
+    required String webRid,
+    required String roomId,
+    required String guestUserId,
+    Future<String?>? guestCookieFuture,
+    String? authorizedCookie,
+    bool resolveIdentity = false,
+  }) async {
+    final String danmakuCookie;
     try {
-      var webInfo = await _getRoomDataByHtml(webRid);
-      return webInfo["userStore"]["odin"]["user_unique_id"].toString();
-    } catch (e) {
-      return generateRandomNumber(12).toString();
+      danmakuCookie =
+          authorizedCookie ?? await _readCookieProvider(danmakuCookieProvider);
+    } on CoreError {
+      if (resolveIdentity ||
+          (LiveRequestScope.currentCancelToken?.isCancelled ?? false)) {
+        rethrow;
+      }
+      // provider 的缺字段/过期错误也延迟到连接时报告，不阻断房间取流。
+      return DouyinDanmakuArgs(
+        webRid: webRid,
+        roomId: roomId,
+        userId: '',
+        cookie: '',
+        refresh: () => _getDanmakuArgs(
+          webRid: webRid,
+          roomId: roomId,
+          guestUserId: generateRandomNumber(12).toString(),
+          resolveIdentity: true,
+        ),
+      );
     }
+    var userId = guestUserId;
+    var resolvedRoomId = roomId;
+    final String connectionCookie;
+    if (danmakuCookie.isEmpty) {
+      connectionCookie = await (guestCookieFuture ?? _getGuestTtwid()) ?? '';
+    } else {
+      connectionCookie = danmakuCookie;
+      // 授权身份只在真正连接弹幕时解析，避免网页失败拖累取流或关注状态查询。
+      // 空 UID 是待解析标记，refresh 完成前不会交给 WebSocket。
+      userId = '';
+      if (resolveIdentity) {
+        if ((_parseCookie(danmakuCookie)['ttwid'] ?? '').isEmpty) {
+          throw CoreError('抖音弹幕授权缺少 ttwid，请到“账号管理”的“抖音直播”重新登录');
+        }
+        // 同一份授权 Cookie 同时用于身份解析与后续 WebSocket 握手。
+        // 不复用取流页面；两个授权可能关闭其中一路，或来自不同账号。
+        final webInfo = await _getRoomDataByHtml(
+          webRid,
+          requestCookie: danmakuCookie,
+        );
+        userId =
+            webInfo['userStore']?['odin']?['user_unique_id']?.toString() ?? '';
+        resolvedRoomId =
+            webInfo['roomStore']?['roomInfo']?['room']?['id_str']?.toString() ??
+            '';
+        if (!RegExp(r'^[1-9]\d*$').hasMatch(userId) ||
+            !RegExp(r'^[1-9]\d*$').hasMatch(resolvedRoomId)) {
+          throw CoreError('抖音弹幕授权身份解析失败，请到“账号管理”的“抖音直播”重新登录');
+        }
+      }
+    }
+
+    late final DouyinDanmakuArgs args;
+    args = DouyinDanmakuArgs(
+      webRid: webRid,
+      roomId: resolvedRoomId,
+      userId: userId,
+      cookie: connectionCookie,
+      refresh: () async {
+        // roomDetail 可能被小窗等调用方缓存；每次新连接检查当前授权。
+        final currentCookie = await _readCookieProvider(danmakuCookieProvider);
+        if (currentCookie == danmakuCookie &&
+            (currentCookie.isEmpty || resolveIdentity)) {
+          return args;
+        }
+        return _getDanmakuArgs(
+          webRid: webRid,
+          roomId: resolvedRoomId,
+          // 关闭授权后不能复用旧账号 UID；重新使用原有随机游客身份。
+          guestUserId: generateRandomNumber(12).toString(),
+          authorizedCookie: currentCookie,
+          resolveIdentity: true,
+        );
+      },
+    );
+    return args;
   }
 
   /// 进入直播间前需要先获取cookie
   /// - [webRid] 直播间RID
   Future<String> _getWebCookie(String webRid) async {
-    var headResp = await HttpClient.instance.head(
+    final Response headResp = await _getWithHeaders(
       "https://live.douyin.com/$webRid",
       header: headers,
+      method: 'HEAD',
     );
     var dyCookie = "";
     headResp.headers["set-cookie"]?.forEach((element) {
@@ -688,9 +959,15 @@ class DouyinSite implements LiveSite {
 
   /// 通过webRid获取直播间Web信息
   /// - [webRid] 直播间RID
-  Future<Map> _getRoomDataByHtml(String webRid) async {
-    var dyCookie = await _getWebCookie(webRid);
-    var result = await HttpClient.instance.getText(
+  Future<Map> _getRoomDataByHtml(
+    String webRid, {
+    String requestCookie = '',
+  }) async {
+    // 显式传入的取流/弹幕授权不可混入另一条路径或游客 HEAD 的 Cookie。
+    final dyCookie = requestCookie.isNotEmpty
+        ? requestCookie
+        : await _getWebCookie(webRid);
+    var result = await _getWithHeaders(
       "https://live.douyin.com/$webRid",
       queryParameters: {},
       header: {
@@ -699,6 +976,7 @@ class DouyinSite implements LiveSite {
         "Cookie": dyCookie,
         "User-Agent": kDefaultUserAgent,
       },
+      responseType: ResponseType.plain,
     );
 
     var renderData =
@@ -711,8 +989,14 @@ class DouyinSite implements LiveSite {
         .replaceAll('\\"', '"')
         .replaceAll(r"\\", r"\")
         .replaceAll(']\\n', "");
-    var renderDataJson = json.decode(str);
-    return renderDataJson["state"];
+    try {
+      final renderDataJson = json.decode(str);
+      final state = renderDataJson['state'];
+      if (state is Map) return state;
+    } catch (_) {
+      // FormatException 可能携带原始授权页面，禁止透传给调用方日志。
+    }
+    throw CoreError('抖音直播间网页解析失败，请稍后重试');
   }
 
   /// 通过webRid获取直播间Web信息
@@ -738,15 +1022,11 @@ class DouyinSite implements LiveSite {
         "browser_name": "Chrome",
         "browser_version": "125.0.0.0",
         "web_rid": webRid,
-        "msToken": "",
       },
     );
-    var requestUrl = DouyinSign.getAbogusUrl(uri.toString(), kDefaultUserAgent);
+    final requestUrl = _signRequestUrl(uri, requestHeader);
 
-    var result = await HttpClient.instance.getJson(
-      requestUrl,
-      header: requestHeader,
-    );
+    var result = await _getWithHeaders(requestUrl, header: requestHeader);
 
     if (result is! Map) {
       throw Exception("抖音接口返回格式异常");
@@ -758,7 +1038,7 @@ class DouyinSite implements LiveSite {
   /// 通过roomId获取直播间信息
   /// - [roomId] 直播间ID
   Future<Map> _getRoomDataByRoomId(String roomId) async {
-    var result = await HttpClient.instance.getJson(
+    var result = await _getWithHeaders(
       'https://webcast.amemv.com/webcast/room/reflow/info/',
       queryParameters: {
         "type_id": 0,
@@ -934,108 +1214,40 @@ class DouyinSite implements LiveSite {
     String keyword, {
     int page = 1,
   }) async {
-    String serverUrl = "https://www.douyin.com/aweme/v1/web/live/search/";
-    var uri = Uri.parse(serverUrl).replace(
-      scheme: "https",
-      port: 443,
-      queryParameters: {
-        "device_platform": "webapp",
-        "aid": "6383",
-        "channel": "channel_pc_web",
-        "search_channel": "aweme_live",
-        "keyword": keyword,
-        "search_source": "switch_tab",
-        "query_correct_type": "1",
-        "is_filter_search": "0",
-        "from_group_id": "",
-        "offset": ((page - 1) * 10).toString(),
-        "count": "10",
-        "pc_client_type": "1",
-        "version_code": "170400",
-        "version_name": "17.4.0",
-        "cookie_enabled": "true",
-        "screen_width": "1980",
-        "screen_height": "1080",
-        "browser_language": "zh-CN",
-        "browser_platform": "Win32",
-        "browser_name": "Edge",
-        "browser_version": "125.0.0.0",
-        "browser_online": "true",
-        "engine_name": "Blink",
-        "engine_version": "125.0.0.0",
-        "os_name": "Windows",
-        "os_version": "10",
-        "cpu_core_num": "12",
-        "device_memory": "8",
-        "platform": "PC",
-        "downlink": "10",
-        "effective_type": "4g",
-        "round_trip_time": "100",
-        "webid": "7382872326016435738",
-      },
-    );
-    //var requlestUrl = await getAbogusUrl(uri.toString());
-    var requlestUrl = uri.toString();
-    var headResp = await HttpClient.instance.head(
-      'https://live.douyin.com',
-      header: headers,
-    );
-    var dyCookie = "";
-    headResp.headers["set-cookie"]?.forEach((element) {
-      var cookie = element.split(";")[0];
-      if (cookie.contains("ttwid")) {
-        dyCookie += "$cookie;";
-      }
-      if (cookie.contains("__ac_nonce")) {
-        dyCookie += "$cookie;";
-      }
-    });
-
-    var result = await HttpClient.instance.getJson(
-      requlestUrl,
-      queryParameters: {},
-      header: {
-        "Authority": 'www.douyin.com',
-        'accept': 'application/json, text/plain, */*',
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        'cookie': dyCookie,
-        'priority': 'u=1, i',
-        'referer':
-            'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=live',
-        'sec-ch-ua':
-            '"Microsoft Edge";v="125", "Chromium";v="125", "Not.A/Brand";v="24"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'user-agent': kDefaultUserAgent,
-      },
-    );
-    if (result == "" || result == 'blocked') {
-      throw Exception("抖音直播搜索被限制，请稍后再试");
+    if (keyword.trim().isEmpty || page < 1) {
+      return LiveSearchRoomResult(hasMore: false, items: []);
     }
-    var items = <LiveRoomItem>[];
-    for (var item in result["data"] ?? []) {
-      var itemData = json.decode(item["lives"]["rawdata"].toString());
-      var roomItem = LiveRoomItem(
-        roomId: itemData["owner"]["web_rid"].toString(),
-        title: itemData["title"].toString(),
-        cover: itemData["cover"]["url_list"][0].toString(),
-        userName: itemData["owner"]["nickname"].toString(),
-        online: int.tryParse(itemData["stats"]["total_user"].toString()) ?? 0,
-      );
-      items.add(roomItem);
-    }
-    return LiveSearchRoomResult(hasMore: items.length >= 10, items: items);
+    return parseSearchRoomsResponse(
+      await _searchClient.search(keyword.trim(), anchors: false, page: page),
+    );
   }
+
+  /// 解析抖音 API 的直播间搜索响应。
+  LiveSearchRoomResult parseSearchRoomsResponse(dynamic response) =>
+      DouyinSearchClient.parseRooms(response);
+
+  /// 解析抖音 API 的主播搜索响应。
+  LiveSearchAnchorResult parseSearchAnchorsResponse(dynamic response) =>
+      DouyinSearchClient.parseAnchors(response);
 
   @override
   Future<LiveSearchAnchorResult> searchAnchors(
     String keyword, {
     int page = 1,
   }) async {
-    throw Exception("抖音暂不支持搜索主播，请直接搜索直播间");
+    if (keyword.trim().isEmpty || page < 1) {
+      return LiveSearchAnchorResult(hasMore: false, items: []);
+    }
+    try {
+      return parseSearchAnchorsResponse(
+        await _searchClient.search(keyword.trim(), anchors: true, page: page),
+      );
+    } on CoreError {
+      // 用户搜索受限时仍尝试直播搜索，按真实主播资料返回正在开播的结果。
+      return parseSearchAnchorsResponse(
+        await _searchClient.search(keyword.trim(), anchors: false, page: page),
+      );
+    }
   }
 
   @override

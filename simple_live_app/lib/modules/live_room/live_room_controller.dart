@@ -285,7 +285,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _reloadNativeRooms({bool refresh = false}) async {
+  Future<void> _reloadNativeRooms({
+    bool refresh = false,
+    bool refreshHistory = false,
+  }) async {
     if (refresh) await FollowService.instance.loadData(waitForStatus: true);
     if (_disposed) return;
     _nativeFollows = FollowService.instance.liveList
@@ -304,26 +307,29 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                       : '未知',
             })
         .toList();
-    final history = <Map<String, dynamic>>[];
-    for (final item in DBService.instance.getHistores().take(20)) {
-      final cached = _historyLiveStatus[item.id];
-      final status = cached == null ? null : await cached;
-      history.add({
-        'siteId': item.siteId,
-        'roomId': item.roomId,
-        'userName': item.userName,
-        'avatar': item.face,
-        'siteName': Sites.allSites[item.siteId]?.name ?? item.siteId,
-        'siteLogo': Sites.allSites[item.siteId]?.logo ?? '',
-        'status': status == null
-            ? null
-            : status
-                ? '直播中'
-                : '未开播',
-      });
+    // 历史仅在打开弹窗或主动刷新时读取，切房和关注变化不重排当前列表。
+    if (refreshHistory) {
+      final history = <Map<String, dynamic>>[];
+      for (final item in DBService.instance.getHistores().take(20)) {
+        final cached = _historyLiveStatus[item.id];
+        final status = cached == null ? null : await cached;
+        history.add({
+          'siteId': item.siteId,
+          'roomId': item.roomId,
+          'userName': item.userName,
+          'avatar': item.face,
+          'siteName': Sites.allSites[item.siteId]?.name ?? item.siteId,
+          'siteLogo': Sites.allSites[item.siteId]?.logo ?? '',
+          'status': status == null
+              ? null
+              : status
+                  ? '直播中'
+                  : '未开播',
+        });
+      }
+      if (_disposed) return;
+      _nativeHistory = history;
     }
-    if (_disposed) return;
-    _nativeHistory = history;
     syncNativePage();
   }
 
@@ -363,7 +369,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         }
       }
       await _historyLiveStatus.refresh(queries);
-      if (!_disposed) await _reloadNativeRooms();
+      // 刷新期间已经切房时，保留当前弹窗顺序，不让旧任务再重排历史。
+      if (_isPlaybackCurrent(generation)) {
+        await _reloadNativeRooms(refreshHistory: true);
+      }
     } catch (e) {
       Log.logPrint(e);
       if (!_disposed) _showToast('历史直播状态刷新失败');
@@ -475,7 +484,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                 (value['side'] == 'left' || value['side'] == 'right')
             ? value['side'] as String
             : null;
-        unawaited(_reloadNativeRooms().then((_) =>
+        unawaited(_reloadNativeRooms(refreshHistory: true).then((_) =>
             nativePlayer.showPlayerDialog(
                 'rooms', side == null ? <String, dynamic>{} : {'side': side})));
         return;
@@ -2457,7 +2466,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     );
 
     DBService.instance.addOrUpdateHistory(history);
-    unawaited(_reloadNativeRooms());
   }
 
   /// 关注用户

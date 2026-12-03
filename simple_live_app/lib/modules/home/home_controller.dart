@@ -49,8 +49,8 @@ class HomeController extends GetxController
     controller.scrollToTopOrRefresh();
   }
 
-  void toSearch() {
-    Get.toNamed(RoutePath.kSearch);
+  void toSearch({required String siteId}) {
+    Get.toNamed(RoutePath.kSearch, arguments: siteId);
   }
 
   @override

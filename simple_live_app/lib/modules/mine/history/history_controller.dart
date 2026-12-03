@@ -7,18 +7,23 @@ import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/services/db_service.dart';
 
 class HistoryController extends BasePageController<History> {
+  HistoryController({this.refreshOnChanges = true});
+
+  final bool refreshOnChanges;
   StreamSubscription<dynamic>? _historySubscription;
   Timer? _refreshTimer;
 
   @override
   void onInit() {
-    // 标签页会留在关注页中，观看直播、同步或删除后及时刷新本地记录。
-    _historySubscription = DBService.instance.historyBox.watch().listen((_) {
-      _refreshTimer ??= Timer(Duration.zero, () {
-        _refreshTimer = null;
-        if (!isClosed) refreshData();
+    // 关注页使用进入标签时的快照，观看或切换小窗不改变正在浏览的顺序。
+    if (refreshOnChanges) {
+      _historySubscription = DBService.instance.historyBox.watch().listen((_) {
+        _refreshTimer ??= Timer(Duration.zero, () {
+          _refreshTimer = null;
+          if (!isClosed) refreshData();
+        });
       });
-    });
+    }
     refreshData();
     super.onInit();
   }

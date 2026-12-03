@@ -25,6 +25,7 @@ class IndexedController extends GetxController {
   ]);
 
   void setIndex(int i) {
+    final changedPage = index.value != i;
     if (pages[i] is SizedBox) {
       switch (items[i].index) {
         case 0:
@@ -52,6 +53,9 @@ class IndexedController extends GetxController {
     }
 
     index.value = i;
+    if (changedPage && items[i].index == 1) {
+      Get.find<FollowUserController>().onPageSelected();
+    }
   }
 
   @override

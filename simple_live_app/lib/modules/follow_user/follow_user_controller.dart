@@ -47,8 +47,10 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   @override
   void onInit() {
-    historyController =
-        Get.put(HistoryController(), tag: _historyControllerTag);
+    historyController = Get.put(
+      HistoryController(refreshOnChanges: false),
+      tag: _historyControllerTag,
+    );
     onUpdatedIndexedStream = EventBus.instance.listen(
       EventBus.kBottomNavigationBarClicked,
       (index) {
@@ -120,8 +122,7 @@ class FollowUserController extends BasePageController<FollowUser> {
     } else if (_pendingScrollToTop != filter) {
       _pendingScrollToTop = null;
     }
-    filterMode.value = filter;
-    _updateSelectedList();
+    _selectFilter(filter);
     if (_pendingScrollToTop == filter) {
       this.scrollToTop();
     }
@@ -162,8 +163,23 @@ class FollowUserController extends BasePageController<FollowUser> {
     if (_pendingScrollToTop != filter) {
       cancelPendingScrollToTop();
     }
+    _selectFilter(filter);
+  }
+
+  void _selectFilter(FollowFilter filter) {
+    final enteringHistory =
+        filter == FollowFilter.history && !isHistorySelected;
     filterMode.value = filter;
     _updateSelectedList();
+    if (enteringHistory) {
+      unawaited(historyController.refreshData());
+    }
+  }
+
+  void onPageSelected() {
+    if (isHistorySelected) {
+      unawaited(historyController.refreshData());
+    }
   }
 
   void cancelPendingScrollToTop() {

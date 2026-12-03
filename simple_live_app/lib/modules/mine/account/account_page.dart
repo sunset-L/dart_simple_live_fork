@@ -86,9 +86,8 @@ class AccountPage extends GetView<AccountController> {
                 height: 36,
               ),
               title: const Text("抖音直播"),
-              subtitle: Text(DouyinAccountService.instance.hasCookie.value
-                  ? "已配置自定义 ttwid"
-                  : "自动获取访客 ttwid（无需登录）"),
+              subtitle:
+                  Text(DouyinAccountService.instance.authorizationSummary),
               trailing: const Icon(Icons.chevron_right),
               onTap: controller.douyinTap,
             ),
