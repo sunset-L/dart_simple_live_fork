@@ -99,6 +99,20 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                   ),
                 ),
                 AppStyle.divider,
+                SettingsAction(
+                  title: "悬浮窗权限",
+                  value: !_supported
+                      ? "当前设备不支持"
+                      : _permission == null
+                          ? "检查中"
+                          : _permission!
+                              ? "已授权"
+                              : "未授权",
+                  onTap: _supported
+                      ? () => _refreshPermission(request: true)
+                      : null,
+                ),
+                AppStyle.divider,
                 Obx(
                   () => SettingsSwitch(
                     title: "小窗接管新主播",
@@ -124,20 +138,6 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                       ),
                     ),
                   ),
-                ),
-                AppStyle.divider,
-                SettingsAction(
-                  title: "悬浮窗权限",
-                  value: !_supported
-                      ? "当前设备不支持"
-                      : _permission == null
-                          ? "检查中"
-                          : _permission!
-                              ? "已授权"
-                              : "未授权",
-                  onTap: _supported
-                      ? () => _refreshPermission(request: true)
-                      : null,
                 ),
                 AppStyle.divider,
                 Obx(

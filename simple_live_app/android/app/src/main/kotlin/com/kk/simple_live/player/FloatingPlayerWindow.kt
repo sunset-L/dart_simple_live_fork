@@ -109,15 +109,6 @@ class FloatingPlayerWindow(
         private const val EDGE_PADDING_DP = 6f
         private const val MAX_CORNER_RADIUS_DP = 16f
 
-        /**
-         * 底部最小间隙。
-         *
-         * 有些系统上报的底部 inset 是 0（手势导航下常见），
-         * 此时若只按 [EDGE_PADDING_DP] 摆位，小窗会压在手势条上。
-         * 用一个固定下限兜住，保证底部永远有一条缝。
-         */
-        private const val MIN_BOTTOM_GAP_DP = 24f
-
         /** 弹回边缘的动画时长 */
         private const val SNAP_ANIM_DURATION = 220L
 
@@ -1133,33 +1124,28 @@ class FloatingPlayerWindow(
     }
 
     /**
-     * 底部实际需要让出的高度（导航栏 / 手势条，如魅族小白条）。
+     * 底部只避让导航栏和现有边距，不把系统手势触控区当成画面遮挡。
      *
-     * 本窗口带 [WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS]，
-     * 系统**不会**替它避让系统栏，底部完全靠自己让位；只留 [EDGE_PADDING_DP]
-     * 那 6dp 的话，小白条会直接压在小窗画面上。
-     *
-     * 取值来源：
-     * - Android 11+：取 navigationBars 与 systemGestures 两类 inset 的较大者。
-     *   三键导航只报前者；全屏手势部分 ROM 只在后者里报底部手势区。
-     * - 更低版本：读 `navigation_bar_height` 资源（拿不到就当 0）。
-     * - 都取不到时退化为 [MIN_BOTTOM_GAP_DP] 的固定间距，
-     *   保证底部始终留出一条可见的缝，不会贴死屏幕物理边缘。
+     * Android 11+ 按导航栏当前可见的 bottom inset 计算：隐藏或移到侧边时
+     * 不再留出额外底部空白，也不强制保留 24dp 的下限。
+     * 旧系统用同一显示屏的真实尺寸与应用尺寸的垂直差估算底部装饰区域，
+     * 避免横屏侧边导航栏也套用竖屏 navigation_bar_height；旧接口可能仍
+     * 包含隐藏导航栏的稳定区域，因此仅作为方向感知的兼容估计。
      */
+    @Suppress("DEPRECATION")
     private fun bottomGap(): Int {
-        val fromSystem = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val insets = windowManager.currentWindowMetrics.windowInsets
-            max(
-                insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom,
-                insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures()).bottom
-            )
+        val navigationBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.windowInsets
+                .getInsets(WindowInsets.Type.navigationBars()).bottom
         } else {
-            val res = context.resources
-            val resId = res.getIdentifier("navigation_bar_height", "dimen", "android")
-            if (resId > 0) res.getDimensionPixelSize(resId) else 0
+            val display = windowManager.defaultDisplay
+            val realSize = Point()
+            val usableSize = Point()
+            display.getRealSize(realSize)
+            display.getSize(usableSize)
+            (realSize.y - usableSize.y).coerceAtLeast(0)
         }
-        val fixed = (MIN_BOTTOM_GAP_DP * density).toInt()
-        return max(fromSystem + edgePadding(), fixed)
+        return navigationBottom + edgePadding()
     }
 
     /** 屏幕可用尺寸（含系统栏区域，悬浮窗坐标以此为基准） */
