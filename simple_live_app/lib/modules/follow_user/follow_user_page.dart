@@ -389,10 +389,10 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
             if (grouped) ...[
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: AppStyle.edgeInsetsA12,
+                  padding: AppStyle.edgeInsetsH12,
                   child: Row(
                     children: [
-                      const Expanded(child: Divider()),
+                      const Expanded(child: Divider(height: 0)),
                       Padding(
                         padding: AppStyle.edgeInsetsH8,
                         child: Text(
@@ -400,7 +400,7 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
-                      const Expanded(child: Divider()),
+                      const Expanded(child: Divider(height: 0)),
                     ],
                   ),
                 ),
