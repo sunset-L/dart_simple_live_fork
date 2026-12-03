@@ -61,47 +61,48 @@ class FollowUserCard extends StatelessWidget {
                   children: [
                     _cover(cover.isNotEmpty ? cover : item.face, avatarUrl),
                     Positioned(
-                      right: 0,
-                      left: 0,
-                      bottom: 0,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
-                        ),
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.bottomCenter,
-                            end: Alignment.topCenter,
-                            colors: [Colors.black87, Colors.transparent],
+                      right: 6,
+                      left: 6,
+                      bottom: 6,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: status == 2 ? Colors.green : Colors.grey,
-                              ),
-                            ),
-                            AppStyle.hGap4,
-                            Flexible(
-                              child: Text(
-                                status == 2
-                                    ? duration
-                                    : LiveStatusBadge.getStatus(status),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.white,
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color:
+                                      status == 2 ? Colors.green : Colors.grey,
                                 ),
                               ),
-                            ),
-                          ],
+                              AppStyle.hGap4,
+                              Flexible(
+                                child: Text(
+                                  status == 2
+                                      ? duration
+                                      : LiveStatusBadge.getStatus(status),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -148,8 +149,7 @@ class FollowUserCard extends StatelessWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     iconSize: 16,
-                    color:
-                        followed ? Theme.of(context).colorScheme.primary : null,
+                    color: Colors.white,
                     icon: const Icon(Remix.heart_line),
                   ),
                 ],

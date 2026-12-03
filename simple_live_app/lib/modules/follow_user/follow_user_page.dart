@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart';
 import 'package:simple_live_app/modules/mine/history/history_page.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
@@ -350,45 +351,70 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
           ],
         );
       } else {
-        content = MasonryGridView.count(
+        final nonOfflineUsers = <FollowUser>[];
+        final offlineUsers = <FollowUser>[];
+        var hasLiveUsers = false;
+        if (widget.filter == FollowFilter.all) {
+          for (final item in users) {
+            final status = item.liveStatus.value;
+            if (status == 1) {
+              offlineUsers.add(item);
+            } else {
+              // 未知状态保留在上组，不归入明确未开播的列表。
+              nonOfflineUsers.add(item);
+            }
+            if (status == 2) hasLiveUsers = true;
+          }
+        }
+        final grouped = hasLiveUsers && offlineUsers.isNotEmpty;
+        final count = gridMode ? gridCount : widget.crossAxisCount;
+        final padding = gridMode
+            ? AppStyle.edgeInsetsA12
+            : EdgeInsets.only(
+                top: MediaQuery.paddingOf(context).top,
+                bottom: MediaQuery.paddingOf(context).bottom,
+              );
+        content = CustomScrollView(
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
-          crossAxisCount: gridMode ? gridCount : widget.crossAxisCount,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: gridMode ? 12 : 0,
-          padding: gridMode ? AppStyle.edgeInsetsA12 : null,
-          itemCount: users.length,
-          itemBuilder: (_, index) {
-            final item = users[index];
-            void onTap() => AppNavigator.toLiveRoomDetail(
-                  site: Sites.allSites[item.siteId]!,
-                  roomId: item.roomId,
-                );
-            final VoidCallback? onLongPress = GetPlatform.isAndroid
-                ? () => AppNavigator.toLiveRoomDetail(
-                      site: Sites.allSites[item.siteId]!,
-                      roomId: item.roomId,
-                      preferFloating: true,
-                    )
-                : null;
-            if (gridMode) {
-              return FollowUserCard(
-                key: ValueKey(item.id),
-                item: item,
-                followed: true,
-                onFollowPressed: () => widget.controller.removeItem(item),
-                onTap: onTap,
-                onLongPress: onLongPress,
-              );
-            }
-            return FollowUserItem(
-              key: ValueKey(item.id),
-              item: item,
-              onRemove: () => widget.controller.removeItem(item),
-              onTap: onTap,
-              onLongPress: onLongPress,
-            );
-          },
+          slivers: [
+            SliverPadding(
+              padding: grouped ? padding.copyWith(bottom: 0) : padding,
+              sliver: _buildUserGrid(
+                grouped ? nonOfflineUsers : users,
+                gridMode: gridMode,
+                crossAxisCount: count,
+              ),
+            ),
+            if (grouped) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: AppStyle.edgeInsetsA12,
+                  child: Row(
+                    children: [
+                      const Expanded(child: Divider()),
+                      Padding(
+                        padding: AppStyle.edgeInsetsH8,
+                        child: Text(
+                          '以下未开播',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const Expanded(child: Divider()),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: padding.copyWith(top: 0),
+                sliver: _buildUserGrid(
+                  offlineUsers,
+                  gridMode: gridMode,
+                  crossAxisCount: count,
+                ),
+              ),
+            ],
+          ],
         );
       }
       return RefreshIndicator(
@@ -399,5 +425,51 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
         child: content,
       );
     });
+  }
+
+  Widget _buildUserGrid(
+    List<FollowUser> users, {
+    required bool gridMode,
+    required int crossAxisCount,
+  }) {
+    return SliverMasonryGrid.count(
+      crossAxisCount: crossAxisCount,
+      crossAxisSpacing: 12,
+      mainAxisSpacing: gridMode ? 12 : 0,
+      childCount: users.length,
+      itemBuilder: (_, index) =>
+          _buildUserItem(users[index], gridMode: gridMode),
+    );
+  }
+
+  Widget _buildUserItem(FollowUser item, {required bool gridMode}) {
+    void onTap() => AppNavigator.toLiveRoomDetail(
+          site: Sites.allSites[item.siteId]!,
+          roomId: item.roomId,
+        );
+    final VoidCallback? onLongPress = GetPlatform.isAndroid
+        ? () => AppNavigator.toLiveRoomDetail(
+              site: Sites.allSites[item.siteId]!,
+              roomId: item.roomId,
+              preferFloating: true,
+            )
+        : null;
+    if (gridMode) {
+      return FollowUserCard(
+        key: ValueKey(item.id),
+        item: item,
+        followed: true,
+        onFollowPressed: () => widget.controller.removeItem(item),
+        onTap: onTap,
+        onLongPress: onLongPress,
+      );
+    }
+    return FollowUserItem(
+      key: ValueKey(item.id),
+      item: item,
+      onRemove: () => widget.controller.removeItem(item),
+      onTap: onTap,
+      onLongPress: onLongPress,
+    );
   }
 }
