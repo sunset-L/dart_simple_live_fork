@@ -61,19 +61,23 @@ class FollowUserCard extends StatelessWidget {
                   children: [
                     _cover(cover.isNotEmpty ? cover : item.face, avatarUrl),
                     Positioned(
-                      top: 6,
-                      left: 6,
+                      right: 0,
+                      left: 0,
+                      bottom: 0,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
+                          horizontal: 4,
+                          vertical: 8,
                         ),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(4),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [Colors.black87, Colors.transparent],
+                          ),
                         ),
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             Container(
                               width: 6,
@@ -84,46 +88,23 @@ class FollowUserCard extends StatelessWidget {
                               ),
                             ),
                             AppStyle.hGap4,
-                            Text(
-                              LiveStatusBadge.getStatus(status),
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.white,
+                            Flexible(
+                              child: Text(
+                                status == 2
+                                    ? duration
+                                    : LiveStatusBadge.getStatus(status),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    if (status == 2)
-                      Positioned(
-                        right: 0,
-                        left: 0,
-                        bottom: 0,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 8,
-                          ),
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.bottomCenter,
-                              end: Alignment.topCenter,
-                              colors: [Colors.black87, Colors.transparent],
-                            ),
-                          ),
-                          child: Text(
-                            duration,
-                            textAlign: TextAlign.right,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -137,7 +118,7 @@ class FollowUserCard extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: AppStyle.edgeInsetsH8.copyWith(bottom: 4),
+              padding: AppStyle.edgeInsetsH8.copyWith(bottom: 8),
               child: Row(
                 children: [
                   Image.asset(site.logo, width: 16, height: 16),
@@ -158,14 +139,18 @@ class FollowUserCard extends StatelessWidget {
                     tooltip: followed ? '取消关注' : '关注',
                     onPressed: onFollowPressed,
                     constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
+                      width: 24,
+                      height: 18,
                     ),
                     padding: EdgeInsets.zero,
-                    iconSize: 20,
+                    style: IconButton.styleFrom(
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    iconSize: 16,
                     color:
                         followed ? Theme.of(context).colorScheme.primary : null,
-                    icon: Icon(followed ? Remix.heart_fill : Remix.heart_line),
+                    icon: const Icon(Remix.heart_line),
                   ),
                 ],
               ),
@@ -232,10 +217,10 @@ String _liveDurationLabel(String? value) {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   if (start == null || start <= 0 || start > now) return '直播中';
   final elapsed = Duration(seconds: now - start);
-  if (elapsed.inMinutes == 0) return '开播了不足1分钟';
+  if (elapsed.inMinutes == 0) return '不足1分钟';
   final hours = elapsed.inHours;
   final minutes = elapsed.inMinutes.remainder(60);
   final hourText = hours > 0 ? '$hours小时' : '';
   final minuteText = minutes > 0 ? '$minutes分钟' : '';
-  return '开播了$hourText$minuteText';
+  return '$hourText$minuteText';
 }
