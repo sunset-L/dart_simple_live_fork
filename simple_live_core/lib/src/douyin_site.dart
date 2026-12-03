@@ -632,12 +632,12 @@ class DouyinSite implements LiveSite {
     }
     final result = await _searchClient.user(secUserId);
     final user = DouyinSearchClient.map(result['user']);
-    if (user.isEmpty) throw CoreError('未获取到主播资料，请在网页搜索中重新选择');
+    if (user.isEmpty) throw CoreError('未获取到主播资料，请重新搜索后重试');
     final live = DouyinSearchClient.room(user);
     final resolved = DouyinSearchClient.roomId(user, live);
     if (resolved.isNotEmpty) return getRoomDetail(roomId: resolved);
     if ('${user['live_status']}' == '1') {
-      throw CoreError('主播正在直播，但未获取到直播间地址，请在网页搜索中打开直播间');
+      throw CoreError('主播正在直播，但未获取到直播间地址，请重新搜索后重试');
     }
     return LiveRoomDetail(
       roomId: reference,
@@ -1222,10 +1222,11 @@ class DouyinSite implements LiveSite {
     );
   }
 
-  /// 也供 App 从官方网页接收真实搜索响应后复用同一套解析。
+  /// 解析抖音 API 的直播间搜索响应。
   LiveSearchRoomResult parseSearchRoomsResponse(dynamic response) =>
       DouyinSearchClient.parseRooms(response);
 
+  /// 解析抖音 API 的主播搜索响应。
   LiveSearchAnchorResult parseSearchAnchorsResponse(dynamic response) =>
       DouyinSearchClient.parseAnchors(response);
 
