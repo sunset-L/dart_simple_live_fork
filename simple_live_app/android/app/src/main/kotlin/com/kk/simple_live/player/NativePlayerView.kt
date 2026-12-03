@@ -171,11 +171,16 @@ class NativePlayerView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w != oldw || h != oldh) cancelGesture()
-        val wide = fullscreen && w > dp(560)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // 先确定工具显隐再测量，让加权间隔按本帧实际可见的工具分配剩余宽度。
+        // onSizeChanged 已在测量之后，此时隐藏工具会留下旧间隔，直到下次重测。
+        val wide = fullscreen && MeasureSpec.getSize(widthMeasureSpec) > dp(560)
         durationText.visibility = if (wide) VISIBLE else GONE
         info.visibility = if (wide) VISIBLE else GONE
-        danmakuSettings.visibility = VISIBLE
         lineChip.visibility = if (wide) VISIBLE else GONE
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun setupChip(chip: TextView, name: String, label: String, action: () -> Unit) {
@@ -220,9 +225,6 @@ class NativePlayerView(
         danmaku.visibility = if (value && data["danmakuEnabled"] == true) VISIBLE else GONE
         qualityChip.visibility = if (value) VISIBLE else GONE
         danmakuSettings.visibility = VISIBLE
-        info.visibility = if (value) VISIBLE else GONE
-        durationText.visibility = if (value) VISIBLE else GONE
-        lineChip.visibility = if (value) VISIBLE else GONE
         qualityChip.maxWidth = dp(if (value) 132 else 88)
         setSafeInsets(safeInsets[0], safeInsets[1], safeInsets[2], safeInsets[3])
         if (!value) { danmaku.clearAll(); clearSuperChat(); stopMetrics() }
