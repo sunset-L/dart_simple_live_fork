@@ -107,6 +107,9 @@ class FloatingPlayerWindow(
 
         /** 贴边 / 横向占满时与屏幕边缘保留的间隙 */
         private const val EDGE_PADDING_DP = 6f
+
+        /** 竖屏下系统未上报底部区域时，为手势条预留的总间距。 */
+        private const val MIN_PORTRAIT_BOTTOM_GAP_DP = 24f
         private const val MAX_CORNER_RADIUS_DP = 16f
 
         /** 弹回边缘的动画时长 */
@@ -1124,28 +1127,41 @@ class FloatingPlayerWindow(
     }
 
     /**
-     * 底部只避让导航栏和现有边距，不把系统手势触控区当成画面遮挡。
+     * 竖屏同时避让导航栏和底部系统手势区，兼容只通过手势区上报的小白条。
+     * 两者均未上报时保留竖屏兜底间距，避免部分 ROM 的手势条压住画面。
+     * 横屏仍只使用当前可见导航栏的底部 inset，不恢复手势区域或固定留白。
      *
-     * Android 11+ 按导航栏当前可见的 bottom inset 计算：隐藏或移到侧边时
-     * 不再留出额外底部空白，也不强制保留 24dp 的下限。
-     * 旧系统用同一显示屏的真实尺寸与应用尺寸的垂直差估算底部装饰区域，
-     * 避免横屏侧边导航栏也套用竖屏 navigation_bar_height；旧接口可能仍
-     * 包含隐藏导航栏的稳定区域，因此仅作为方向感知的兼容估计。
+     * 旧系统用同一显示屏的真实尺寸与应用尺寸的垂直差估算底部装饰区域；
+     * 该接口可能包含隐藏导航栏的稳定区域，仅作为方向感知的兼容估计。
      */
     @Suppress("DEPRECATION")
     private fun bottomGap(): Int {
-        val navigationBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            windowManager.currentWindowMetrics.windowInsets
-                .getInsets(WindowInsets.Type.navigationBars()).bottom
+        val portrait: Boolean
+        val bottomInset: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.currentWindowMetrics
+            portrait = metrics.bounds.height() >= metrics.bounds.width()
+            val insetTypes = if (portrait) {
+                WindowInsets.Type.navigationBars() or WindowInsets.Type.systemGestures()
+            } else {
+                WindowInsets.Type.navigationBars()
+            }
+            bottomInset = metrics.windowInsets.getInsets(insetTypes).bottom
         } else {
             val display = windowManager.defaultDisplay
             val realSize = Point()
             val usableSize = Point()
             display.getRealSize(realSize)
             display.getSize(usableSize)
-            (realSize.y - usableSize.y).coerceAtLeast(0)
+            portrait = realSize.y >= realSize.x
+            bottomInset = (realSize.y - usableSize.y).coerceAtLeast(0)
         }
-        return navigationBottom + edgePadding()
+        val gap = bottomInset + edgePadding()
+        return if (portrait && bottomInset == 0) {
+            max(gap, (MIN_PORTRAIT_BOTTOM_GAP_DP * density).roundToInt())
+        } else {
+            gap
+        }
     }
 
     /** 屏幕可用尺寸（含系统栏区域，悬浮窗坐标以此为基准） */
