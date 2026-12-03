@@ -1,7 +1,6 @@
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
@@ -11,15 +10,11 @@ import 'package:simple_live_app/widgets/shadow_card.dart';
 
 class FollowUserCard extends StatelessWidget {
   final FollowUser item;
-  final bool followed;
-  final VoidCallback? onFollowPressed;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
   const FollowUserCard({
     required this.item,
-    this.followed = true,
-    this.onFollowPressed,
     this.onTap,
     this.onLongPress,
     super.key,
@@ -135,22 +130,6 @@ class FollowUserCard extends StatelessWidget {
                         color: Colors.grey,
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: followed ? '取消关注' : '关注',
-                    onPressed: onFollowPressed,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 24,
-                      height: 18,
-                    ),
-                    padding: EdgeInsets.zero,
-                    style: IconButton.styleFrom(
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    iconSize: 16,
-                    color: Colors.white,
-                    icon: const Icon(Remix.heart_line),
                   ),
                 ],
               ),

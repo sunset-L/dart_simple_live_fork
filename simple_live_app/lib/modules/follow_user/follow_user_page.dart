@@ -144,7 +144,7 @@ class FollowUserPage extends GetView<FollowUserController> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: AppStyle.edgeInsetsL8,
+            padding: AppStyle.edgeInsetsL8.copyWith(bottom: 8),
             child: Row(
               children: [
                 Expanded(
@@ -432,13 +432,40 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
     required bool gridMode,
     required int crossAxisCount,
   }) {
-    return SliverMasonryGrid.count(
-      crossAxisCount: crossAxisCount,
-      crossAxisSpacing: 12,
-      mainAxisSpacing: gridMode ? 12 : 0,
-      childCount: users.length,
-      itemBuilder: (_, index) =>
-          _buildUserItem(users[index], gridMode: gridMode),
+    if (!gridMode) {
+      return SliverMasonryGrid.count(
+        crossAxisCount: crossAxisCount,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 0,
+        childCount: users.length,
+        itemBuilder: (_, index) =>
+            _buildUserItem(users[index], gridMode: false),
+      );
+    }
+
+    final rowCount = (users.length + crossAxisCount - 1) ~/ crossAxisCount;
+    return SliverList.builder(
+      itemCount: rowCount,
+      itemBuilder: (_, rowIndex) {
+        final firstIndex = rowIndex * crossAxisCount;
+        return Padding(
+          padding: EdgeInsets.only(bottom: rowIndex < rowCount - 1 ? 12 : 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var column = 0; column < crossAxisCount; column++) ...[
+                if (column > 0) AppStyle.hGap12,
+                Expanded(
+                  child: firstIndex + column < users.length
+                      ? _buildUserItem(users[firstIndex + column],
+                          gridMode: true)
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -458,8 +485,6 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
       return FollowUserCard(
         key: ValueKey(item.id),
         item: item,
-        followed: true,
-        onFollowPressed: () => widget.controller.removeItem(item),
         onTap: onTap,
         onLongPress: onLongPress,
       );
