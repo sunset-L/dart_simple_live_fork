@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -115,23 +117,31 @@ class FollowUserCard extends StatelessWidget {
             ),
             Padding(
               padding: AppStyle.edgeInsetsH8.copyWith(bottom: 8),
-              child: Row(
-                children: [
-                  Image.asset(site.logo, width: 16, height: 16),
-                  AppStyle.hGap4,
-                  Expanded(
-                    child: Text(
-                      userName.isNotEmpty ? userName : item.userName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        height: 1.4,
-                        fontSize: 12,
-                        color: Colors.grey,
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    WidgetSpan(
+                      alignment: ui.PlaceholderAlignment.middle,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Image.asset(site.logo, width: 16, height: 16),
                       ),
                     ),
-                  ),
-                ],
+                    TextSpan(
+                      text: userName.isNotEmpty ? userName : item.userName,
+                    ),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textHeightBehavior: const ui.TextHeightBehavior(
+                  leadingDistribution: ui.TextLeadingDistribution.even,
+                ),
+                style: const TextStyle(
+                  height: 1.4,
+                  fontSize: 12,
+                  color: Colors.grey,
+                ),
               ),
             ),
           ],
