@@ -130,28 +130,28 @@ class LiveStatusRoutes {
       Map<String, dynamic>? metadata;
       if (withProfile) {
         try {
-          metadata = await _profile(
-            site,
-            roomId,
-          ).timeout(const Duration(seconds: 20));
-          status = metadata['status'] as bool;
-          final avatar = (metadata['face'] as String).trim();
+          final profile = await site
+              .getRoomProfile(roomId: roomId)
+              .timeout(const Duration(seconds: 20));
+          status = profile.status;
+          final avatar = profile.userAvatar.trim();
           final uri = Uri.tryParse(
             avatar.startsWith('//') ? 'https:$avatar' : avatar,
           );
-          if (uri != null &&
-              {'http', 'https'}.contains(uri.scheme) &&
-              uri.host.isNotEmpty) {
-            metadata['face'] = uri.toString();
-          } else {
-            metadata.remove('face');
+          metadata = {
+            'status': profile.status,
+            if (uri != null &&
+                {'http', 'https'}.contains(uri.scheme) &&
+                uri.host.isNotEmpty)
+              'face': uri.toString(),
+            'title': profile.title,
+            'cover': profile.cover,
+            'online': profile.online,
+          };
+          if (_profiles.length >= 1000) {
+            _profiles.remove(_profiles.keys.first);
           }
-          if (metadata.containsKey('face')) {
-            if (_profiles.length >= 1000) {
-              _profiles.remove(_profiles.keys.first);
-            }
-            _profiles[key] = (data: metadata, time: DateTime.now());
-          }
+          _profiles[key] = (data: metadata, time: DateTime.now());
         } catch (_) {
           // Missing profile data must not turn a known live state into a failure.
           status = await site
@@ -169,29 +169,5 @@ class LiveStatusRoutes {
     } finally {
       _pending.remove(pendingKey);
     }
-  }
-
-  Future<Map<String, dynamic>> _profile(LiveSite site, String roomId) async {
-    if (site is BiliBiliSite) {
-      // Public room metadata avoids requesting danmaku credentials for cards.
-      final info = await site.getRoomInfo(roomId: roomId);
-      final room = info['room_info'];
-      final anchor = info['anchor_info']['base_info'];
-      return {
-        'status': int.tryParse(room['live_status'].toString()) == 1,
-        'face': anchor['face']?.toString() ?? '',
-        'title': room['title']?.toString() ?? '',
-        'cover': room['cover']?.toString() ?? '',
-        'online': int.tryParse(room['online'].toString()) ?? 0,
-      };
-    }
-    final detail = await site.getRoomDetail(roomId: roomId);
-    return {
-      'status': detail.status,
-      'face': detail.userAvatar,
-      'title': detail.title,
-      'cover': detail.cover,
-      'online': detail.online,
-    };
   }
 }
