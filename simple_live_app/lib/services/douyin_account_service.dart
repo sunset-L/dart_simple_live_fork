@@ -1,3 +1,4 @@
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
@@ -22,6 +23,21 @@ class DouyinAccountService extends GetxService {
   void setSite() {
     var site = (Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite);
     site.cookie = cookie;
+    site.searchCookieProvider = _readSearchCookie;
+  }
+
+  Future<String> _readSearchCookie() async {
+    try {
+      // Cookie 由系统 WebView 管理，不复制到取流配置，也不写入日志。
+      final cookies = await CookieManager.instance().getCookies(
+        url: WebUri('https://www.douyin.com/'),
+      );
+      return cookies
+          .map((cookie) => '${cookie.name}=${cookie.value}')
+          .join('; ');
+    } catch (_) {
+      return '';
+    }
   }
 
   void setCookie(String cookie) {

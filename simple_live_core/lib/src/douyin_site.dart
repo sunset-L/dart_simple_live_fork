@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
+import 'package:simple_live_core/src/douyin_search.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
 class DouyinSite implements LiveSite {
@@ -34,6 +35,15 @@ class DouyinSite implements LiveSite {
 
   /// 用户设置的访客 ttwid 覆盖值；留空时自动获取匿名 Cookie。
   String cookie = "";
+
+  /// 可选的网页登录态，仅用于搜索，不覆盖播放和弹幕使用的 ttwid。
+  Future<String> Function()? searchCookieProvider;
+
+  DouyinSearchClient get _searchClient => DouyinSearchClient(() async {
+    final searchCookie = await searchCookieProvider?.call() ?? '';
+    if (searchCookie.isNotEmpty) return searchCookie;
+    return (await getRequestHeaders())['cookie']?.toString() ?? '';
+  });
   String? _cachedGuestTtwid;
   DateTime? _guestTtwidFetchedAt;
   Future<String?>? _guestTtwidRequest;
@@ -458,6 +468,9 @@ class DouyinSite implements LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
+    if (roomId.startsWith(DouyinSearchClient.userRoomPrefix)) {
+      return _getRoomDetailBySearchUser(roomId);
+    }
     // 有两种roomId，一种是webRid，一种是roomId
     // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
     // roomId一般长度为19位，例如：7376429659866598196
@@ -470,6 +483,41 @@ class DouyinSite implements LiveSite {
     }
 
     return await getRoomDetailByRoomId(roomId);
+  }
+
+  /// 未开播主播以 sec_uid 定位用户资料，开播后再解析真正的房间号。
+  Future<LiveRoomDetail> _getRoomDetailBySearchUser(String reference) async {
+    final secUserId = reference.substring(
+      DouyinSearchClient.userRoomPrefix.length,
+    );
+    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(secUserId)) {
+      throw CoreError('无效的抖音主播标识');
+    }
+    final result = await _searchClient.user(secUserId);
+    final user = DouyinSearchClient.map(result['user']);
+    if (user.isEmpty) throw CoreError('未获取到主播资料，请在网页搜索中重新选择');
+    final live = DouyinSearchClient.room(user);
+    final resolved = DouyinSearchClient.roomId(user, live);
+    if (resolved.isNotEmpty) return getRoomDetail(roomId: resolved);
+    if ('${user['live_status']}' == '1') {
+      throw CoreError('主播正在直播，但未获取到直播间地址，请在网页搜索中打开直播间');
+    }
+    return LiveRoomDetail(
+      roomId: reference,
+      title: DouyinSearchClient.text(user['nickname']),
+      cover: '',
+      userName: DouyinSearchClient.text(user['nickname']),
+      userAvatar: DouyinSearchClient.image(
+        user['avatar_thumb'] ?? user['avatar_larger'],
+      ),
+      online: 0,
+      status: false,
+      url: 'https://www.douyin.com/user/$secUserId',
+      introduction: DouyinSearchClient.text(user['signature']),
+      notice: '',
+      danmakuData: null,
+      data: null,
+    );
   }
 
   /// 通过roomId获取直播间信息
@@ -934,108 +982,39 @@ class DouyinSite implements LiveSite {
     String keyword, {
     int page = 1,
   }) async {
-    String serverUrl = "https://www.douyin.com/aweme/v1/web/live/search/";
-    var uri = Uri.parse(serverUrl).replace(
-      scheme: "https",
-      port: 443,
-      queryParameters: {
-        "device_platform": "webapp",
-        "aid": "6383",
-        "channel": "channel_pc_web",
-        "search_channel": "aweme_live",
-        "keyword": keyword,
-        "search_source": "switch_tab",
-        "query_correct_type": "1",
-        "is_filter_search": "0",
-        "from_group_id": "",
-        "offset": ((page - 1) * 10).toString(),
-        "count": "10",
-        "pc_client_type": "1",
-        "version_code": "170400",
-        "version_name": "17.4.0",
-        "cookie_enabled": "true",
-        "screen_width": "1980",
-        "screen_height": "1080",
-        "browser_language": "zh-CN",
-        "browser_platform": "Win32",
-        "browser_name": "Edge",
-        "browser_version": "125.0.0.0",
-        "browser_online": "true",
-        "engine_name": "Blink",
-        "engine_version": "125.0.0.0",
-        "os_name": "Windows",
-        "os_version": "10",
-        "cpu_core_num": "12",
-        "device_memory": "8",
-        "platform": "PC",
-        "downlink": "10",
-        "effective_type": "4g",
-        "round_trip_time": "100",
-        "webid": "7382872326016435738",
-      },
-    );
-    //var requlestUrl = await getAbogusUrl(uri.toString());
-    var requlestUrl = uri.toString();
-    var headResp = await HttpClient.instance.head(
-      'https://live.douyin.com',
-      header: headers,
-    );
-    var dyCookie = "";
-    headResp.headers["set-cookie"]?.forEach((element) {
-      var cookie = element.split(";")[0];
-      if (cookie.contains("ttwid")) {
-        dyCookie += "$cookie;";
-      }
-      if (cookie.contains("__ac_nonce")) {
-        dyCookie += "$cookie;";
-      }
-    });
-
-    var result = await HttpClient.instance.getJson(
-      requlestUrl,
-      queryParameters: {},
-      header: {
-        "Authority": 'www.douyin.com',
-        'accept': 'application/json, text/plain, */*',
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        'cookie': dyCookie,
-        'priority': 'u=1, i',
-        'referer':
-            'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=live',
-        'sec-ch-ua':
-            '"Microsoft Edge";v="125", "Chromium";v="125", "Not.A/Brand";v="24"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'user-agent': kDefaultUserAgent,
-      },
-    );
-    if (result == "" || result == 'blocked') {
-      throw Exception("抖音直播搜索被限制，请稍后再试");
+    if (keyword.trim().isEmpty || page < 1) {
+      return LiveSearchRoomResult(hasMore: false, items: []);
     }
-    var items = <LiveRoomItem>[];
-    for (var item in result["data"] ?? []) {
-      var itemData = json.decode(item["lives"]["rawdata"].toString());
-      var roomItem = LiveRoomItem(
-        roomId: itemData["owner"]["web_rid"].toString(),
-        title: itemData["title"].toString(),
-        cover: itemData["cover"]["url_list"][0].toString(),
-        userName: itemData["owner"]["nickname"].toString(),
-        online: int.tryParse(itemData["stats"]["total_user"].toString()) ?? 0,
-      );
-      items.add(roomItem);
-    }
-    return LiveSearchRoomResult(hasMore: items.length >= 10, items: items);
+    return parseSearchRoomsResponse(
+      await _searchClient.search(keyword.trim(), anchors: false, page: page),
+    );
   }
+
+  /// 也供 App 从官方网页接收真实搜索响应后复用同一套解析。
+  LiveSearchRoomResult parseSearchRoomsResponse(dynamic response) =>
+      DouyinSearchClient.parseRooms(response);
+
+  LiveSearchAnchorResult parseSearchAnchorsResponse(dynamic response) =>
+      DouyinSearchClient.parseAnchors(response);
 
   @override
   Future<LiveSearchAnchorResult> searchAnchors(
     String keyword, {
     int page = 1,
   }) async {
-    throw Exception("抖音暂不支持搜索主播，请直接搜索直播间");
+    if (keyword.trim().isEmpty || page < 1) {
+      return LiveSearchAnchorResult(hasMore: false, items: []);
+    }
+    try {
+      return parseSearchAnchorsResponse(
+        await _searchClient.search(keyword.trim(), anchors: true, page: page),
+      );
+    } on CoreError {
+      // 用户搜索受限时仍尝试直播搜索，按真实主播资料返回正在开播的结果。
+      return parseSearchAnchorsResponse(
+        await _searchClient.search(keyword.trim(), anchors: false, page: page),
+      );
+    }
   }
 
   @override

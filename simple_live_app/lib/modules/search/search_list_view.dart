@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
@@ -22,75 +23,101 @@ class SearchListView extends StatelessWidget {
 
     var userRowCount = MediaQuery.of(context).size.width ~/ 500;
     if (userRowCount < 1) userRowCount = 1;
-    return KeepAliveWrapper(
-      child: Obx(
-        () => controller.searchMode.value == 0
-            ? PageGridView(
-                pageController: controller,
-                padding: AppStyle.edgeInsetsA12,
-                firstRefresh: false,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                crossAxisCount: roomRowCount,
-                showPageLoadding: true,
-                itemBuilder: (_, i) {
-                  var item = controller.list[i] as LiveRoomItem;
-                  return LiveRoomCard(controller.site, item);
-                },
-              )
-            : PageGridView(
-                crossAxisSpacing: 12,
-                crossAxisCount: userRowCount,
-                pageController: controller,
-                firstRefresh: true,
-                itemBuilder: (_, i) {
-                  var item = controller.list[i] as LiveAnchorItem;
+    final results = Obx(
+      () => controller.searchMode.value == 0
+          ? PageGridView(
+              pageController: controller,
+              padding: AppStyle.edgeInsetsA12,
+              firstRefresh: false,
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              crossAxisCount: roomRowCount,
+              showPageLoadding: true,
+              itemBuilder: (_, i) {
+                var item = controller.list[i] as LiveRoomItem;
+                return LiveRoomCard(controller.site, item);
+              },
+            )
+          : PageGridView(
+              crossAxisSpacing: 12,
+              crossAxisCount: userRowCount,
+              pageController: controller,
+              firstRefresh: tag != Constant.kDouyin,
+              showPageLoadding: tag == Constant.kDouyin,
+              itemBuilder: (_, i) {
+                var item = controller.list[i] as LiveAnchorItem;
 
-                  return ListTile(
-                    leading: NetImage(
-                      item.avatar,
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
-                    ),
-                    title: Text(item.userName),
-                    subtitle: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: item.liveStatus ? Colors.green : Colors.grey,
-                            borderRadius: AppStyle.radius12,
-                          ),
+                return ListTile(
+                  leading: NetImage(
+                    item.avatar,
+                    width: 48,
+                    height: 48,
+                    borderRadius: 24,
+                  ),
+                  title: Text(item.userName),
+                  subtitle: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: item.liveStatus ? Colors.green : Colors.grey,
+                          borderRadius: AppStyle.radius12,
                         ),
-                        AppStyle.hGap4,
-                        Text(
-                          item.liveStatus ? "直播中" : "未开播",
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.normal,
-                            color: item.liveStatus ? null : Colors.grey,
-                          ),
+                      ),
+                      AppStyle.hGap4,
+                      Text(
+                        item.liveStatus ? "直播中" : "未开播",
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.normal,
+                          color: item.liveStatus ? null : Colors.grey,
                         ),
-                      ],
-                    ),
-                    onLongPress: () => AppNavigator.toLiveRoomDetail(
+                      ),
+                    ],
+                  ),
+                  onLongPress: () => AppNavigator.toLiveRoomDetail(
+                    site: controller.site,
+                    roomId: item.roomId,
+                    preferFloating: true,
+                  ),
+                  onTap: () {
+                    AppNavigator.toLiveRoomDetail(
                       site: controller.site,
                       roomId: item.roomId,
-                      preferFloating: true,
-                    ),
-                    onTap: () {
-                      AppNavigator.toLiveRoomDetail(
-                        site: controller.site,
-                        roomId: item.roomId,
-                      );
-                    },
-                  );
-                },
-              ),
-      ),
+                    );
+                  },
+                );
+              },
+            ),
+    );
+    return KeepAliveWrapper(
+      child: tag == Constant.kDouyin
+          ? Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text('搜索受限时可使用官方网页登录或搜索',
+                            style: TextStyle(fontSize: 12)),
+                      ),
+                      Obx(() => TextButton.icon(
+                            onPressed: controller.openingWebSearch.value
+                                ? null
+                                : controller.openWebSearch,
+                            icon: const Icon(Icons.public, size: 18),
+                            label: const Text('网页搜索/授权'),
+                          )),
+                    ],
+                  ),
+                ),
+                Expanded(child: results),
+              ],
+            )
+          : results,
     );
   }
 }
