@@ -36,7 +36,10 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   final PageController filterPageController = PageController(keepPage: false);
   final filterUsers = <FollowFilter, List<FollowUser>>{}.obs;
-  final Map<FollowFilter, VoidCallback> _filterScrollActions = {};
+  final Map<FollowFilter,
+          ({VoidCallback scrollToTop, VoidCallback scrollToTopOrRefresh})>
+      _filterScrollActions = {};
+  FollowFilter? _pendingScrollToTop;
   FollowFilter? _targetFilter;
   int _pageTransition = 0;
 
@@ -111,9 +114,17 @@ class FollowUserController extends BasePageController<FollowUser> {
     pageEmpty.value = list.isEmpty;
   }
 
-  void setFilterMode(FollowFilter filter) {
+  void setFilterMode(FollowFilter filter, {bool scrollToTop = false}) {
+    if (scrollToTop) {
+      _pendingScrollToTop = filter;
+    } else if (_pendingScrollToTop != filter) {
+      _pendingScrollToTop = null;
+    }
     filterMode.value = filter;
     _updateSelectedList();
+    if (_pendingScrollToTop == filter) {
+      this.scrollToTop();
+    }
     if (!filterPageController.hasClients) {
       return;
     }
@@ -133,6 +144,9 @@ class FollowUserController extends BasePageController<FollowUser> {
       if (filterPageController.hasClients) {
         onFilterPageChanged(filterPageController.page!.round());
       }
+      if (_pendingScrollToTop == filter) {
+        this.scrollToTop();
+      }
     });
   }
 
@@ -145,11 +159,19 @@ class FollowUserController extends BasePageController<FollowUser> {
     if (_targetFilter != null && _targetFilter != filter) {
       return;
     }
+    if (_pendingScrollToTop != filter) {
+      cancelPendingScrollToTop();
+    }
     filterMode.value = filter;
     _updateSelectedList();
   }
 
+  void cancelPendingScrollToTop() {
+    _pendingScrollToTop = null;
+  }
+
   void onFilterDragStarted() {
+    cancelPendingScrollToTop();
     _pageTransition++;
     _targetFilter = null;
     if (filterPageController.hasClients) {
@@ -157,12 +179,46 @@ class FollowUserController extends BasePageController<FollowUser> {
     }
   }
 
-  void registerFilterScrollAction(FollowFilter filter, VoidCallback action) {
-    _filterScrollActions[filter] = action;
+  void registerFilterScrollAction(
+    FollowFilter filter,
+    VoidCallback action, {
+    required VoidCallback scrollToTop,
+  }) {
+    _filterScrollActions[filter] = (
+      scrollToTop: scrollToTop,
+      scrollToTopOrRefresh: action,
+    );
+    if (_pendingScrollToTop == filter) {
+      this.scrollToTop();
+    }
   }
 
   void unregisterFilterScrollAction(FollowFilter filter) {
     _filterScrollActions.remove(filter);
+  }
+
+  @override
+  void scrollToTop() {
+    final filter = filterMode.value;
+    _pendingScrollToTop = filter;
+    // 双击的第二次单击仍会切页；等本帧结束后再回顶，兼容尚未挂载的目标页。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (isClosed ||
+          filterMode.value != filter ||
+          _pendingScrollToTop != filter) {
+        return;
+      }
+      if (filter == FollowFilter.history) {
+        if (!historyController.scrollController.hasClients) return;
+        historyController.scrollToTop();
+      } else {
+        final action = _filterScrollActions[filter];
+        if (action == null) return;
+        action.scrollToTop();
+      }
+      _pendingScrollToTop = null;
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -179,7 +235,7 @@ class FollowUserController extends BasePageController<FollowUser> {
     }
     final action = _filterScrollActions[filterMode.value];
     if (action != null) {
-      action();
+      action.scrollToTopOrRefresh();
     } else {
       refreshData();
     }
@@ -209,6 +265,7 @@ class FollowUserController extends BasePageController<FollowUser> {
     onUpdatedIndexedStream?.cancel();
     onUpdatedListStream?.cancel();
     _filterScrollActions.clear();
+    _pendingScrollToTop = null;
     filterPageController.dispose();
     scrollController.dispose();
     easyRefreshController.dispose();

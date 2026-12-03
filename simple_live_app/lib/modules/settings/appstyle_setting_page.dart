@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class AppstyleSettingPage extends GetView<AppSettingsController> {
   const AppstyleSettingPage({Key? key}) : super(key: key);
@@ -11,7 +12,7 @@ class AppstyleSettingPage extends GetView<AppSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("外观设置"),
+        title: const ScrollToTopTitle(child: Text("外观设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -111,10 +112,10 @@ class AppstyleSettingPage extends GetView<AppSettingsController> {
                             () => Center(
                               child: Icon(
                                 Icons.check,
-                                color: controller.styleColor.value ==
-                                        e.toARGB32()
-                                    ? Colors.white
-                                    : Colors.transparent,
+                                color:
+                                    controller.styleColor.value == e.toARGB32()
+                                        ? Colors.white
+                                        : Colors.transparent,
                               ),
                             ),
                           ),
@@ -127,7 +128,7 @@ class AppstyleSettingPage extends GetView<AppSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }
 

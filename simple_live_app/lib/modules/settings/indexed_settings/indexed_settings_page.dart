@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/settings/indexed_settings/indexed_settings_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class IndexedSettingsPage extends GetView<IndexedSettingsController> {
   const IndexedSettingsPage({Key? key}) : super(key: key);
@@ -13,7 +14,7 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("主页设置"),
+        title: const ScrollToTopTitle(child: Text("主页设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -80,6 +81,6 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

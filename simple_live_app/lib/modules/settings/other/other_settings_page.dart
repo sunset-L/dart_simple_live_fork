@@ -9,6 +9,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/settings/other/other_settings_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class OtherSettingsPage extends GetView<OtherSettingsController> {
   const OtherSettingsPage({super.key});
@@ -17,7 +18,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("其他设置"),
+        title: const ScrollToTopTitle(child: Text("其他设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -128,6 +129,6 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

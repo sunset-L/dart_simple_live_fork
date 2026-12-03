@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class DebugLogPage extends StatelessWidget {
   const DebugLogPage({Key? key}) : super(key: key);
@@ -14,7 +15,7 @@ class DebugLogPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Log"),
+        title: const ScrollToTopTitle(child: Text("Log")),
         actions: [
           IconButton(
             onPressed: () async {
@@ -57,6 +58,6 @@ class DebugLogPage extends StatelessWidget {
           },
         ),
       ),
-    );
+    ).withScrollToTop();
   }
 }

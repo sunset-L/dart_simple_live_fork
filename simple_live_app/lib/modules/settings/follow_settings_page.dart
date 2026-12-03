@@ -7,6 +7,7 @@ import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'dart:io';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class FollowSettingsPage extends GetView<AppSettingsController> {
   const FollowSettingsPage({super.key});
@@ -15,7 +16,7 @@ class FollowSettingsPage extends GetView<AppSettingsController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("关注设置"),
+        title: const ScrollToTopTitle(child: Text("关注设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -74,7 +75,7 @@ class FollowSettingsPage extends GetView<AppSettingsController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 
   void setTimer(BuildContext context) async {

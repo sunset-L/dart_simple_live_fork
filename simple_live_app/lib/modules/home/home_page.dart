@@ -6,12 +6,14 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/home/home_controller.dart';
 import 'package:simple_live_app/modules/home/home_list_view.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class HomePage extends GetView<HomeController> {
   const HomePage({Key? key}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
+    final sites = Sites.supportSites;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 8,
@@ -22,9 +24,16 @@ class HomePage extends GetView<HomeController> {
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,
           tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
-              .map(
-                (e) => GestureDetector(
+          tabs: sites.map(
+            (e) {
+              final index = sites.indexOf(e);
+              final siteId = e.id;
+              return DoubleTapToTop(
+                onDoubleTap: () => controller.scrollToTop(
+                  index: index,
+                  siteId: siteId,
+                ),
+                child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onLongPress: e.id == Constant.kDouyu
                       ? AppSettingsController.instance.toggleDouyuReplayFilter
@@ -47,8 +56,9 @@ class HomePage extends GetView<HomeController> {
                     ),
                   ),
                 ),
-              )
-              .toList(),
+              );
+            },
+          ).toList(),
         ),
         actions: [
           IconButton(
@@ -59,7 +69,7 @@ class HomePage extends GetView<HomeController> {
       ),
       body: TabBarView(
         controller: controller.tabController,
-        children: Sites.supportSites
+        children: sites
             .map(
               (e) => HomeListView(
                 e.id,

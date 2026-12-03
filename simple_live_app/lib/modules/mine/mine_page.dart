@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:url_launcher/url_launcher_string.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class MinePage extends StatelessWidget {
   const MinePage({Key? key}) : super(key: key);
@@ -37,31 +38,16 @@ class MinePage extends StatelessWidget {
                 width: 56,
                 height: 56,
               ),
-              title: const Text(
-                "Simple Live",
-                style: TextStyle(height: 1.0),
+              title: ScrollToTopTitle(
+                onTap: _showAboutDialog,
+                child: const Text(
+                  "Simple Live",
+                  style: TextStyle(height: 1.0),
+                ),
               ),
               subtitle: const Text("简简单单看直播"),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Get.dialog(AboutDialog(
-                  applicationIcon: Image.asset(
-                    'assets/images/logo.png',
-                    width: 48,
-                    height: 48,
-                  ),
-                  applicationName: "Simple Live",
-                  applicationVersion: "简简单单看直播",
-                  applicationLegalese: "Ver ${Utils.packageInfo.version}",
-                  children: [
-                    AppStyle.vGap12,
-                    TextButton(
-                      onPressed: _showSupportDialog,
-                      child: const Text("想第一时间获取更新？想提出一些需求？点击这里"),
-                    ),
-                  ],
-                ));
-              },
+              onTap: _showAboutDialog,
             ),
             Divider(
               indent: 12,
@@ -245,7 +231,27 @@ class MinePage extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ).withScrollToTop();
+  }
+
+  void _showAboutDialog() {
+    Get.dialog(AboutDialog(
+      applicationIcon: Image.asset(
+        'assets/images/logo.png',
+        width: 48,
+        height: 48,
+      ),
+      applicationName: "Simple Live",
+      applicationVersion: "简简单单看直播",
+      applicationLegalese: "Ver ${Utils.packageInfo.version}",
+      children: [
+        AppStyle.vGap12,
+        TextButton(
+          onPressed: _showSupportDialog,
+          child: const Text("想第一时间获取更新？想提出一些需求？点击这里"),
+        ),
+      ],
+    ));
   }
 
   static const _rewardQrCodeAsset = 'assets/images/reward_qrcode.png';

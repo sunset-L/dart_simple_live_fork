@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/mine/parse/parse_controller.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class ParsePage extends GetView<ParseController> {
   const ParsePage({Key? key}) : super(key: key);
@@ -11,7 +12,7 @@ class ParsePage extends GetView<ParseController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("链接解析"),
+        title: const ScrollToTopTitle(child: Text("链接解析")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -112,7 +113,7 @@ https://webcast.amemv.com/webcast/reflow/xxxxx
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 
   Widget buildCard({required BuildContext context, required Widget child}) {

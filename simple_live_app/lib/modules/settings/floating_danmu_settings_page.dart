@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 /// 小窗弹幕设置
 ///
@@ -22,7 +23,7 @@ class FloatingDanmuSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("小窗弹幕设置"),
+        title: const ScrollToTopTitle(child: Text("小窗弹幕设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -30,7 +31,7 @@ class FloatingDanmuSettingsPage extends StatelessWidget {
           FloatingDanmuSettingsView(),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }
 

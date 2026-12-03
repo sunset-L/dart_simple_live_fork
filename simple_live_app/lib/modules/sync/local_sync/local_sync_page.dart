@@ -4,6 +4,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/sync/local_sync/local_sync_controller.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class LocalSyncPage extends GetView<LocalSyncController> {
   const LocalSyncPage({super.key});
@@ -12,7 +13,7 @@ class LocalSyncPage extends GetView<LocalSyncController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('局域网数据同步'),
+        title: const ScrollToTopTitle(child: Text('局域网数据同步')),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -103,6 +104,6 @@ class LocalSyncPage extends GetView<LocalSyncController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

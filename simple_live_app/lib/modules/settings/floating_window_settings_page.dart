@@ -10,6 +10,7 @@ import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class FloatingWindowSettingsPage extends StatefulWidget {
   const FloatingWindowSettingsPage({super.key});
@@ -74,7 +75,7 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
   Widget build(BuildContext context) {
     final settings = AppSettingsController.instance;
     return Scaffold(
-      appBar: AppBar(title: const Text("小窗设置")),
+      appBar: AppBar(title: const ScrollToTopTitle(child: Text("小窗设置"))),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
@@ -180,6 +181,6 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

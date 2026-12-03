@@ -214,14 +214,16 @@ class NativePlayerSheet(
         ViewCompat.getWindowInsetsController(this)?.hide(WindowInsetsCompat.Type.ime())
         input.clearFocus()
     }
-    fun header(title: String) {
+    fun header(title: String): TextView {
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(style.dp(if (side) 0 else 16), 0, style.dp(4), 0) }
         val close = NativeIcons.button(context, if (side) "back" else "close", "关闭") { dismiss() }.apply { setImageDrawable(NativeIcons.drawable(if (side) "back" else "close", style.foreground)) }
         if (side) row.addView(close, LinearLayout.LayoutParams(style.dp(48), style.dp(48)))
-        row.addView(style.text(title, 16f).apply { setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, -1, 1f))
+        val label = style.text(title, 16f).apply { setTypeface(null, Typeface.BOLD) }
+        row.addView(label, LinearLayout.LayoutParams(0, -1, 1f))
         if (!side) row.addView(close, LinearLayout.LayoutParams(style.dp(40), style.dp(48)))
         panel.addView(row, LinearLayout.LayoutParams(-1, style.dp(48)))
         panel.addView(style.line())
+        return label
     }
     fun enter() {
         panel.post {

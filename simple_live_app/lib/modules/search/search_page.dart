@@ -4,12 +4,14 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/search/search_controller.dart';
 import 'package:simple_live_app/modules/search/search_list_view.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class SearchPage extends GetView<AppSearchController> {
   const SearchPage({Key? key}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
+    final sites = Sites.supportSites;
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
@@ -65,24 +67,36 @@ class SearchPage extends GetView<AppSearchController> {
           controller: controller.tabController,
           padding: EdgeInsets.zero,
           tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
-              .map(
-                (e) => Tab(
-                  //text: e.name,
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        e.logo,
-                        width: 24,
-                      ),
-                      AppStyle.hGap8,
-                      Text(e.name),
-                    ],
+          tabs: sites.map(
+            (e) {
+              final index = sites.indexOf(e);
+              final siteId = e.id;
+              return DoubleTapToTop(
+                onDoubleTap: () => controller.scrollToTop(
+                  index: index,
+                  siteId: siteId,
+                ),
+                child: Padding(
+                  padding: AppStyle.edgeInsetsH20,
+                  child: Tab(
+                    //text: e.name,
+                    child: Row(
+                      children: [
+                        Image.asset(
+                          e.logo,
+                          width: 24,
+                        ),
+                        AppStyle.hGap8,
+                        Text(e.name),
+                      ],
+                    ),
                   ),
                 ),
-              )
-              .toList(),
-          labelPadding: AppStyle.edgeInsetsH20,
+              );
+            },
+          ).toList(),
+          labelPadding: EdgeInsets.zero,
+          indicatorPadding: AppStyle.edgeInsetsH20,
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,
         ),
@@ -90,7 +104,7 @@ class SearchPage extends GetView<AppSearchController> {
       body: TabBarView(
         physics: const NeverScrollableScrollPhysics(),
         controller: controller.tabController,
-        children: Sites.supportSites
+        children: sites
             .map((e) => SearchListView(
                       e.id,
                     )

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/settings/danmu_shield/danmu_shield_controller.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class DanmuShieldPage extends GetView<DanmuShieldController> {
   const DanmuShieldPage({Key? key}) : super(key: key);
@@ -10,7 +11,7 @@ class DanmuShieldPage extends GetView<DanmuShieldController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("弹幕屏蔽"),
+        title: const ScrollToTopTitle(child: Text("弹幕屏蔽")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -76,6 +77,6 @@ class DanmuShieldPage extends GetView<DanmuShieldController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }

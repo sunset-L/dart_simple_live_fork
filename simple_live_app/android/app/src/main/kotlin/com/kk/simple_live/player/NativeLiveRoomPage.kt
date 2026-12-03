@@ -518,13 +518,74 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         return row
     }
     private fun settingsAction(name: String) { when (name) { "heading", "chatGroup", "moreGroup", "countdown", "chatSize", "chatGap", "chatBubble", "showSC" -> Unit; "playerSettings", "danmakuSettings" -> showPanel(name); else -> onAction(name, null) } }
+    private fun enableDoubleTapToTop(view: View, onDoubleTap: () -> Unit) {
+        val configuration = ViewConfiguration.get(activity)
+        val touchSlop = configuration.scaledTouchSlop.toFloat()
+        val doubleTapSlop = configuration.scaledDoubleTapSlop.toFloat()
+        val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        var tapStarted = false
+        var downX = 0f; var downY = 0f
+        var lastTapUp = -1L
+        var lastTapX = 0f; var lastTapY = 0f
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    tapStarted = event.pointerCount == 1
+                    downX = event.rawX; downY = event.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX; val dy = event.rawY - downY
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                        tapStarted = false; lastTapUp = -1L
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                    tapStarted = false; lastTapUp = -1L
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = downX - lastTapX; val dy = downY - lastTapY
+                    val tapDx = event.rawX - downX; val tapDy = event.rawY - downY
+                    val isTap = tapStarted && event.eventTime - event.downTime < longPressTimeout &&
+                        tapDx * tapDx + tapDy * tapDy <= touchSlop * touchSlop
+                    val isDoubleTap = isTap && lastTapUp >= 0L &&
+                        event.downTime - lastTapUp in 0L..doubleTapTimeout &&
+                        dx * dx + dy * dy <= doubleTapSlop * doubleTapSlop
+                    if (isDoubleTap) onDoubleTap()
+                    lastTapUp = if (isTap && !isDoubleTap) event.eventTime else -1L
+                    lastTapX = downX; lastTapY = downY
+                    tapStarted = false
+                }
+            }
+            // 只旁听触摸，单击切换、长按及原有滑动事件继续交给 View。
+            false
+        }
+    }
+    private fun scrollListToTop(list: ListView) {
+        if (list.count == 0) return
+        list.smoothScrollBy(0, 0)
+        list.setSelectionFromTop(0, 0)
+    }
     private fun beginSheet(title: String, side: Boolean = fullscreen && width > height, leftSide: Boolean = false, panelWidth: Int = 320,
         heightPx: Int = ((height - safeTop) * .56).toInt(), header: Boolean = true): NativePlayerSheet {
         clearSheet()
         lateinit var popup: NativePlayerSheet
         popup = NativePlayerSheet(activity, style, side, leftSide, panelWidth, heightPx) { if (sheet === popup) clearSheet() }
         sheet = popup; popup.panel.setPadding(if (side && leftSide) safeLeft else 0, if (side) safeTop else 0, if (side && !leftSide) safeRight else 0, safeBottom)
-        if (header) popup.header(title)
+        if (header) {
+            val label = popup.header(title)
+            label.isClickable = true
+            enableDoubleTapToTop(label) {
+                if (sheet === popup) {
+                    for (i in 0 until popup.panel.childCount) {
+                        when (val content = popup.panel.getChildAt(i)) {
+                            is ListView -> scrollListToTop(content)
+                            is ScrollView -> content.smoothScrollTo(0, 0)
+                        }
+                    }
+                }
+            }
+        }
         addView(popup, LayoutParams(-1, -1)); requestLayout(); popup.enter(); return popup
     }
     private fun clearSheet() {
@@ -801,6 +862,16 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         var locked = data["roomListLocked"] != false
         val followTab = action("followTab", "\u5173\u6ce8") { pages.select(if (leftSide) 1 else 0) }
         val historyTab = action("history", "\u5386\u53f2") { pages.select(if (leftSide) 0 else 1) }
+        enableDoubleTapToTop(followTab) {
+            if (sheet === popup && pages.index == (if (leftSide) 1 else 0)) {
+                scrollListToTop(followList)
+            }
+        }
+        enableDoubleTapToTop(historyTab) {
+            if (sheet === popup && pages.index == (if (leftSide) 0 else 1)) {
+                scrollListToTop(historyList)
+            }
+        }
         val lock = NativeIcons.button(activity, if (locked) "lock" else "unlock", "\u5207\u623f\u540e\u4fdd\u6301\u9762\u677f") {
             locked = !locked
             onAction("roomListLocked", locked)

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 import 'package:flutter_easyrefresh/easy_refresh.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -106,7 +107,10 @@ class BasePageController<T> extends BaseController {
     return [];
   }
 
+  void scrollToTop() => scrollControllerToTop(scrollController);
+
   void scrollToTopOrRefresh() {
+    if (!scrollController.hasClients) return;
     if (scrollController.offset > 0) {
       scrollController.animateTo(
         0,

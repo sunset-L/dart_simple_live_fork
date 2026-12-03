@@ -4,6 +4,7 @@ import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/sync/local_sync/device/sync_device_controller.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class SyncDevicePage extends GetView<SyncDeviceController> {
   const SyncDevicePage({super.key});
@@ -12,7 +13,7 @@ class SyncDevicePage extends GetView<SyncDeviceController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("同步"),
+        title: const ScrollToTopTitle(child: Text("同步")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
@@ -78,7 +79,7 @@ class SyncDevicePage extends GetView<SyncDeviceController> {
           ),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 
   Widget buildIcon() {

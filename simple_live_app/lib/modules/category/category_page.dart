@@ -6,12 +6,14 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/category/category_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_view.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class CategoryPage extends GetView<CategoryController> {
   const CategoryPage({Key? key}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
+    final sites = Sites.supportSites;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 8,
@@ -19,9 +21,16 @@ class CategoryPage extends GetView<CategoryController> {
           controller: controller.tabController,
           padding: EdgeInsets.zero,
           tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
-              .map(
-                (e) => GestureDetector(
+          tabs: sites.map(
+            (e) {
+              final index = sites.indexOf(e);
+              final siteId = e.id;
+              return DoubleTapToTop(
+                onDoubleTap: () => controller.scrollToTop(
+                  index: index,
+                  siteId: siteId,
+                ),
+                child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onLongPress: e.id == Constant.kDouyu
                       ? AppSettingsController.instance.toggleDouyuReplayFilter
@@ -43,8 +52,9 @@ class CategoryPage extends GetView<CategoryController> {
                     ),
                   ),
                 ),
-              )
-              .toList(),
+              );
+            },
+          ).toList(),
           labelPadding: EdgeInsets.zero,
           indicatorPadding: AppStyle.edgeInsetsH20,
           isScrollable: true,
@@ -53,7 +63,7 @@ class CategoryPage extends GetView<CategoryController> {
       ),
       body: TabBarView(
         controller: controller.tabController,
-        children: Sites.supportSites
+        children: sites
             .map(
               (e) => CategoryListView(
                 e.id,

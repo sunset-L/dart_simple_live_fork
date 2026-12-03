@@ -6,6 +6,7 @@ import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
+import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class DanmuSettingsPage extends StatelessWidget {
   const DanmuSettingsPage({Key? key}) : super(key: key);
@@ -14,7 +15,7 @@ class DanmuSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("弹幕设置"),
+        title: const ScrollToTopTitle(child: Text("弹幕设置")),
       ),
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
@@ -22,7 +23,7 @@ class DanmuSettingsPage extends StatelessWidget {
           DanmuSettingsView(),
         ],
       ),
-    );
+    ).withScrollToTop();
   }
 }
 
