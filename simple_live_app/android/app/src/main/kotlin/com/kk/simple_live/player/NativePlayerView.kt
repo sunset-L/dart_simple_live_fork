@@ -51,6 +51,7 @@ class NativePlayerView(
     private val durationText = TextView(activity)
     private val qualityChip = TextView(activity)
     private val lineChip = TextView(activity)
+    private val lineButton = icon("line", "选择线路") { showLines() }
     private val danmakuSettings = icon("danmakuSettings", "弹幕设置") { onShowPanel("danmakuSettings") }
     private val info = icon("info", "播放信息") { showMetrics() }
     private var safeInsets = intArrayOf(0, 0, 0, 0)
@@ -151,6 +152,7 @@ class NativePlayerView(
         setupChip(lineChip, "line", "线路") { showLines() }
         bottomBar.addView(qualityChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(4) })
         bottomBar.addView(lineChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(8) })
+        bottomBar.addView(lineButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         bottomBar.addView(expand, LinearLayout.LayoutParams(dp(44), dp(44)))
         addView(bottomBar, LayoutParams(-1, dp(48), Gravity.BOTTOM))
         addView(lock, LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dp(12) })
@@ -175,7 +177,13 @@ class NativePlayerView(
         durationText.visibility = if (wide) VISIBLE else GONE
         info.visibility = if (wide) VISIBLE else GONE
         danmakuSettings.visibility = VISIBLE
+        updateLineControls()
+    }
+
+    private fun updateLineControls() {
+        val wide = fullscreen && width > dp(560)
         lineChip.visibility = if (wide) VISIBLE else GONE
+        lineButton.visibility = if (wide) GONE else VISIBLE
     }
 
     private fun setupChip(chip: TextView, name: String, label: String, action: () -> Unit) {
@@ -222,7 +230,7 @@ class NativePlayerView(
         danmakuSettings.visibility = VISIBLE
         info.visibility = if (value) VISIBLE else GONE
         durationText.visibility = if (value) VISIBLE else GONE
-        lineChip.visibility = if (value) VISIBLE else GONE
+        updateLineControls()
         qualityChip.maxWidth = dp(if (value) 132 else 88)
         setSafeInsets(safeInsets[0], safeInsets[1], safeInsets[2], safeInsets[3])
         if (!value) { danmaku.clearAll(); clearSuperChat(); stopMetrics() }

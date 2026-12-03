@@ -810,7 +810,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         popup.panel.addView(ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     private fun showMore() {
-        val entries = mutableListOf(Triple("quality", "清晰度", "quality"), Triple("line", "线路", "line"), Triple("aspect", "画面尺寸", "playerSettings"))
+        val entries = mutableListOf(Triple("quality", "清晰度", "quality"), Triple("aspect", "画面尺寸", "playerSettings"))
         entries.addAll(listOf(Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "分享直播间", "share"), Triple("link", "复制链接", "copyRoom"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
         val columns = ((minOf(width, dp(600)) - dp(16)) / dp(76)).coerceAtLeast(2); val rows = (entries.size + columns - 1) / columns
         val popup = beginSheet("更多操作", side = false, heightPx = dp(56 + rows * 84 + 16) + safeBottom)
@@ -819,7 +819,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             val cell = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
             cell.addView(ImageView(activity).apply { setPadding(dp(12), dp(12), dp(12), dp(12)); setImageDrawable(NativeIcons.drawable(icon, style.foreground)); background = NativeIcons.background(0x199E9E9E, dp(12).toFloat()) }, LinearLayout.LayoutParams(dp(42), dp(42)))
             cell.addView(style.text(label, 12f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, dp(28)))
-            style.click(cell) { popup.dismiss(); postDelayed({ if (disposed || sheet != null) return@postDelayed; if (key in listOf("quality", "line", "playerSettings", "metrics")) showPanel(key) else onAction(key, null) }, 210) }
+            style.click(cell) { popup.dismiss(); postDelayed({ if (disposed || sheet != null) return@postDelayed; if (key in listOf("quality", "playerSettings", "metrics")) showPanel(key) else onAction(key, null) }, 210) }
             grid.addView(cell, GridLayout.LayoutParams().apply { width = 0; height = dp(84); columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) })
         }; popup.panel.addView(grid)
     }
