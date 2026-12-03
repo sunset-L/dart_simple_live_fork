@@ -154,8 +154,8 @@ class NativePlayerView(
         bottomBar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         setupChip(qualityChip, "quality", "画质") { showQuality() }
         setupChip(lineChip, "line", "线路") { showLines() }
-        bottomBar.addView(qualityChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(4) })
-        bottomBar.addView(lineChip, LinearLayout.LayoutParams(-2, dp(32)).apply { rightMargin = dp(8) })
+        bottomBar.addView(qualityChip, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(4) })
+        bottomBar.addView(lineChip, LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(8) })
         bottomBar.addView(lineButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         bottomBar.addView(expand, LinearLayout.LayoutParams(dp(44), dp(44)))
         addView(bottomBar, LayoutParams(-1, dp(48), Gravity.BOTTOM))
@@ -191,13 +191,15 @@ class NativePlayerView(
     }
 
     private fun setupChip(chip: TextView, name: String, label: String, action: () -> Unit) {
-        chip.text = label; chip.contentDescription = label; chip.textSize = 12f
+        chip.text = label; chip.contentDescription = label; chip.textSize = 14f
         chip.maxLines = 1; chip.ellipsize = TextUtils.TruncateAt.END; chip.gravity = Gravity.CENTER
         chip.setTextColor(Color.WHITE); chip.setPadding(dp(8), 0, dp(8), 0)
         val image = NativeIcons.drawable(name)
-        image.setBounds(0, 0, dp(18), dp(18))
+        image.setBounds(0, 0, dp(22), dp(22))
         chip.setCompoundDrawables(image, null, null, null); chip.compoundDrawablePadding = dp(4)
-        chip.background = NativeIcons.background(0x55FFFFFF, dp(8).toFloat())
+        chip.background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x229E9E9E), null,
+            NativeIcons.background(Color.WHITE, dp(8).toFloat()))
         chip.setOnClickListener { action(); scheduleHide() }
     }
 
