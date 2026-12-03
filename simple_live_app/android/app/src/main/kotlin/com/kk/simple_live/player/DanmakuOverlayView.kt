@@ -72,7 +72,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         textAlign = Paint.Align.LEFT
         strokeJoin = Paint.Join.ROUND
-        color = Color.BLACK
+        color = Color.rgb(66, 66, 66)
     }
 
     // ------------------------------------------------------------------ 样式参数
