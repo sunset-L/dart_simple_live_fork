@@ -522,6 +522,26 @@ class HuyaSite implements LiveSite {
   }
 
   @override
+  Future<LiveRoomProfile> getRoomProfile({required String roomId}) async {
+    final roomInfo = await _getRoomInfo(roomId);
+    final room = roomInfo["roomInfo"] as Map;
+    final liveInfo = room["tLiveInfo"] as Map? ?? const {};
+    final profileInfo = room["tProfileInfo"] as Map? ?? const {};
+    final introduction = liveInfo["sIntroduction"]?.toString() ?? '';
+    // 不读取 tLiveStreamInfo 或解码 liveLineUrl，兼容未开播时缺失流资料。
+    return LiveRoomProfile(
+      status: room["eLiveStatus"] == 2,
+      cover: liveInfo["sScreenshot"]?.toString() ?? '',
+      title: introduction.isNotEmpty
+          ? introduction
+          : liveInfo["sRoomName"]?.toString() ?? '',
+      userName: profileInfo["sNick"]?.toString() ?? '',
+      userAvatar: profileInfo["sAvatar180"]?.toString() ?? '',
+      online: int.tryParse(liveInfo["lTotalCount"].toString()) ?? 0,
+    );
+  }
+
+  @override
   Future<bool> getLiveStatus({required String roomId}) async {
     var roomInfo = await _getRoomInfo(roomId);
     return roomInfo["roomInfo"]["eLiveStatus"] == 2;

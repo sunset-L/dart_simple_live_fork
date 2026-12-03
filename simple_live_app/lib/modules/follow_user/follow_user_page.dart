@@ -6,11 +6,13 @@ import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart';
 import 'package:simple_live_app/modules/mine/history/history_page.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/filter_button.dart';
+import 'package:simple_live_app/widgets/follow_user_card.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
 import 'package:simple_live_app/widgets/status/app_empty_widget.dart';
@@ -39,10 +41,11 @@ class FollowUserPage extends GetView<FollowUserController> {
                 label: const Text("清空"),
               );
             }
-            return PopupMenuButton(
+            final gridMode = controller.gridMode.value;
+            return PopupMenuButton<int>(
               itemBuilder: (context) {
-                return const [
-                  PopupMenuItem(
+                return [
+                  const PopupMenuItem(
                     value: 0,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -53,7 +56,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 1,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -64,7 +67,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 2,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -75,7 +78,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                       ],
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 3,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -83,6 +86,17 @@ class FollowUserPage extends GetView<FollowUserController> {
                         Icon(Remix.file_text_line),
                         AppStyle.hGap12,
                         Text("导入文本"),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 4,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(gridMode ? Icons.view_list : Icons.grid_view),
+                        AppStyle.hGap12,
+                        Text(gridMode ? '切换单栏' : '切换双栏'),
                       ],
                     ),
                   ),
@@ -97,6 +111,8 @@ class FollowUserPage extends GetView<FollowUserController> {
                   FollowService.instance.exportText();
                 } else if (value == 3) {
                   FollowService.instance.inputText();
+                } else if (value == 4) {
+                  controller.toggleGridMode();
                 }
               },
             );
@@ -128,7 +144,7 @@ class FollowUserPage extends GetView<FollowUserController> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: AppStyle.edgeInsetsL8,
+            padding: AppStyle.edgeInsetsL8.copyWith(bottom: 8),
             child: Row(
               children: [
                 Expanded(
@@ -307,6 +323,9 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Obx(() {
+      final gridMode = widget.controller.gridMode.value;
+      var gridCount = MediaQuery.of(context).size.width ~/ 200;
+      if (gridCount < 2) gridCount = 2;
       final users = widget.controller.usersForFilter(widget.filter);
       final hasError = widget.controller.pageError.value;
       final loading = widget.controller.pageLoadding.value;
@@ -332,31 +351,70 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
           ],
         );
       } else {
-        content = MasonryGridView.count(
+        final nonOfflineUsers = <FollowUser>[];
+        final offlineUsers = <FollowUser>[];
+        var hasLiveUsers = false;
+        if (widget.filter == FollowFilter.all) {
+          for (final item in users) {
+            final status = item.liveStatus.value;
+            if (status == 1) {
+              offlineUsers.add(item);
+            } else {
+              // 未知状态保留在上组，不归入明确未开播的列表。
+              nonOfflineUsers.add(item);
+            }
+            if (status == 2) hasLiveUsers = true;
+          }
+        }
+        final grouped = hasLiveUsers && offlineUsers.isNotEmpty;
+        final count = gridMode ? gridCount : widget.crossAxisCount;
+        final padding = gridMode
+            ? AppStyle.edgeInsetsA12
+            : EdgeInsets.only(
+                top: MediaQuery.paddingOf(context).top,
+                bottom: MediaQuery.paddingOf(context).bottom,
+              );
+        content = CustomScrollView(
           controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
-          crossAxisCount: widget.crossAxisCount,
-          crossAxisSpacing: 12,
-          itemCount: users.length,
-          itemBuilder: (_, index) {
-            final item = users[index];
-            return FollowUserItem(
-              key: ValueKey(item.id),
-              item: item,
-              onRemove: () => widget.controller.removeItem(item),
-              onTap: () => AppNavigator.toLiveRoomDetail(
-                site: Sites.allSites[item.siteId]!,
-                roomId: item.roomId,
+          slivers: [
+            SliverPadding(
+              padding: grouped ? padding.copyWith(bottom: 0) : padding,
+              sliver: _buildUserGrid(
+                grouped ? nonOfflineUsers : users,
+                gridMode: gridMode,
+                crossAxisCount: count,
               ),
-              onLongPress: GetPlatform.isAndroid
-                  ? () => AppNavigator.toLiveRoomDetail(
-                        site: Sites.allSites[item.siteId]!,
-                        roomId: item.roomId,
-                        preferFloating: true,
-                      )
-                  : null,
-            );
-          },
+            ),
+            if (grouped) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: AppStyle.edgeInsetsA12,
+                  child: Row(
+                    children: [
+                      const Expanded(child: Divider()),
+                      Padding(
+                        padding: AppStyle.edgeInsetsH8,
+                        child: Text(
+                          '以下未开播',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const Expanded(child: Divider()),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: padding.copyWith(top: 0),
+                sliver: _buildUserGrid(
+                  offlineUsers,
+                  gridMode: gridMode,
+                  crossAxisCount: count,
+                ),
+              ),
+            ],
+          ],
         );
       }
       return RefreshIndicator(
@@ -367,5 +425,76 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
         child: content,
       );
     });
+  }
+
+  Widget _buildUserGrid(
+    List<FollowUser> users, {
+    required bool gridMode,
+    required int crossAxisCount,
+  }) {
+    if (!gridMode) {
+      return SliverMasonryGrid.count(
+        crossAxisCount: crossAxisCount,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 0,
+        childCount: users.length,
+        itemBuilder: (_, index) =>
+            _buildUserItem(users[index], gridMode: false),
+      );
+    }
+
+    final rowCount = (users.length + crossAxisCount - 1) ~/ crossAxisCount;
+    return SliverList.builder(
+      itemCount: rowCount,
+      itemBuilder: (_, rowIndex) {
+        final firstIndex = rowIndex * crossAxisCount;
+        return Padding(
+          padding: EdgeInsets.only(bottom: rowIndex < rowCount - 1 ? 12 : 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var column = 0; column < crossAxisCount; column++) ...[
+                if (column > 0) AppStyle.hGap12,
+                Expanded(
+                  child: firstIndex + column < users.length
+                      ? _buildUserItem(users[firstIndex + column],
+                          gridMode: true)
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildUserItem(FollowUser item, {required bool gridMode}) {
+    void onTap() => AppNavigator.toLiveRoomDetail(
+          site: Sites.allSites[item.siteId]!,
+          roomId: item.roomId,
+        );
+    final VoidCallback? onLongPress = GetPlatform.isAndroid
+        ? () => AppNavigator.toLiveRoomDetail(
+              site: Sites.allSites[item.siteId]!,
+              roomId: item.roomId,
+              preferFloating: true,
+            )
+        : null;
+    if (gridMode) {
+      return FollowUserCard(
+        key: ValueKey(item.id),
+        item: item,
+        onTap: onTap,
+        onLongPress: onLongPress,
+      );
+    }
+    return FollowUserItem(
+      key: ValueKey(item.id),
+      item: item,
+      onRemove: () => widget.controller.removeItem(item),
+      onTap: onTap,
+      onLongPress: onLongPress,
+    );
   }
 }

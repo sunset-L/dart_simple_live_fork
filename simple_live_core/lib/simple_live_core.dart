@@ -19,6 +19,7 @@ export 'src/model/live_category_result.dart';
 export 'src/model/live_category.dart';
 export 'src/model/live_play_quality.dart';
 export 'src/model/live_room_detail.dart';
+export 'src/model/live_room_profile.dart';
 export 'src/model/live_room_item.dart';
 export 'src/model/live_search_result.dart';
 export 'src/model/live_anchor_item.dart';

@@ -5,6 +5,7 @@ import '../model/live_category_result.dart';
 import '../model/live_message.dart';
 import '../model/live_play_url.dart';
 import '../model/live_room_detail.dart';
+import '../model/live_room_profile.dart';
 import '../model/live_search_result.dart';
 
 import '../model/live_category.dart';
@@ -63,6 +64,11 @@ class LiveSite {
       userAvatar: '',
       userName: '',
     ));
+  }
+
+  /// 读取房间展示资料；平台可覆盖此方法以跳过播放相关请求。
+  Future<LiveRoomProfile> getRoomProfile({required String roomId}) async {
+    return LiveRoomProfile.fromDetail(await getRoomDetail(roomId: roomId));
   }
 
   /// 读取房间清晰度

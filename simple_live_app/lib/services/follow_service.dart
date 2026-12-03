@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/event_bus.dart';
@@ -36,6 +37,10 @@ class FollowService extends GetxService {
 
   /// 是否正在更新
   var updating = false.obs;
+
+  /// 仅在本次会话缓存房间资料，不改动已保存关注的 Hive 格式。
+  final roomProfiles = <String, LiveRoomProfile>{}.obs;
+  bool _disposed = false;
 
   Future<void>? _statusUpdate;
   final _scheduledStatusUsers = Set<FollowUser>.identity();
@@ -104,6 +109,8 @@ class FollowService extends GetxService {
     bool waitForStatus = false,
   }) async {
     final list = DBService.instance.getFollowList();
+    final followedIds = list.map((item) => item.id).toSet();
+    roomProfiles.removeWhere((id, _) => !followedIds.contains(id));
     final currentUsers = followList.toSet();
     if (list.length != currentUsers.length ||
         !list.every(currentUsers.contains)) {
@@ -211,14 +218,50 @@ class FollowService extends GetxService {
   Future<void> updateLiveStatus(FollowUser item) async {
     try {
       final site = Sites.allSites[item.siteId]!;
-      final status = await fetchFollowLiveStatus(site.liveSite, item.roomId);
-      item.liveStartTime = status.startTime;
-      item.liveStatus.value = status.isLiving ? 2 : 1;
+      final profile = await fetchFollowLiveStatus(site.liveSite, item.roomId);
+      if (_disposed ||
+          !identical(DBService.instance.followBox.get(item.id), item)) {
+        return;
+      }
+      final previous = roomProfiles[item.id];
+      // 空值或离线响应不覆盖最近一次可用的封面。
+      roomProfiles[item.id] = LiveRoomProfile(
+        status: profile.status,
+        cover: _usableImage(profile.cover) ?? previous?.cover ?? '',
+        title: profile.title.trim().isNotEmpty
+            ? profile.title
+            : previous?.title ?? '',
+        userName: profile.userName.trim().isNotEmpty
+            ? profile.userName
+            : previous?.userName ?? '',
+        userAvatar:
+            _usableImage(profile.userAvatar) ?? previous?.userAvatar ?? '',
+        online: profile.online,
+        showTime: profile.status ? profile.showTime : null,
+      );
+      item.liveStartTime = profile.status ? profile.showTime : null;
+      item.liveStatus.value = profile.status ? 2 : 1;
     } catch (e) {
       Log.logPrint(e);
+      if (_disposed ||
+          !identical(DBService.instance.followBox.get(item.id), item)) {
+        return;
+      }
       item.liveStartTime = null;
       item.liveStatus.value = 0;
     }
+  }
+
+  String? _usableImage(String value) {
+    final normalized = value.trim();
+    final uri = Uri.tryParse(
+        normalized.startsWith('//') ? 'https:$normalized' : normalized);
+    if (uri == null ||
+        !{'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    return uri.toString();
   }
 
   void filterData() {
@@ -388,6 +431,8 @@ class FollowService extends GetxService {
 
   @override
   void onClose() {
+    _disposed = true;
+    roomProfiles.clear();
     updateTimer?.cancel();
     subscription?.cancel();
     super.onClose();

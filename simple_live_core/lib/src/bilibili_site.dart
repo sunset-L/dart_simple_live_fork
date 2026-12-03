@@ -16,6 +16,7 @@ import 'package:simple_live_core/src/model/live_play_url.dart';
 import 'package:simple_live_core/src/model/live_room_item.dart';
 import 'package:simple_live_core/src/model/live_search_result.dart';
 import 'package:simple_live_core/src/model/live_room_detail.dart';
+import 'package:simple_live_core/src/model/live_room_profile.dart';
 import 'package:simple_live_core/src/model/live_play_quality.dart';
 import 'package:simple_live_core/src/model/live_category_result.dart';
 
@@ -526,6 +527,69 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
       items.add(anchorItem);
     }
     return LiveSearchAnchorResult(hasMore: items.length >= 40, items: items);
+  }
+
+  @override
+  Future<LiveRoomProfile> getRoomProfile({required String roomId}) async {
+    // 与 getLiveStatus 使用同一轻量接口，不请求主播资料或 WBI/弹幕信息。
+    final result = await HttpClient.instance.getJson(
+      "https://api.live.bilibili.com/room/v1/Room/get_info",
+      queryParameters: {"room_id": roomId},
+      header: await getHeader(),
+    );
+    final info = result["data"] as Map;
+    final cover = info["cover"]?.toString() ?? '';
+    return LiveRoomProfile(
+      status: (asT<int?>(info["live_status"]) ?? 0) == 1,
+      cover: cover.trim().isNotEmpty
+          ? cover
+          : info["user_cover"]?.toString() ?? '',
+      title: info["title"]?.toString() ?? '',
+      userName: info["uname"]?.toString() ?? '',
+      userAvatar: info["face"]?.toString() ?? '',
+      online: int.tryParse(info["online"].toString()) ?? 0,
+      showTime: _parseProfileShowTime(info["live_time"]),
+    );
+  }
+
+  String? _parseProfileShowTime(dynamic value) {
+    final text = value?.toString().trim() ?? '';
+    final seconds = int.tryParse(text);
+    if (seconds != null) {
+      return seconds > 0 ? seconds.toString() : null;
+    }
+    final match = RegExp(
+      r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$',
+    ).firstMatch(text);
+    if (match == null) return null;
+    final parts = List.generate(
+      6,
+      (index) => int.parse(match.group(index + 1)!),
+    );
+    // DateTime.tryParse 会归一化越界日期，需先拒绝零日期及无效日历值。
+    final calendar = DateTime.utc(
+      parts[0],
+      parts[1],
+      parts[2],
+      parts[3],
+      parts[4],
+      parts[5],
+    );
+    if (parts[0] == 0 ||
+        calendar.year != parts[0] ||
+        calendar.month != parts[1] ||
+        calendar.day != parts[2] ||
+        calendar.hour != parts[3] ||
+        calendar.minute != parts[4] ||
+        calendar.second != parts[5]) {
+      return null;
+    }
+    // B 站无时区的 live_time 是北京时间，不依赖客户端所在时区。
+    final date = DateTime.tryParse(
+      match.group(7) == null ? '$text+08:00' : text,
+    );
+    if (date == null || date.millisecondsSinceEpoch <= 0) return null;
+    return (date.millisecondsSinceEpoch ~/ 1000).toString();
   }
 
   @override
