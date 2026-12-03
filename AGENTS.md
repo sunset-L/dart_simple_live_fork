@@ -57,6 +57,14 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 
 成功产物：`build\app\outputs\flutter-apk\app-arm64-v8a-release.apk`。按仓库交付约定，Android 客户端相关改动构建成功后复制到 `D:\本地分享\workspace`，文件名标明版本、`arm64` 和改动内容。不要额外验证 APK 签名、架构、安装或哈希。
 
+### 独立 worktree 的 Android 构建准备
+
+- 新 worktree 不包含被 Git 忽略的本地生成文件。复用原工作区缓存时，不能只复制 `.dart_tool/package_config.json` 和 `.flutter-plugins-dependencies` 就直接执行 `flutter build apk --no-pub`。
+- 构建前必须确认相应 Flutter Android 项目的插件注册文件存在（手机端为 `simple_live_app/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java`），并覆盖当前依赖中的 Android 原生插件。该文件缺失时，APK 仍可能编译成功，但插件无法注册；启动阶段的 `PackageInfo.fromPlatform()`、`Hive.initFlutter()` 等调用会失败，使 App 停在白屏。
+- 优先复用原工作区已验证的生成文件及缓存，避免重新获取无关依赖。复制插件注册文件前，核对两处的 `pubspec.yaml`、`pubspec.lock` 和 `.flutter-plugins-dependencies` 一致；锁文件在 worktree 中缺失时，也应从对应来源原样补齐。依赖不一致时，不得直接套用旧注册文件，应使用固定 Flutter 版本重新生成与当前依赖匹配的文件。
+- 新 worktree 的首个 Android 包，以及修复这类白屏后重新构建的包，交付前须针对性检查 APK 中确实包含 `io.flutter.plugins.GeneratedPluginRegistrant` 类。该项是插件注册完整性检查，不增加签名、架构、安装或哈希验证，也不自动运行测试。
+- 编译成功只代表构建通过，不能据此声称启动或实际功能已验证。生成文件、依赖缓存和签名配置继续保持本地状态，不提交到 Git。
+
 ### TV 端 Android 构建与交付
 
 - TV 端包名为 `com.kk.simple_live_tv`，默认只构建 ARM64（`arm64-v8a`）Release APK。仅改 TV 端时不构建手机 APK。
