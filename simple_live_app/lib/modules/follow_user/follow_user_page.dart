@@ -379,7 +379,8 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: grouped ? padding.copyWith(bottom: 0) : padding,
+              padding:
+                  grouped && !gridMode ? padding.copyWith(bottom: 0) : padding,
               sliver: _buildUserGrid(
                 grouped ? nonOfflineUsers : users,
                 gridMode: gridMode,
@@ -406,7 +407,7 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
                 ),
               ),
               SliverPadding(
-                padding: padding.copyWith(top: 0),
+                padding: gridMode ? padding : padding.copyWith(top: 0),
                 sliver: _buildUserGrid(
                   offlineUsers,
                   gridMode: gridMode,
