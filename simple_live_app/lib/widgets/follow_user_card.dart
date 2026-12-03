@@ -1,13 +1,12 @@
-import 'dart:ui' as ui;
-
-import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/widgets/follow_cover_image.dart';
 import 'package:simple_live_app/widgets/live_status_badge.dart';
+import 'package:simple_live_app/widgets/optically_centered_text.dart';
 import 'package:simple_live_app/widgets/shadow_card.dart';
 
 class FollowUserCard extends StatelessWidget {
@@ -56,7 +55,7 @@ class FollowUserCard extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _cover(cover.isNotEmpty ? cover : item.face, avatarUrl),
+                    FollowCoverImage(coverUrl: cover, avatarUrl: avatarUrl),
                     Positioned(
                       right: 6,
                       left: 6,
@@ -117,31 +116,22 @@ class FollowUserCard extends StatelessWidget {
             ),
             Padding(
               padding: AppStyle.edgeInsetsH8.copyWith(bottom: 8),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    WidgetSpan(
-                      alignment: ui.PlaceholderAlignment.middle,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Image.asset(site.logo, width: 16, height: 16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Image.asset(site.logo, width: 16, height: 16),
+                  AppStyle.hGap4,
+                  Expanded(
+                    child: OpticallyCenteredText(
+                      text: userName.isNotEmpty ? userName : item.userName,
+                      style: const TextStyle(
+                        height: 1.4,
+                        fontSize: 12,
+                        color: Colors.grey,
                       ),
                     ),
-                    TextSpan(
-                      text: userName.isNotEmpty ? userName : item.userName,
-                    ),
-                  ],
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textHeightBehavior: const ui.TextHeightBehavior(
-                  leadingDistribution: ui.TextLeadingDistribution.even,
-                ),
-                style: const TextStyle(
-                  height: 1.4,
-                  fontSize: 12,
-                  color: Colors.grey,
-                ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -149,56 +139,6 @@ class FollowUserCard extends StatelessWidget {
       );
     });
   }
-
-  Widget _cover(String url, String avatarUrl) {
-    if (url.trim().isEmpty) return _avatarPlaceholder(avatarUrl);
-    return ExtendedImage.network(
-      _imageUrl(url),
-      fit: BoxFit.cover,
-      loadStateChanged: (state) {
-        if (state.extendedImageLoadState == LoadState.failed) {
-          return _avatarPlaceholder(avatarUrl);
-        }
-        if (state.extendedImageLoadState == LoadState.loading) {
-          return const ColoredBox(
-            color: Colors.black12,
-            child: Icon(Icons.person, color: Colors.grey, size: 40),
-          );
-        }
-        return null;
-      },
-    );
-  }
-
-  Widget _avatarPlaceholder(String url) {
-    const placeholder = Icon(Icons.person, color: Colors.grey, size: 40);
-    return ColoredBox(
-      color: Colors.black12,
-      child: Center(
-        child: url.trim().isEmpty
-            ? placeholder
-            : ClipOval(
-                child: ExtendedImage.network(
-                  _imageUrl(url),
-                  width: 48,
-                  height: 48,
-                  fit: BoxFit.cover,
-                  loadStateChanged: (state) {
-                    if (state.extendedImageLoadState != LoadState.completed) {
-                      return placeholder;
-                    }
-                    return null;
-                  },
-                ),
-              ),
-      ),
-    );
-  }
-}
-
-String _imageUrl(String value) {
-  final url = value.trim();
-  return url.startsWith('//') ? 'https:$url' : url;
 }
 
 String _liveDurationLabel(String? value) {
