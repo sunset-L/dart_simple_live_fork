@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:simple_live_app/widgets/app_easy_refresh.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/widgets/status/app_empty_widget.dart';
 import 'package:simple_live_app/widgets/status/app_error_widget.dart';
@@ -37,7 +38,7 @@ class PageListView extends StatelessWidget {
     return Obx(
       () => Stack(
         children: [
-          EasyRefresh(
+          AppEasyRefresh(
             header: MaterialHeader(
               completeDuration: const Duration(milliseconds: 400),
             ),
