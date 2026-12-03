@@ -62,7 +62,9 @@ class HomePage extends GetView<HomeController> {
         ),
         actions: [
           IconButton(
-            onPressed: controller.toSearch,
+            onPressed: () => controller.toSearch(
+              siteId: sites[controller.tabController.index].id,
+            ),
             icon: const Icon(Icons.search),
           )
         ],

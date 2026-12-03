@@ -19,6 +19,9 @@ class LocalStorageService extends GetxService {
   /// 网站排序
   static const String kSiteSort = "SiteSort";
 
+  /// 搜索页上次选中的平台，保存 ID 以兼容平台排序调整。
+  static const String kSearchSiteId = "SearchSiteId";
+
   /// 首页排序
   static const String kHomeSort = "HomeSort";
 

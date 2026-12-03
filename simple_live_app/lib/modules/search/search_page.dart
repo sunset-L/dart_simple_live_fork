@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
-import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/search/search_controller.dart';
 import 'package:simple_live_app/modules/search/search_list_view.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
@@ -11,7 +10,7 @@ class SearchPage extends GetView<AppSearchController> {
 
   @override
   Widget build(BuildContext context) {
-    final sites = Sites.supportSites;
+    final sites = controller.sites;
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,

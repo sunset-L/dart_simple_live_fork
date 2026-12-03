@@ -82,7 +82,10 @@ class AppPages {
       name: RoutePath.kSearch,
       page: () => const SearchPage(),
       bindings: [
-        BindingsBuilder.put(() => AppSearchController()),
+        BindingsBuilder.put(() => AppSearchController(
+              initialSiteId:
+                  Get.arguments is String ? Get.arguments as String : null,
+            )),
       ],
     ),
     //分类详情
