@@ -56,7 +56,11 @@ class NativePlayerView(
     private val info = icon("info", "播放信息") { showMetrics() }
     private var safeInsets = intArrayOf(0, 0, 0, 0)
     private var fullscreen = false
-    private val expand = icon("fullscreen", "全屏") { onAction(if (fullscreen) "exit" else "fullscreen", null) }
+    private val expand = icon("fullscreen", "全屏") { onAction(if (fullscreen) "exit" else "fullscreen", null) }.apply {
+        // Remix 全屏字形较满，增加内边距以对齐其他工具栏图标的视觉尺寸。
+        val inset = dp(13)
+        setPadding(inset, inset, inset, inset)
+    }
     private val title = TextView(activity)
     private val tip = TextView(activity)
     private val status = TextView(activity)

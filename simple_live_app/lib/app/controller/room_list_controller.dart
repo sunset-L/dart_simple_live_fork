@@ -8,7 +8,7 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
-/// 首页和分类房间列表共用的轮播过滤；其他平台沿用原分页行为。
+/// 首页和分类列表共用的结果分页；斗鱼额外支持轮播过滤。
 abstract class RoomListController extends BasePageController<LiveRoomItem> {
   final Site site;
   RoomListController(this.site);
@@ -20,6 +20,7 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
   bool _hasLoaded = false;
 
   bool get _isDouyu => site.id == Constant.kDouyu;
+  bool get _usesResultPagination => _isDouyu || site.id == Constant.kBiliBili;
   bool get _hideReplay =>
       _isDouyu && AppSettingsController.instance.hideDouyuReplay.value;
 
@@ -59,24 +60,24 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
 
   @override
   Future<void> refreshData() async {
-    if (!_isDouyu) {
+    if (!_usesResultPagination) {
       await super.refreshData();
       return;
     }
     // 刷新可替代仍在途的旧请求，旧响应不能再覆盖本轮列表和页码。
-    await _loadDouyuData(refresh: true);
+    await _loadRoomPages(refresh: true);
   }
 
   @override
   Future<void> loadData({bool silent = false}) async {
-    if (!_isDouyu) {
+    if (!_usesResultPagination) {
       await super.loadData();
       return;
     }
-    await _loadDouyuData(silent: silent);
+    await _loadRoomPages(silent: silent);
   }
 
-  Future<void> _loadDouyuData({
+  Future<void> _loadRoomPages({
     bool refresh = false,
     bool silent = false,
   }) async {
@@ -105,7 +106,9 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
         consecutiveDuplicatePages = result.items.isNotEmpty && newRooms.isEmpty
             ? consecutiveDuplicatePages + 1
             : 0;
-        hasMore = result.hasMore && consecutiveDuplicatePages < 2;
+        hasMore = result.hasMore &&
+            result.items.isNotEmpty &&
+            consecutiveDuplicatePages < 2;
         // 刷新需按最新开关检查本轮全部暂存房间，等待期间仍只过滤旧缓存。
         hasNewVisibleRooms = (refresh ? rooms : newRooms)
             .any((room) => !_hideReplay || !room.isRecord);
