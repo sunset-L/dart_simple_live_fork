@@ -8,6 +8,7 @@ import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 class DouyinSearchClient {
   static const userRoomPrefix = 'douyin-user:';
   static const pageSize = 10;
+  static const _authorizationHint = '请到“账号管理”的“抖音直播”完成网页登录并启用搜索授权后重试';
   final Future<String> Function() cookieProvider;
 
   DouyinSearchClient(this.cookieProvider);
@@ -113,7 +114,7 @@ class DouyinSearchClient {
       return readResponse(response.data);
     } on DioException catch (error) {
       if (CancelToken.isCancel(error)) throw CoreError('搜索已取消');
-      throw CoreError('抖音搜索请求失败，请使用“网页搜索/授权”完成登录或验证后重试');
+      throw CoreError('抖音搜索请求失败，$_authorizationHint');
     } finally {
       client.close(force: true);
     }
@@ -133,14 +134,14 @@ class DouyinSearchClient {
   static Map<String, dynamic> readResponse(dynamic value) {
     final response = map(value);
     if (response.isEmpty) {
-      throw CoreError('抖音搜索需要网页验证，请点击“网页搜索/授权”后重试');
+      throw CoreError('抖音搜索需要网页验证，$_authorizationHint');
     }
     final code = int.tryParse('${response['status_code'] ?? 0}') ?? -1;
     if (code == 2483) {
-      throw CoreError('抖音搜索需要网页登录，ttwid 不能代替登录，请点击“网页搜索/授权”');
+      throw CoreError('抖音搜索需要网页登录，ttwid 不能代替登录，$_authorizationHint');
     }
     if (code != 0) {
-      throw CoreError('抖音搜索暂不可用，请在“网页搜索/授权”中完成登录或验证后重试');
+      throw CoreError('抖音搜索暂不可用，$_authorizationHint');
     }
     return response;
   }
@@ -149,7 +150,7 @@ class DouyinSearchClient {
     final data = response['user_list'] ?? response['data'];
     if (data is List) return data;
     if (data is Map && data['user_list'] is List) return data['user_list'];
-    throw CoreError('抖音未返回搜索列表，请使用“网页搜索/授权”重试');
+    throw CoreError('抖音未返回搜索列表，$_authorizationHint');
   }
 
   static bool hasMore(Map<String, dynamic> response, int rowCount) {

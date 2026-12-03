@@ -160,6 +160,12 @@ class LocalStorageService extends GetxService {
   /// 抖音cookie
   static const String kDouyinCookie = "DouyinCookie";
 
+  /// 抖音完整网页授权与各用途独立开关（默认关闭）。
+  static const String kDouyinAuthorization = "DouyinAuthorization";
+  static const String kDouyinStreamAuthEnabled = "DouyinStreamAuthEnabled";
+  static const String kDouyinSearchAuthEnabled = "DouyinSearchAuthEnabled";
+  static const String kDouyinDanmakuAuthEnabled = "DouyinDanmakuAuthEnabled";
+
   /// 斗鱼 dy_auth（登录票据，用于取原画 + 不过期地址）
   static const String kDouyuAuth = "DouyuAuth";
 
@@ -208,10 +214,13 @@ class LocalStorageService extends GetxService {
     shieldBox = shield;
   }
 
+  static const _sensitiveKeys = {kDouyinCookie, kDouyinAuthorization};
+
   T getValue<T>(dynamic key, T defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      Log.d(
+          "Get LocalStorage：$key\r\n${_sensitiveKeys.contains(key) ? '[已隐藏]' : value}");
       return value;
     } catch (e) {
       Log.logPrint(e);
@@ -220,7 +229,8 @@ class LocalStorageService extends GetxService {
   }
 
   Future setValue<T>(dynamic key, T value) async {
-    Log.d("Set LocalStorage：$key\r\n$value");
+    Log.d(
+        "Set LocalStorage：$key\r\n${_sensitiveKeys.contains(key) ? '[已隐藏]' : value}");
     return await settingsBox.put(key, value);
   }
 

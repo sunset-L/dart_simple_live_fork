@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/live_room_card.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
@@ -100,16 +101,22 @@ class SearchListView extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      const Expanded(
-                        child: Text('搜索受限时可使用官方网页登录或搜索',
-                            style: TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Obx(() => Text(
+                              DouyinAccountService
+                                      .instance.searchAuthorizationReady
+                                  ? '已启用搜索授权，使用 API 搜索主播和直播间'
+                                  : '请到账号管理完成抖音网页登录授权，并启用搜索授权',
+                              style: const TextStyle(fontSize: 12),
+                            )),
                       ),
                       Obx(() => TextButton.icon(
-                            onPressed: controller.openingWebSearch.value
+                            onPressed: controller.openingAccount.value
                                 ? null
-                                : controller.openWebSearch,
-                            icon: const Icon(Icons.public, size: 18),
-                            label: const Text('网页搜索/授权'),
+                                : controller.openDouyinAccount,
+                            icon: const Icon(Icons.manage_accounts_outlined,
+                                size: 18),
+                            label: const Text('账号管理'),
                           )),
                     ],
                   ),

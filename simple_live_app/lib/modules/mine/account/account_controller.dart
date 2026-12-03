@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/utils.dart';
+import 'package:simple_live_app/modules/mine/account/douyin/cookie_config_dialog.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
@@ -105,105 +106,80 @@ class AccountController extends GetxController {
   }
 
   void douyinTap() {
+    final service = DouyinAccountService.instance;
     Utils.showCompactBottomSheet(
-      title: "抖音直播 ttwid",
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.login),
-            title: const Text("网页登录授权"),
-            subtitle: const Text("打开抖音直播页面并读取 ttwid"),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Get.back();
-              Get.toNamed(RoutePath.kDouyinTtwidLogin);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.edit_outlined),
-            title: const Text("手动填写 ttwid"),
-            subtitle: const Text("可填写 ttwid 值或整行 Cookie"),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Get.back();
-              doDouyinCookieConfig();
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.restore),
-            title: const Text("恢复默认 ttwid"),
-            subtitle: const Text("清除手动填写值并重新获取游客凭证"),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () async {
-              Get.back();
-              final service = DouyinAccountService.instance;
-              if (service.hasCookie.value) {
-                final confirmed = await Utils.showAlertDialog(
-                  "将清除手动填写的 ttwid，并切换为自动获取游客凭证。继续吗？",
-                  title: "恢复默认 ttwid",
-                );
-                if (!confirmed) return;
-              }
-
-              SmartDialog.showLoading(msg: "正在恢复默认 ttwid...");
-              try {
-                final refreshed = await service.restoreDefaultTtwid();
-                SmartDialog.dismiss(status: SmartStatus.loading);
-                SmartDialog.showToast(
-                  refreshed
-                      ? "已恢复默认 ttwid，游客凭证已刷新"
-                      : "已恢复自动获取，但当前无法获取游客凭证，请检查网络后重试",
-                );
-              } catch (_) {
-                SmartDialog.dismiss(status: SmartStatus.loading);
-                SmartDialog.showToast("恢复默认 ttwid 失败，请稍后重试");
-              }
-            },
-          ),
-        ],
+      title: '抖音直播',
+      maxHeightRatio: 0.8,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Obx(() => ListTile(
+                  leading: const Icon(Icons.login),
+                  title: const Text('网页登录授权'),
+                  subtitle: Text(service.hasAuthorization.value
+                      ? '已保存完整授权，可重新登录后更新'
+                      : '登录官方网页，保存完整授权供各功能按需使用'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Get.back();
+                    Get.toNamed(RoutePath.kDouyinTtwidLogin);
+                  },
+                )),
+            Obx(() => SwitchListTile(
+                  title: const Text('启用取流授权'),
+                  subtitle: const Text('开启后使用网页登录态取流，关闭时使用游客 ttwid'),
+                  value: service.streamAuthEnabled.value,
+                  onChanged: (value) => _setDouyinAuthorization(
+                      DouyinAuthorizationUse.stream, value),
+                )),
+            Obx(() => SwitchListTile(
+                  title: const Text('启用搜索授权'),
+                  subtitle: const Text('开启后使用网页登录态，通过 API 搜索主播和直播间'),
+                  value: service.searchAuthEnabled.value,
+                  onChanged: (value) => _setDouyinAuthorization(
+                      DouyinAuthorizationUse.search, value),
+                )),
+            Obx(() => SwitchListTile(
+                  title: const Text('启用弹幕授权'),
+                  subtitle: const Text('开启后使用网页登录态连接弹幕，关闭时使用游客弹幕'),
+                  value: service.danmakuAuthEnabled.value,
+                  onChanged: (value) => _setDouyinAuthorization(
+                      DouyinAuthorizationUse.danmaku, value),
+                )),
+            const Divider(height: 1),
+            Obx(() => ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('手动填写 Cookie'),
+                  subtitle: Text(service.authorizationCookieCount.value > 0 ||
+                          service.hasCookie.value
+                      ? '已保存 Cookie，点击修改或恢复默认'
+                      : '可粘贴完整 Cookie，也兼容单独填写 ttwid'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Get.back();
+                    doDouyinCookieConfig();
+                  },
+                )),
+          ],
+        ),
       ),
     );
   }
 
-  void doDouyinCookieConfig() async {
-    final savedCookie = DouyinAccountService.instance.cookie;
-    final initialValue = savedCookie.startsWith('ttwid=')
-        ? savedCookie.substring('ttwid='.length)
-        : savedCookie;
-    final input = await Utils.showEditTextDialog(
-      initialValue,
-      title: "请输入抖音 ttwid",
-      hintText: "填写 ttwid 值，或粘贴包含 ttwid 的 Cookie",
-    );
-    if (input == null || input.trim().isEmpty) {
-      return;
+  Future<void> _setDouyinAuthorization(
+      DouyinAuthorizationUse use, bool value) async {
+    try {
+      await DouyinAccountService.instance.setAuthorizationEnabled(use, value);
+    } on CoreError catch (error) {
+      SmartDialog.showToast(error.message);
+    } catch (_) {
+      SmartDialog.showToast('保存授权开关失败，请稍后重试');
     }
-
-    final ttwid = _parseDouyinTtwid(input);
-    if (ttwid == null) {
-      SmartDialog.showToast("未找到有效的 ttwid，请检查输入内容");
-      return;
-    }
-    DouyinAccountService.instance.setCookie(ttwid);
-    SmartDialog.showToast("抖音 ttwid 已保存");
   }
 
-  String? _parseDouyinTtwid(String input) {
-    final value = input.trim();
-    for (final part in value.split(';')) {
-      final separator = part.indexOf('=');
-      if (separator <= 0) continue;
-      final name = part.substring(0, separator).trim();
-      if (name.toLowerCase() == 'ttwid') {
-        final cookieValue = part.substring(separator + 1).trim();
-        return cookieValue.isEmpty ? null : 'ttwid=$cookieValue';
-      }
-    }
-    if (!value.contains('=') && !value.contains(';')) {
-      return 'ttwid=$value';
-    }
-    return null;
+  void doDouyinCookieConfig() {
+    Get.dialog<void>(const DouyinCookieConfigDialog());
   }
   // ------------------------------------------------------------- 斗鱼账号
 

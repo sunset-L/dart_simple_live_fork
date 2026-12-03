@@ -5,57 +5,309 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
+enum DouyinAuthorizationUse { stream, search, danmaku }
+
 class DouyinAccountService extends GetxService {
   static DouyinAccountService get instance => Get.find<DouyinAccountService>();
 
-  var cookie = "";
-  var hasCookie = false.obs;
+  /// 保留已有手动 ttwid 配置，它只覆盖游客取流凭证。
+  var cookie = '';
+  final hasCookie = false.obs;
+  final hasAuthorization = false.obs;
+  final authorizationCookieCount = 0.obs;
+  final authorizationRevision = 0.obs;
+  final streamAuthEnabled = false.obs;
+  final searchAuthEnabled = false.obs;
+  final danmakuAuthEnabled = false.obs;
+
+  /// 按请求 URL 保留原生 Cookie 快照，不能把 SSO 的 host-only Cookie 发给直播站。
+  static const authorizationUrls = [
+    'https://www.douyin.com/',
+    'https://www.douyin.com/aweme/v1/web/discover/search/',
+    'https://www.douyin.com/aweme/v1/web/live/search/',
+    'https://www.douyin.com/aweme/v1/web/user/profile/other/',
+    'https://live.douyin.com/',
+    'https://live.douyin.com/webcast/room/web/enter/',
+    'https://live.douyin.com/webcast/im/fetch/',
+    'https://sso.douyin.com/',
+  ];
+  static const _sessionNames = {
+    'sessionid',
+    'sessionid_ss',
+    'sid_tt',
+  };
+  Map<String, List<Map<String, dynamic>>> _cookies = {};
+
+  bool get searchAuthorizationReady =>
+      hasAuthorization.value &&
+      searchAuthEnabled.value &&
+      _authorizationIssue(DouyinAuthorizationUse.search) == null;
+
+  String get authorizationSummary {
+    if (!hasAuthorization.value) {
+      return hasCookie.value || authorizationCookieCount.value > 0
+          ? '已保存 Cookie · 缺少登录凭证'
+          : '未保存登录 Cookie · 游客模式';
+    }
+    final enabled = [
+      if (streamAuthEnabled.value) '取流',
+      if (searchAuthEnabled.value) '搜索',
+      if (danmakuAuthEnabled.value) '弹幕',
+    ];
+    return enabled.isEmpty
+        ? '已保存登录 Cookie · 授权开关全部关闭'
+        : '已保存登录 Cookie · 已启用${enabled.join('、')}';
+  }
 
   @override
   void onInit() {
-    cookie = LocalStorageService.instance
-        .getValue(LocalStorageService.kDouyinCookie, "");
+    final storage = LocalStorageService.instance;
+    cookie = storage.getValue(LocalStorageService.kDouyinCookie, '');
     hasCookie.value = cookie.isNotEmpty;
+    final saved =
+        storage.getValue<Map>(LocalStorageService.kDouyinAuthorization, {});
+    final savedCookies = saved['cookies'];
+    if (savedCookies is Map) {
+      for (final entry in savedCookies.entries) {
+        if (!authorizationUrls.contains(entry.key) || entry.value is! List) {
+          continue;
+        }
+        _cookies[entry.key as String] = [
+          for (final value in entry.value as List)
+            if (value is Map) Map<String, dynamic>.from(value),
+        ];
+      }
+    }
+    _updateAuthorizationState();
+    streamAuthEnabled.value =
+        storage.getValue(LocalStorageService.kDouyinStreamAuthEnabled, false);
+    searchAuthEnabled.value =
+        storage.getValue(LocalStorageService.kDouyinSearchAuthEnabled, false);
+    danmakuAuthEnabled.value =
+        storage.getValue(LocalStorageService.kDouyinDanmakuAuthEnabled, false);
     setSite();
     super.onInit();
   }
 
   void setSite() {
-    var site = (Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite);
+    final site = Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite;
     site.cookie = cookie;
-    site.searchCookieProvider = _readSearchCookie;
+    site.streamCookieProvider = () async => streamAuthEnabled.value
+        ? _authorizedCookie(DouyinAuthorizationUse.stream)
+        : '';
+    site.danmakuCookieProvider = () async => danmakuAuthEnabled.value
+        ? _authorizedCookie(DouyinAuthorizationUse.danmaku)
+        : '';
+    site.searchCookieProvider = () async {
+      requireSearchAuthorization();
+      return _authorizedCookie(DouyinAuthorizationUse.search);
+    };
   }
 
-  Future<String> _readSearchCookie() async {
-    try {
-      // Cookie 由系统 WebView 管理，不复制到取流配置，也不写入日志。
-      final cookies = await CookieManager.instance().getCookies(
-        url: WebUri('https://www.douyin.com/'),
-      );
-      return cookies
-          .map((cookie) => '${cookie.name}=${cookie.value}')
-          .join('; ');
-    } catch (_) {
-      return '';
+  static bool _usable(Map<String, dynamic> cookie) {
+    if (cookie['name'] is! String ||
+        cookie['value'] is! String ||
+        (cookie['value'] as String).isEmpty) {
+      return false;
     }
+    final expires = cookie['expiresDate'];
+    return expires is! num ||
+        expires < 0 ||
+        expires > DateTime.now().millisecondsSinceEpoch;
   }
 
-  void setCookie(String cookie) {
-    this.cookie = cookie;
-    LocalStorageService.instance
+  static bool _hasSession(Iterable<Map<String, dynamic>> cookies) =>
+      cookies.any(
+        (cookie) => _usable(cookie) && _sessionNames.contains(cookie['name']),
+      );
+
+  void _updateAuthorizationState() {
+    hasAuthorization.value = _hasSession([
+      ...?_cookies['https://www.douyin.com/'],
+      ...?_cookies['https://live.douyin.com/'],
+    ]);
+    authorizationCookieCount.value = {
+      for (final group in _cookies.entries)
+        for (final cookie in group.value)
+          if (_usable(cookie))
+            '${Uri.parse(group.key).host}:${cookie['name']}:${cookie['domain']}:${cookie['path']}',
+    }.length;
+  }
+
+  String get manualCookieInput {
+    final saved = _cookies['https://www.douyin.com/'];
+    if (saved == null || saved.isEmpty) return cookie;
+    return saved
+        .where(_usable)
+        .map((cookie) => '${cookie['name']}=${cookie['value']}')
+        .join('; ');
+  }
+
+  String _authorizationLabel(DouyinAuthorizationUse use) => switch (use) {
+        DouyinAuthorizationUse.stream => '取流授权',
+        DouyinAuthorizationUse.search => '搜索授权',
+        DouyinAuthorizationUse.danmaku => '弹幕授权',
+      };
+
+  String _authorizationUrl(DouyinAuthorizationUse use) =>
+      use == DouyinAuthorizationUse.search
+          ? 'https://www.douyin.com/'
+          : 'https://live.douyin.com/';
+
+  /// 与实际请求共用校验：缺字段与已过期分别提示，不要求可动态生成的 msToken/fp。
+  String? _authorizationIssue(DouyinAuthorizationUse use) {
+    final saved = _cookies[_authorizationUrl(use)] ?? [];
+    final usable = saved.where(_usable).toList();
+    final issues = <String>[];
+    if (!_hasSession(usable)) {
+      final hadSession = saved.any((cookie) =>
+          _sessionNames.contains(cookie['name']) &&
+          '${cookie['value'] ?? ''}'.isNotEmpty);
+      issues.add(hadSession
+          ? '登录凭证已过期（sessionid/sessionid_ss/sid_tt）'
+          : '缺少登录凭证 sessionid（或 sessionid_ss、sid_tt）');
+    }
+    if (use != DouyinAuthorizationUse.search &&
+        !usable.any((cookie) => cookie['name'] == 'ttwid')) {
+      final hadTtwid = saved.any((cookie) =>
+          cookie['name'] == 'ttwid' && '${cookie['value'] ?? ''}'.isNotEmpty);
+      issues.add(hadTtwid ? 'ttwid 已过期' : '缺少 ttwid');
+    }
+    return issues.isEmpty ? null : issues.join('；');
+  }
+
+  String _authorizedCookie(DouyinAuthorizationUse use) {
+    final issue = _authorizationIssue(use);
+    if (issue != null) {
+      throw CoreError(
+          '${_authorizationLabel(use)}不可用：Cookie $issue。请到账号管理更新 Cookie');
+    }
+    return (_cookies[_authorizationUrl(use)] ?? [])
+        .where(_usable)
+        .map((cookie) => '${cookie['name']}=${cookie['value']}')
+        .join('; ');
+  }
+
+  void requireSearchAuthorization() {
+    if (!searchAuthEnabled.value) {
+      throw CoreError('请到账号管理的“抖音直播”完成网页登录授权，并启用搜索授权');
+    }
+    _authorizedCookie(DouyinAuthorizationUse.search);
+  }
+
+  /// 保存完整 Cookie 及来源浏览器信息，保存动作不会自动打开任何用途开关。
+  Future<void> saveAuthorization(Map<String, List<Cookie>> cookies) async {
+    if (!_hasSession([
+      for (final cookie in cookies['https://www.douyin.com/'] ?? <Cookie>[])
+        cookie.toJson(),
+      for (final cookie in cookies['https://live.douyin.com/'] ?? <Cookie>[])
+        cookie.toJson(),
+    ])) {
+      throw CoreError('尚未读取到登录凭证 sessionid（或 sessionid_ss、sid_tt），请完成登录后再保存');
+    }
+    await _saveAuthorizationCookies(cookies);
+  }
+
+  Future<void> _saveAuthorizationCookies(
+      Map<String, List<Cookie>> cookies) async {
+    final snapshot = <String, List<Map<String, dynamic>>>{
+      for (final entry in cookies.entries)
+        if (authorizationUrls.contains(entry.key))
+          entry.key: [for (final cookie in entry.value) cookie.toJson()],
+    };
+    await LocalStorageService.instance
+        .setValue(LocalStorageService.kDouyinAuthorization, {
+      'version': 1,
+      'userAgent': DouyinSite.kDefaultUserAgent,
+      'savedAt': DateTime.now().millisecondsSinceEpoch,
+      'cookies': snapshot,
+    });
+    _cookies = snapshot;
+    _updateAuthorizationState();
+    // 更换为不完整 Cookie 时，不能留下已开启但实际无效的用途开关。
+    for (final use in DouyinAuthorizationUse.values) {
+      if (_authorizationIssue(use) != null) {
+        await setAuthorizationEnabled(use, false);
+      }
+    }
+    authorizationRevision.value++;
+  }
+
+  Future<bool> saveManualCookie(String input) async {
+    var value = input
+        .trim()
+        .replaceFirst(RegExp(r'^cookie\s*:\s*', caseSensitive: false), '');
+    if (value.isEmpty) throw CoreError('Cookie 不能为空');
+    if (!value.contains('=') && !value.contains(';')) value = 'ttwid=$value';
+    final normalized = normalizeCookie(value);
+    final cookies = <Cookie>[];
+    for (final part in normalized.split(';')) {
+      final separator = part.indexOf('=');
+      if (separator <= 0) continue;
+      final name = part.substring(0, separator).trim();
+      if (name.contains(RegExp(r'[\s,:]'))) {
+        throw CoreError('Cookie 字段名格式不正确，请粘贴完整的 Cookie 请求头内容');
+      }
+      cookies.add(Cookie(
+          name: name,
+          value: part.substring(separator + 1),
+          domain: '.douyin.com',
+          path: '/',
+          isSecure: true));
+    }
+    if (cookies.isEmpty) throw CoreError('未找到有效的 Cookie 字段，请检查输入内容');
+    await _saveAuthorizationCookies(
+        {for (final url in authorizationUrls) url: cookies});
+    final ttwid = cookieValue(normalized, 'ttwid');
+    await setCookie(ttwid.isEmpty ? '' : 'ttwid=$ttwid');
+    return hasAuthorization.value;
+  }
+
+  Future<void> setAuthorizationEnabled(
+      DouyinAuthorizationUse use, bool enabled) async {
+    if (enabled) {
+      final issue = _authorizationIssue(use);
+      if (issue != null) {
+        throw CoreError('无法开启${_authorizationLabel(use)}：Cookie $issue');
+      }
+    }
+    final (key, state) = switch (use) {
+      DouyinAuthorizationUse.stream => (
+          LocalStorageService.kDouyinStreamAuthEnabled,
+          streamAuthEnabled
+        ),
+      DouyinAuthorizationUse.search => (
+          LocalStorageService.kDouyinSearchAuthEnabled,
+          searchAuthEnabled
+        ),
+      DouyinAuthorizationUse.danmaku => (
+          LocalStorageService.kDouyinDanmakuAuthEnabled,
+          danmakuAuthEnabled
+        ),
+    };
+    await LocalStorageService.instance.setValue(key, enabled);
+    state.value = enabled;
+  }
+
+  Future<void> setCookie(String cookie) async {
+    await LocalStorageService.instance
         .setValue(LocalStorageService.kDouyinCookie, cookie);
+    this.cookie = cookie;
     hasCookie.value = cookie.isNotEmpty;
     setSite();
   }
 
   Future<bool> restoreDefaultTtwid() async {
+    for (final use in DouyinAuthorizationUse.values) {
+      await setAuthorizationEnabled(use, false);
+    }
     await LocalStorageService.instance
-        .setValue(LocalStorageService.kDouyinCookie, "");
-    cookie = "";
-    hasCookie.value = false;
-
+        .removeValue(LocalStorageService.kDouyinAuthorization);
+    _cookies = {};
+    _updateAuthorizationState();
+    authorizationRevision.value++;
+    await setCookie('');
     final site = Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite;
-    site.cookie = "";
     return await site.refreshGuestTtwid() != null;
   }
 }
