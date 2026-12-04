@@ -117,21 +117,51 @@ class PlaybackRoutes {
   List<Map<String, dynamic>> _sourceJson(String site, LivePlayUrl result) {
     final now = DateTime.now();
     final headers = result.headers ?? {};
-    return result.urls.toSet().toList().asMap().entries.map((entry) {
-      final token = playback.registerProxy(entry.value, headers);
-      return {
-        'index': entry.key,
-        'url': entry.value,
-        'format': formatOf(entry.value),
-        'direct': headers.isEmpty,
+    final canDirectDouyin =
+        site == 'douyin' &&
+        headers.keys.every(
+          (key) => {'user-agent', 'referer'}.contains(key.toLowerCase()),
+        );
+    final preferred = <Map<String, dynamic>>[];
+    final others = <Map<String, dynamic>>[];
+    for (final url in result.urls.toSet()) {
+      final format = formatOf(url);
+      final directUrl = canDirectDouyin && (format == 'hls' || format == 'flv')
+          ? _douyinDirectUrl(url)
+          : null;
+      final token = playback.registerProxy(url, headers);
+      final source = <String, dynamic>{
+        'url': directUrl ?? url,
+        'format': format,
+        'direct': headers.isEmpty || directUrl != null,
         'proxyUrl': '/api/playback/proxy/$token',
         'expiresAt': LiveStreamExpiry.expiresAt(
-          entry.value,
+          url,
           siteId: site,
           fetchedAt: now,
         )?.millisecondsSinceEpoch,
       };
-    }).toList();
+      // 部分 HTTPS FLV 线路会跳回 HTTP；优先同画质的 HTTPS HLS。
+      (directUrl != null && format == 'hls' ? preferred : others).add(source);
+    }
+    final sources = [...preferred, ...others];
+    for (var i = 0; i < sources.length; i++) {
+      sources[i]['index'] = i;
+    }
+    return sources;
+  }
+
+  String? _douyinDirectUrl(String url) {
+    final uri = Uri.tryParse(url);
+    // 仅允许已知支持跨域的抖音 CDN 直连，不放宽服务端代理的 DNS 检查。
+    if (uri == null ||
+        !uri.host.endsWith('.douyincdn.com') ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    return uri.replace(scheme: 'https').toString();
   }
 
   Future<void> proxy(HttpRequest request, String token) =>
