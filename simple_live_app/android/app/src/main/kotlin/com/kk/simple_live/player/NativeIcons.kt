@@ -33,6 +33,7 @@ object NativeIcons {
         }
     fun drawable(icon: String, color: Int = Color.WHITE): Drawable {
         val vector = when (icon) {
+            "cast" -> com.kk.simple_live.R.drawable.player_cast_tv
             "danmaku" -> com.kk.simple_live.R.drawable.player_danmaku_on
             "danmakuOff" -> com.kk.simple_live.R.drawable.player_danmaku_off
             "danmakuSettings" -> com.kk.simple_live.R.drawable.player_danmaku_settings
@@ -62,7 +63,7 @@ object NativeIcons {
                 "followFilled" -> Pair(remix, 0xee0e)
                 "followTab" -> Pair(remix, 0xee0b)
                 "history" -> Pair(remix, 0xee17)
-                "cast", "line" -> Pair(material, 0xf411)
+                "line" -> Pair(material, 0xf411)
                 "share" -> Pair(remix, 0xf0fe)
                 "info" -> Pair(remix, 0xee59)
                 "infoFilled" -> Pair(remix, 0xee58)

@@ -788,10 +788,8 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         field("播放器", "Android native (ExoPlayer)")
         val url = values["url"]?.toString().orEmpty()
         field("播放地址", url.ifEmpty { "暂无（尚未取流）" }, selectable = url.isNotEmpty())
-        if (url.isNotEmpty()) box.addView(action("copy", "复制播放地址") {
-            val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("播放地址", url))
-            android.widget.Toast.makeText(activity, "播放地址已复制", android.widget.Toast.LENGTH_SHORT).show()
+        if (url.isNotEmpty()) box.addView(action("copy", "获取播放直链") {
+            onAction("copyStream", null)
         }, LinearLayout.LayoutParams(-1, dp(48)))
         popup.panel.addView(ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false; addView(box)

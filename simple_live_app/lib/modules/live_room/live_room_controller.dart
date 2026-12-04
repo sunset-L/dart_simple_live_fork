@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:share_plus/share_plus.dart';
@@ -2627,24 +2628,79 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _showToast("已复制直播间链接");
   }
 
-  /// 复制新生成的直播流
-  void copyPlayUrl() async {
-    // 未开播不复制
-    if (!liveStatus.value) {
+  bool _copyingPlayUrl = false;
+
+  /// 按当前清晰度生成直链；旧房间或旧播放源的结果不能写入剪贴板。
+  Future<void> copyPlayUrl() async {
+    if (_copyingPlayUrl ||
+        !liveStatus.value ||
+        !_canResumePlayback ||
+        _disposed ||
+        isPlayerHandedOver ||
+        detail.value == null ||
+        currentQuality < 0 ||
+        currentQuality >= qualites.length) {
       return;
     }
+    _copyingPlayUrl = true;
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final selectedSite = site;
+    final selectedRoom = roomId;
+    final roomDetail = detail.value!;
+    final qualityIndex = currentQuality;
+    final quality = qualites[qualityIndex];
+    final scope = LiveRequestScope();
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        !_disposed &&
+        !isPlayerHandedOver &&
+        nativePlayer.onResolveCastSources == resolveCastSources &&
+        revision == _sourceRevision &&
+        identical(site, selectedSite) &&
+        roomId == selectedRoom &&
+        qualityIndex == currentQuality &&
+        qualityIndex < qualites.length &&
+        identical(qualites[qualityIndex], quality);
+    var copying = false;
     try {
-      var playUrl = await site.liveSite.getPlayUrls(
-          detail: detail.value!, quality: qualites[currentQuality]);
+      if (!isCurrent()) return;
+      final sourceUrl = await nativePlayer.getCurrentUrl();
+      if (!isCurrent() || sourceUrl == null) return;
+      _showToast("正在获取播放直链…");
+      final liveSite = selectedSite.liveSite;
+      final playUrl = await scope
+          .run(() => liveSite is BiliBiliSite
+              ? liveSite.getCastPlayUrlsByRoomId(
+                  roomId: roomDetail.roomId, quality: quality)
+              : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
+          .timeout(const Duration(seconds: 20));
+      if (!isCurrent()) return;
       if (playUrl.urls.isEmpty) {
         _showToast("无法读取播放地址");
         return;
       }
-      Utils.copyToClipboard(playUrl.urls.first);
-      _showToast("已复制播放直链");
-    } catch (e) {
-      Log.logPrint(e);
-      _showToast("无法读取播放地址");
+      final actualUrl = await nativePlayer.getCurrentUrl();
+      if (!isCurrent() || actualUrl != sourceUrl) return;
+      copying = true;
+      await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
+      if (isCurrent()) _showToast("已复制播放直链");
+    } on TimeoutException {
+      if (isCurrent()) _showToast("获取播放直链超时，请稍后重试");
+    } on CoreError catch (error) {
+      if (isCurrent()) {
+        final message = error.message;
+        _showToast((message.contains('画质') || message.contains('清晰度')) &&
+                !message.contains('://') &&
+                !message.contains('\n')
+            ? message.replaceAll('投屏', '直链')
+            : "无法读取播放地址，请检查网络或当前清晰度");
+      }
+    } catch (_) {
+      if (isCurrent()) _showToast(copying ? "复制播放直链失败，请重试" : "无法读取播放地址，请稍后重试");
+    } finally {
+      scope.cancel();
+      _copyingPlayUrl = false;
     }
   }
 

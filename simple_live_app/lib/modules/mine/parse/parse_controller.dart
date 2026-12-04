@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,103 +9,202 @@ import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 
 class ParseController extends GetxController {
   final TextEditingController roomJumpToController = TextEditingController();
   final TextEditingController getUrlController = TextEditingController();
 
-  void jumpToRoom(String e) async {
-    if (e.isEmpty) {
+  bool _closed = false;
+  bool _jumpingToRoom = false;
+  bool _gettingPlayUrl = false;
+  bool _urlLoading = false;
+  Route<dynamic>? _urlDialog;
+  LiveRequestScope? _urlScope;
+
+  Future<void> jumpToRoom(String e) async {
+    if (_closed || _jumpingToRoom || _gettingPlayUrl) return;
+    if (e.trim().isEmpty) {
       SmartDialog.showToast("链接不能为空");
       return;
     }
-    // 隐藏键盘
-    FocusManager.instance.primaryFocus?.unfocus();
-
-    var parseResult = await parse(e);
-    if (parseResult.isEmpty && parseResult.first == "") {
-      SmartDialog.showToast("无法解析此链接");
-      return;
+    _jumpingToRoom = true;
+    final page = Get.currentRoute;
+    bool isCurrent() => !_closed && !isClosed && Get.currentRoute == page;
+    try {
+      FocusManager.instance.primaryFocus?.unfocus();
+      final parseResult = await parse(e);
+      if (!isCurrent()) return;
+      if (parseResult.isEmpty ||
+          parseResult.first == "" ||
+          parseResult.length < 2) {
+        SmartDialog.showToast("无法解析此链接");
+        return;
+      }
+      // 等键盘隐藏后再跳转，并取消已离开页面的旧请求。
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (!isCurrent()) return;
+      AppNavigator.toLiveRoomDetail(
+          site: parseResult[1] as Site, roomId: parseResult.first);
+    } catch (_) {
+      if (isCurrent()) SmartDialog.showToast("无法解析此链接");
+    } finally {
+      _jumpingToRoom = false;
     }
-
-    // 延迟200ms跳转，等待键盘隐藏
-    Future.delayed(const Duration(milliseconds: 200), () {
-      Site site = parseResult[1];
-      AppNavigator.toLiveRoomDetail(site: site, roomId: parseResult.first);
-    });
   }
 
-  void getPlayUrl(String e) async {
-    if (e.isEmpty) {
+  void _setUrlLoading(bool loading) {
+    if (_urlLoading == loading) return;
+    _urlLoading = loading;
+    if (loading) {
+      SmartDialog.showLoading(msg: "");
+    } else {
+      SmartDialog.dismiss(status: SmartStatus.loading);
+    }
+  }
+
+  Future<T?> _chooseUrlValue<T>(String title, List<T> items,
+      String Function(T) label, bool Function() isCurrent,
+      {String Function(T)? subtitle}) async {
+    final navigator = Get.key.currentState;
+    final context = Get.context;
+    if (!isCurrent() || navigator == null || context == null) return null;
+    late final DialogRoute<T> route;
+    route = DialogRoute<T>(
+      context: context,
+      builder: (_) => SimpleDialog(
+        title: Text(title),
+        children: items
+            .map((item) => ListTile(
+                  title: Text(label(item), textAlign: TextAlign.center),
+                  subtitle: subtitle == null
+                      ? null
+                      : Text(subtitle(item),
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () {
+                    // 只关闭本次选择弹窗，不能误弹出后来打开的路由。
+                    if (isCurrent() && route.isCurrent) navigator.pop(item);
+                  },
+                ))
+            .toList(),
+      ),
+    );
+    _urlDialog = route;
+    try {
+      return await navigator.push<T>(route);
+    } finally {
+      if (identical(_urlDialog, route)) _urlDialog = null;
+    }
+  }
+
+  Future<void> getPlayUrl(String e) async {
+    if (_closed || _gettingPlayUrl || _jumpingToRoom) return;
+    if (e.trim().isEmpty) {
       SmartDialog.showToast("链接不能为空");
       return;
     }
-    var parseResult = await parse(e);
-    if (parseResult.isEmpty && parseResult.first == "") {
-      SmartDialog.showToast("无法解析此链接");
-      return;
-    }
-    Site site = parseResult[1];
+    _gettingPlayUrl = true;
+    final page = Get.currentRoute;
+    final scope = LiveRequestScope();
+    _urlScope = scope;
+    bool isCurrent() =>
+        !_closed &&
+        !isClosed &&
+        identical(_urlScope, scope) &&
+        Get.currentRoute == page;
     try {
-      SmartDialog.showLoading(msg: "");
-      var detail = await site.liveSite.getRoomDetail(roomId: parseResult.first);
-      var qualites = await site.liveSite.getPlayQualites(detail: detail);
-      SmartDialog.dismiss(status: SmartStatus.loading);
-      if (qualites.isEmpty) {
-        SmartDialog.showToast("读取直链失败,无法读取清晰度");
-
+      final parseResult = await parse(e).timeout(const Duration(seconds: 20));
+      if (!isCurrent()) return;
+      if (parseResult.isEmpty ||
+          parseResult.first == "" ||
+          parseResult.length < 2) {
+        SmartDialog.showToast("无法解析此链接");
         return;
       }
-      var result = await Get.dialog(SimpleDialog(
-        title: const Text("选择清晰度"),
-        children: qualites
-            .map(
-              (e) => ListTile(
-                title: Text(
-                  e.quality,
-                  textAlign: TextAlign.center,
-                ),
-                onTap: () {
-                  Get.back(result: e);
-                },
-              ),
-            )
-            .toList(),
-      ));
-      if (result == null) {
+      final site = parseResult[1] as Site;
+      _setUrlLoading(true);
+      final detail = await scope
+          .run(() => site.liveSite.getRoomDetail(roomId: parseResult.first))
+          .timeout(const Duration(seconds: 20));
+      if (!isCurrent()) return;
+      final qualities = await scope
+          .run(() => site.liveSite.getPlayQualites(detail: detail))
+          .timeout(const Duration(seconds: 20));
+      _setUrlLoading(false);
+      if (!isCurrent()) return;
+      if (qualities.isEmpty) {
+        SmartDialog.showToast("读取直链失败，无法读取清晰度");
         return;
       }
-      SmartDialog.showLoading(msg: "");
-      var playUrl =
-          await site.liveSite.getPlayUrls(detail: detail, quality: result);
-      SmartDialog.dismiss(status: SmartStatus.loading);
-      await Get.dialog(SimpleDialog(
-        title: const Text("选择线路"),
-        children: playUrl.urls
-            .map(
-              (e) => ListTile(
-                title: Text(
-                  "线路${playUrl.urls.indexOf(e) + 1}",
-                ),
-                subtitle: Text(
-                  e,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: e));
-                  Get.back();
-                  SmartDialog.showToast("已复制直链");
-                },
-              ),
-            )
-            .toList(),
-      ));
-    } catch (e) {
-      SmartDialog.showToast("读取直链失败");
+      final quality = await _chooseUrlValue<LivePlayQuality>(
+          "选择清晰度", qualities, (item) => item.quality, isCurrent);
+      if (!isCurrent() || quality == null) return;
+      _setUrlLoading(true);
+      final liveSite = site.liveSite;
+      final playUrl = await scope
+          .run(() => liveSite is BiliBiliSite
+              ? liveSite.getCastPlayUrlsByRoomId(
+                  roomId: detail.roomId, quality: quality)
+              : liveSite.getPlayUrls(detail: detail, quality: quality))
+          .timeout(const Duration(seconds: 20));
+      _setUrlLoading(false);
+      if (!isCurrent()) return;
+      if (playUrl.urls.isEmpty) {
+        SmartDialog.showToast("读取直链失败，没有可用线路");
+        return;
+      }
+      final url = await _chooseUrlValue<String>("选择线路", playUrl.urls,
+          (item) => "线路${playUrl.urls.indexOf(item) + 1}", isCurrent,
+          subtitle: (item) => item);
+      if (!isCurrent() || url == null) return;
+      await Clipboard.setData(ClipboardData(text: url));
+      if (isCurrent()) SmartDialog.showToast("已复制直链");
+    } on TimeoutException {
+      if (isCurrent()) SmartDialog.showToast("读取直链超时，请稍后重试");
+    } on PlatformException {
+      if (isCurrent()) SmartDialog.showToast("复制直链失败，请重试");
+    } on CoreError catch (error) {
+      if (isCurrent()) {
+        final message = error.message;
+        SmartDialog.showToast(
+            (message.contains('画质') || message.contains('清晰度')) &&
+                    !message.contains('://') &&
+                    !message.contains('\n')
+                ? message.replaceAll('投屏', '直链')
+                : "读取直链失败，请检查网络或当前清晰度");
+      }
+    } catch (_) {
+      if (isCurrent()) SmartDialog.showToast("读取或复制直链失败，请重试");
     } finally {
-      SmartDialog.dismiss(status: SmartStatus.loading);
+      scope.cancel();
+      if (identical(_urlScope, scope)) {
+        _urlScope = null;
+        _setUrlLoading(false);
+      }
+      _gettingPlayUrl = false;
     }
+  }
+
+  @override
+  void onClose() {
+    _closed = true;
+    _urlScope?.cancel();
+    _urlScope = null;
+    _setUrlLoading(false);
+    final dialog = _urlDialog;
+    _urlDialog = null;
+    if (dialog != null) {
+      // 页面销毁可能发生在 Navigator 更新栈时，下一帧仅移除本次弹窗。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = dialog.navigator;
+        if (dialog.isActive && navigator != null && navigator.mounted) {
+          navigator.removeRoute(dialog);
+        }
+      });
+    }
+    roomJumpToController.dispose();
+    getUrlController.dispose();
+    super.onClose();
   }
 
   Future<List> parse(String url) async {
@@ -169,8 +270,8 @@ class ParseController extends GetxController {
         ),
       );
     } on DioException catch (e) {
-      if (e.response!.statusCode == 302) {
-        var redirectUrl = e.response!.headers.value("Location");
+      if (e.response?.statusCode == 302) {
+        var redirectUrl = e.response?.headers.value("Location");
         if (redirectUrl != null) {
           return redirectUrl;
         }
