@@ -480,7 +480,7 @@ class AccountService {
       if (input is! String ||
           input.trim().isEmpty ||
           input.length > 50000 ||
-          RegExp(r'[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(input)) {
+          RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(input)) {
         throw const FormatException('请输入有效的抖音 Cookie（最多 50000 字）');
       }
       var text = input.trim().replaceFirst(
@@ -488,6 +488,8 @@ class AccountService {
         '',
       );
       if (!text.contains('=') && !text.contains(';')) text = 'ttwid=$text';
+      // 与手机端共用规范化：处理复制时的换行、引号及重复字段。
+      text = normalizeCookie(text);
       final cookies = <Map<String, dynamic>>[];
       for (final part in text.split(';')) {
         if (part.trim().isEmpty) continue;
@@ -495,9 +497,12 @@ class AccountService {
         if (separator <= 0) throw const FormatException('Cookie 字段格式不正确');
         final name = part.substring(0, separator).trim();
         final value = part.substring(separator + 1).trim();
-        if (!RegExp(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$").hasMatch(name) ||
-            RegExp(r'[\x00-\x20\x7f;,]').hasMatch(value)) {
-          throw const FormatException('Cookie 字段格式不正确');
+        if (!RegExp(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$").hasMatch(name)) {
+          throw const FormatException('Cookie 字段名格式不正确，请粘贴完整的 Cookie 请求头内容');
+        }
+        // 浏览器 Cookie 可能包含 JSON 等带逗号、空格的值，与账号同步校验一致。
+        if (RegExp(r'[\x00-\x1f\x7f;]').hasMatch(value)) {
+          throw const FormatException('Cookie 字段值不能包含控制字符或分号');
         }
         cookies.add({
           'name': name,
