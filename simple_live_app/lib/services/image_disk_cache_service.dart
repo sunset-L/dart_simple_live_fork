@@ -16,7 +16,6 @@ class ImageDiskCacheService extends GetxService with WidgetsBindingObserver {
 
   static const maxSizeBytes = 100 * 1024 * 1024;
   static const targetSizeBytes = 80 * 1024 * 1024;
-  static const maxAge = Duration(days: 7);
   static const _maintenanceInterval = Duration(seconds: 30);
 
   final sizeBytes = RxnInt();
@@ -173,18 +172,17 @@ Future<int> _processImageCache(_CacheRequest request) async {
   }
   if (request.action == _CacheAction.measure) return totalBytes;
 
+  // 未超出容量阈值时保留全部图片，不按保存天数清理。
+  if (request.action == _CacheAction.trim &&
+      totalBytes <= ImageDiskCacheService.maxSizeBytes) {
+    return totalBytes;
+  }
   files.sort((a, b) => a.stat.modified.compareTo(b.stat.modified));
-  final expiresBefore = DateTime.now().subtract(ImageDiskCacheService.maxAge);
-  var trimToTarget = false;
   for (final cached in files) {
-    final expired = cached.stat.modified.isBefore(expiresBefore);
-    if (request.action != _CacheAction.clear && !expired) {
-      // 先删除过期图片；仍超限时才按写入时间淘汰到 80 MiB。
-      if (totalBytes > ImageDiskCacheService.maxSizeBytes) trimToTarget = true;
-      if (!trimToTarget ||
-          totalBytes <= ImageDiskCacheService.targetSizeBytes) {
-        break;
-      }
+    // 超过 100 MiB 后优先淘汰旧图至约 80 MiB，避免频繁触发清理。
+    if (request.action == _CacheAction.trim &&
+        totalBytes <= ImageDiskCacheService.targetSizeBytes) {
+      break;
     }
     final current = await cached.file.stat();
     if (current.type == FileSystemEntityType.notFound) {

@@ -64,7 +64,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               final usage = size == null ? "统计中" : Utils.parseFileSize(size);
               return ListTile(
                 title: const Text("图片磁盘缓存"),
-                subtitle: Text("$usage / 100 MiB\n保留 7 天，超限后优先清理旧图"),
+                subtitle: Text("$usage / 100 MiB\n仅超限时自动清理旧图"),
                 isThreeLine: true,
                 trailing: TextButton(
                   onPressed:
