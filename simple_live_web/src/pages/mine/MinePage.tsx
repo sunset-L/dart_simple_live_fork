@@ -6,6 +6,7 @@ import {
   Sun,
   UsersRound,
 } from "lucide-react";
+import { version } from "../../../package.json";
 import type { Library } from "../../services/libraryData";
 import type { Page } from "../../app/routes";
 import { Segmented } from "antd";
@@ -29,7 +30,7 @@ export function Mine({
         </div>
         <div>
           <h1>Simple Live</h1>
-          <p>Web · v0.1.0</p>
+          <p>Web · v{version}</p>
         </div>
       </div>
       <section className="setting-section">

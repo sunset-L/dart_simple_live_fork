@@ -7,6 +7,7 @@ import {
   Heart,
   User,
 } from "lucide-react";
+import { version } from "../../package.json";
 import type { Page } from "./routes";
 import { updatePreferences, usePreferences } from "../stores/preferencesStorage";
 
@@ -37,7 +38,7 @@ export function Sidebar({
         <div className="brand">
           <img src="/assets/logo.png" alt="Simple Live" />
           <strong>Simple Live</strong>
-          <span>WEB</span>
+          <span>WEB {version}</span>
         </div>
       </div>
       <button
