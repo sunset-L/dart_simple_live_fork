@@ -351,22 +351,11 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
           ],
         );
       } else {
-        final nonOfflineUsers = <FollowUser>[];
-        final offlineUsers = <FollowUser>[];
-        var hasLiveUsers = false;
-        if (widget.filter == FollowFilter.all) {
-          for (final item in users) {
-            final status = item.liveStatus.value;
-            if (status == 1) {
-              offlineUsers.add(item);
-            } else {
-              // 未知状态保留在上组，不归入明确未开播的列表。
-              nonOfflineUsers.add(item);
-            }
-            if (status == 2) hasLiveUsers = true;
-          }
-        }
-        final grouped = hasLiveUsers && offlineUsers.isNotEmpty;
+        final offlineUsers =
+            widget.controller.usersForFilter(FollowFilter.offline);
+        final grouped = widget.filter == FollowFilter.all &&
+            offlineUsers.isNotEmpty &&
+            widget.controller.usersForFilter(FollowFilter.live).isNotEmpty;
         final count = gridMode ? gridCount : widget.crossAxisCount;
         final padding = gridMode
             ? AppStyle.edgeInsetsA12
@@ -382,7 +371,7 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
               padding:
                   grouped && !gridMode ? padding.copyWith(bottom: 0) : padding,
               sliver: _buildUserGrid(
-                grouped ? nonOfflineUsers : users,
+                grouped ? widget.controller.nonOfflineUsers : users,
                 gridMode: gridMode,
                 crossAxisCount: count,
               ),

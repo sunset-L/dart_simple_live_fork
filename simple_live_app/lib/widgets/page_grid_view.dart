@@ -112,10 +112,8 @@ class PageGridView extends StatelessWidget {
               onRefresh: () => pageController.refreshData(),
             ),
           ),
-          Offstage(
-            offstage: !(showPageLoadding && pageController.pageLoadding.value),
-            child: const AppLoaddingWidget(),
-          ),
+          if (showPageLoadding && pageController.pageLoadding.value)
+            const AppLoaddingWidget(),
           Offstage(
             offstage: !pageController.pageError.value,
             child: AppErrorWidget(

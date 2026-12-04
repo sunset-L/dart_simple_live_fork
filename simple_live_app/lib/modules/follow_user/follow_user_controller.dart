@@ -38,6 +38,7 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   final PageController filterPageController = PageController(keepPage: false);
   final filterUsers = <FollowFilter, List<FollowUser>>{}.obs;
+  List<FollowUser> nonOfflineUsers = const [];
   final Map<FollowFilter,
           ({VoidCallback scrollToTop, VoidCallback scrollToTopOrRefresh})>
       _filterScrollActions = {};
@@ -98,6 +99,9 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   void filterData() {
     final service = FollowService.instance;
+    final offline = service.notLiveList.toSet();
+    nonOfflineUsers =
+        service.followList.where((user) => !offline.contains(user)).toList();
     // 各页读取独立快照，拖动过程中相邻页能同时显示正确的筛选结果。
     filterUsers.value = {
       FollowFilter.all: service.followList.toList(),

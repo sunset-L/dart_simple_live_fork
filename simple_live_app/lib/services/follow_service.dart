@@ -39,7 +39,9 @@ class FollowService extends GetxService {
   var updating = false.obs;
 
   /// 仅在本次会话缓存房间资料，不改动已保存关注的 Hive 格式。
-  final roomProfiles = <String, LiveRoomProfile>{}.obs;
+  final _roomProfiles = <String, Rxn<LiveRoomProfile>>{};
+  Rxn<LiveRoomProfile> roomProfile(String id) =>
+      _roomProfiles.putIfAbsent(id, () => Rxn<LiveRoomProfile>());
   bool _disposed = false;
 
   Future<void>? _statusUpdate;
@@ -110,7 +112,7 @@ class FollowService extends GetxService {
   }) async {
     final list = DBService.instance.getFollowList();
     final followedIds = list.map((item) => item.id).toSet();
-    roomProfiles.removeWhere((id, _) => !followedIds.contains(id));
+    _roomProfiles.removeWhere((id, _) => !followedIds.contains(id));
     final currentUsers = followList.toSet();
     if (list.length != currentUsers.length ||
         !list.every(currentUsers.contains)) {
@@ -223,9 +225,10 @@ class FollowService extends GetxService {
           !identical(DBService.instance.followBox.get(item.id), item)) {
         return;
       }
-      final previous = roomProfiles[item.id];
+      final cached = roomProfile(item.id);
+      final previous = cached.value;
       // 空值或离线响应不覆盖最近一次可用的封面。
-      roomProfiles[item.id] = LiveRoomProfile(
+      cached.value = LiveRoomProfile(
         status: profile.status,
         cover: _usableImage(profile.cover) ?? previous?.cover ?? '',
         title: profile.title.trim().isNotEmpty
@@ -432,7 +435,7 @@ class FollowService extends GetxService {
   @override
   void onClose() {
     _disposed = true;
-    roomProfiles.clear();
+    _roomProfiles.clear();
     updateTimer?.cancel();
     subscription?.cancel();
     super.onClose();

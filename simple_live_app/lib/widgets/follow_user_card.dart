@@ -25,7 +25,7 @@ class FollowUserCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Obx(() {
       // 只订阅服务已缓存的资料；卡片构建不触发房间资料请求。
-      final profile = FollowService.instance.roomProfiles[item.id];
+      final profile = FollowService.instance.roomProfile(item.id).value;
       final status = item.liveStatus.value;
       final site = Sites.allSites[item.siteId]!;
       final cover = profile?.cover.trim() ?? '';

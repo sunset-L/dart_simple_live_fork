@@ -86,6 +86,11 @@ class SearchListController extends BasePageController {
   bool shouldAdvancePage(List result) =>
       site.id == Constant.kDouyin || super.shouldAdvancePage(result);
 
+  bool _hasNextSearchPage(bool hasMore, List items) {
+    if (site.id == Constant.kDouyin) return hasMore;
+    return items.isNotEmpty && (site.id == Constant.kBiliBili || hasMore);
+  }
+
   @override
   Future<List> getData(int page, int pageSize) async {
     if (keyword.isEmpty) return [];
@@ -97,13 +102,13 @@ class SearchListController extends BasePageController {
     if (searchMode.value == 1) {
       final result = await site.liveSite.searchAnchors(keyword, page: page);
       if (revision == _queryRevision) {
-        _hasMore = site.id != Constant.kDouyin || result.hasMore;
+        _hasMore = _hasNextSearchPage(result.hasMore, result.items);
       }
       return result.items;
     }
     final result = await site.liveSite.searchRooms(keyword, page: page);
     if (revision == _queryRevision) {
-      _hasMore = site.id != Constant.kDouyin || result.hasMore;
+      _hasMore = _hasNextSearchPage(result.hasMore, result.items);
     }
     return result.items;
   }

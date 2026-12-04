@@ -1,6 +1,8 @@
 package com.kk.simple_live.player
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.RectF
@@ -86,6 +88,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private var sheetRefresh: (() -> Unit)? = null
     private var roomPager: NativePlayerPager? = null
     private var followRefresh: NativePlayerRefresh? = null
+    private val logoBitmaps = mutableMapOf<String, Bitmap>()
     private var disposed = false
     private var safeLeft = 0; private var safeTop = 0; private var safeRight = 0; private var safeBottom = 0
 
@@ -405,7 +408,11 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private fun maps(key: String) = (data[key] as? List<*>)?.filterIsInstance<Map<*, *>>() ?: emptyList()
     private fun loadLogo(view: ImageView, path: String) {
         if (view.tag == path) return
-        view.tag = path; view.setImageBitmap(runCatching { activity.assets.open("flutter_assets/$path").use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull())
+        view.tag = path
+        val bitmap = logoBitmaps[path] ?: runCatching {
+            activity.assets.open("flutter_assets/$path").use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()?.also { logoBitmaps[path] = it }
+        view.setImageBitmap(bitmap)
     }
     private inner class RoomAdapter(val mode: String) : BaseAdapter() {
         var items: List<Map<*, *>> = emptyList()
