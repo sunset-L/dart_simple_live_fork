@@ -65,7 +65,7 @@ class ParseController extends GetxController {
 
   Future<T?> _chooseUrlValue<T>(String title, List<T> items,
       String Function(T) label, bool Function() isCurrent,
-      {String Function(T)? subtitle}) async {
+      {String? Function(T)? subtitle}) async {
     final navigator = Get.key.currentState;
     final context = Get.context;
     if (!isCurrent() || navigator == null || context == null) return null;
@@ -77,9 +77,9 @@ class ParseController extends GetxController {
         children: items
             .map((item) => ListTile(
                   title: Text(label(item), textAlign: TextAlign.center),
-                  subtitle: subtitle == null
+                  subtitle: subtitle?.call(item) == null
                       ? null
-                      : Text(subtitle(item),
+                      : Text(subtitle!.call(item)!,
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                   onTap: () {
                     // 只关闭本次选择弹窗，不能误弹出后来打开的路由。
@@ -128,35 +128,53 @@ class ParseController extends GetxController {
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
       final liveSite = site.liveSite;
-      final LivePlayUrl playUrl;
-      if (liveSite is DouyuSite) {
-        // 兼容 HLS 不承诺桌面端画质，不能让用户先选原画却复制到 2M 流。
-        playUrl = await scope
-            .run(() => liveSite.getHlsPlayUrlsByRoomId(roomId: detail.roomId))
-            .timeout(const Duration(seconds: 20));
-      } else {
-        final qualities = await scope
-            .run(() => liveSite.getPlayQualites(detail: detail))
-            .timeout(const Duration(seconds: 20));
-        _setUrlLoading(false);
-        if (!isCurrent()) return;
-        if (qualities.isEmpty) {
-          SmartDialog.showToast("读取直链失败，无法读取清晰度");
-          return;
-        }
-        final quality = await _chooseUrlValue<LivePlayQuality>(
-            "选择清晰度", qualities, (item) => item.quality, isCurrent);
-        if (!isCurrent() || quality == null) return;
-        _setUrlLoading(true);
-        playUrl = await scope
-            .run(() => liveSite is BiliBiliSite
-                ? liveSite.getCastPlayUrlsByRoomId(
-                    roomId: detail.roomId, quality: quality)
-                : liveSite.getPlayUrls(detail: detail, quality: quality))
-            .timeout(const Duration(seconds: 20));
-      }
+      final qualities = await scope
+          .run(() => liveSite.getPlayQualites(detail: detail))
+          .timeout(const Duration(seconds: 20));
       _setUrlLoading(false);
       if (!isCurrent()) return;
+      if (qualities.isEmpty) {
+        SmartDialog.showToast(
+            "\u8bfb\u53d6\u76f4\u94fe\u5931\u8d25\uff0c\u65e0\u6cd5\u8bfb\u53d6\u6e05\u6670\u5ea6");
+        return;
+      }
+      final quality = await _chooseUrlValue<LivePlayQuality>(
+          liveSite is DouyuSite
+              ? "\u9009\u62e9\u6597\u9c7c\u76f4\u94fe\u753b\u8d28"
+              : "\u9009\u62e9\u6e05\u6670\u5ea6",
+          qualities,
+          (item) => item.quality,
+          isCurrent,
+          subtitle: (item) => item.data is DouyuPlayData &&
+                  (item.data as DouyuPlayData).rate == 0
+              ? "\u539f\u753b\uff08\u6700\u9ad8\u6863\uff0c\u9700\u6709\u6548\u6388\u6743\uff09"
+              : null);
+      if (!isCurrent() || quality == null) return;
+      final directDouyuSite = liveSite is DouyuSite
+          ? (DouyuSite()..dyAuth = liveSite.dyAuth)
+          : null;
+      _setUrlLoading(true);
+      final LivePlayUrl playUrl = await scope
+          .run(() => liveSite is BiliBiliSite
+              ? liveSite.getCastPlayUrlsByRoomId(
+                  roomId: detail.roomId, quality: quality)
+              : liveSite is DouyuSite
+                  ? directDouyuSite!.getCastFlvPlayUrlsByRoomId(
+                      roomId: detail.roomId, quality: quality)
+                  : liveSite.getPlayUrls(detail: detail, quality: quality))
+          .timeout(const Duration(seconds: 20));
+      _setUrlLoading(false);
+      if (!isCurrent()) return;
+      if (liveSite is DouyuSite &&
+          quality.data is DouyuPlayData &&
+          (quality.data as DouyuPlayData).rate == 0 &&
+          directDouyuSite!.lastQualityDowngraded) {
+        final actual = directDouyuSite.lastDowngradeLabel;
+        SmartDialog.showToast(actual.isEmpty
+            ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
+            : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
+        return;
+      }
       if (playUrl.urls.isEmpty) {
         SmartDialog.showToast("读取直链失败，没有可用线路");
         return;
@@ -169,7 +187,11 @@ class ParseController extends GetxController {
           subtitle: (item) => item);
       if (!isCurrent() || url == null) return;
       await Clipboard.setData(ClipboardData(text: url));
-      if (isCurrent()) SmartDialog.showToast("已复制直链");
+      if (isCurrent()) {
+        SmartDialog.showToast(liveSite is DouyuSite
+            ? "\u5df2\u590d\u5236\u6597\u9c7c ${quality.quality} FLV \u76f4\u94fe\uff0c\u8bf7\u5c3d\u5feb\u4f7f\u7528"
+            : "\u5df2\u590d\u5236\u76f4\u94fe");
+      }
     } on TimeoutException {
       if (isCurrent()) SmartDialog.showToast("读取直链超时，请稍后重试");
     } on PlatformException {

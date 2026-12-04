@@ -505,7 +505,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void onNativePageOpenFailed(Object error) {
     if (_disposed || _closingLiveRoom) return;
     _backgroundPlaybackSuspended = true;
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _cancelUrlRefresh();
     stopHealthCheck();
     liveDanmaku.stop();
@@ -900,7 +900,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
     _closingLiveRoom = true;
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _stablePlaybackTimer?.cancel();
     autoExitTimer?.cancel();
     _retryTimer?.cancel();
@@ -937,7 +937,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _requestedQuality = qualites[currentQuality];
     }
     _rememberCurrentLine();
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     //messages.clear();
     superChats.clear();
@@ -2620,6 +2620,48 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   bool _copyingPlayUrl = false;
+  DialogRoute<LivePlayQuality>? _douyuDirectLinkQualityDialog;
+
+  void _invalidatePlaybackGeneration() {
+    _playbackGeneration++;
+    final dialog = _douyuDirectLinkQualityDialog;
+    _douyuDirectLinkQualityDialog = null;
+    final navigator = dialog?.navigator;
+    if (dialog != null && dialog.isActive && navigator?.mounted == true) {
+      navigator!.removeRoute(dialog);
+    }
+  }
+
+  Future<LivePlayQuality?> _chooseDouyuDirectLinkQuality(
+    List<LivePlayQuality> items,
+    bool Function() isCurrent,
+  ) async {
+    final navigator = Get.key.currentState;
+    final context = Get.context;
+    if (!isCurrent() || navigator == null || context == null) return null;
+    late final DialogRoute<LivePlayQuality> route;
+    route = DialogRoute<LivePlayQuality>(
+      context: context,
+      builder: (_) => SimpleDialog(
+        title: const Text("\u9009\u62e9\u6597\u9c7c\u76f4\u94fe\u753b\u8d28"),
+        children: items.map((item) {
+          final isOriginal = item.data is DouyuPlayData &&
+              (item.data as DouyuPlayData).rate == 0;
+          return ListTile(
+            title: Text(item.quality, textAlign: TextAlign.center),
+            subtitle: isOriginal
+                ? const Text("\u539f\u753b\uff08\u6700\u9ad8\u6863\uff09",
+                    textAlign: TextAlign.center)
+                : null,
+            onTap: () {
+              if (isCurrent() && route.isCurrent) navigator.pop(item);
+            },
+          );
+        }).toList(),
+      ),
+    );
+    return navigator.push<LivePlayQuality>(route);
+  }
 
   /// 按当前清晰度生成直链；旧房间或旧播放源的结果不能写入剪贴板。
   Future<void> copyPlayUrl() async {
@@ -2659,17 +2701,40 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       final sourceUrl = await nativePlayer.getCurrentUrl();
       if (!isCurrent() || sourceUrl == null) return;
       final liveSite = selectedSite.liveSite;
-      _showToast(
-          liveSite is DouyuSite ? "正在获取斗鱼 HLS 兼容直链，画质由移动端接口提供…" : "正在获取播放直链…");
+      var linkQuality = quality;
+      if (liveSite is DouyuSite) {
+        final chosenQuality =
+            await _chooseDouyuDirectLinkQuality(qualites, isCurrent);
+        if (!isCurrent() || chosenQuality == null) return;
+        linkQuality = chosenQuality;
+      }
+      final directDouyuSite = liveSite is DouyuSite
+          ? (DouyuSite()..dyAuth = liveSite.dyAuth)
+          : null;
+      _showToast(liveSite is DouyuSite
+          ? "\u6b63\u5728\u83b7\u53d6\u6597\u9c7c FLV \u76f4\u94fe\uff08\u6309\u6240\u9009\u753b\u8d28\uff09\u2026"
+          : "\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u2026");
       final playUrl = await scope
           .run(() => liveSite is BiliBiliSite
               ? liveSite.getCastPlayUrlsByRoomId(
-                  roomId: roomDetail.roomId, quality: quality)
+                  roomId: roomDetail.roomId, quality: linkQuality)
               : liveSite is DouyuSite
-                  ? liveSite.getHlsPlayUrlsByRoomId(roomId: roomDetail.roomId)
-                  : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
+                  ? directDouyuSite!.getCastFlvPlayUrlsByRoomId(
+                      roomId: roomDetail.roomId, quality: linkQuality)
+                  : liveSite.getPlayUrls(
+                      detail: roomDetail, quality: linkQuality))
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
+      if (liveSite is DouyuSite &&
+          linkQuality.data is DouyuPlayData &&
+          (linkQuality.data as DouyuPlayData).rate == 0 &&
+          directDouyuSite!.lastQualityDowngraded) {
+        final actual = directDouyuSite.lastDowngradeLabel;
+        _showToast(actual.isEmpty
+            ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
+            : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u670d\u52a1\u5668\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
+        return;
+      }
       if (playUrl.urls.isEmpty) {
         _showToast("无法读取播放地址");
         return;
@@ -2679,8 +2744,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       copying = true;
       await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
       if (isCurrent()) {
-        _showToast(
-            liveSite is DouyuSite ? "已复制斗鱼 HLS 兼容直链，画质与本机选择独立" : "已复制播放直链");
+        _showToast(liveSite is DouyuSite
+            ? "\u5df2\u590d\u5236\u6597\u9c7c ${linkQuality.quality} FLV \u76f4\u94fe\uff0c\u8bf7\u5c3d\u5feb\u4f7f\u7528"
+            : "\u5df2\u590d\u5236\u64ad\u653e\u76f4\u94fe");
       }
     } on TimeoutException {
       if (isCurrent()) _showToast("获取播放直链超时，请稍后重试");
@@ -2866,7 +2932,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     isBackground = true;
     _backgroundPlaybackSuspended = true;
     // 让已经发出的取流请求失效，防止结果在后台重新启动播放器。
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _resetPlaybackRecovery();
     _cancelUrlRefresh();
     stopHealthCheck();
@@ -2942,6 +3008,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
 
   @override
   void onClose() {
+    _invalidatePlaybackGeneration();
     _disposed = true;
     if (FloatingSession.instance.onRestoreRoomPage ==
         _restoreRoomFromFloating) {
