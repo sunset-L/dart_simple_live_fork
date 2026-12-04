@@ -62,6 +62,7 @@ object NativeIcons {
                 "followFilled" -> Pair(remix, 0xee0e)
                 "followTab" -> Pair(remix, 0xee0b)
                 "history" -> Pair(remix, 0xee17)
+                "cast" -> Pair(material, 0xe144)
                 "share" -> Pair(remix, 0xf0fe)
                 "info" -> Pair(remix, 0xee59)
                 "infoFilled" -> Pair(remix, 0xee58)

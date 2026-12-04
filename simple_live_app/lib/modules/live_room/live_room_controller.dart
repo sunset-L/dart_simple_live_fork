@@ -178,6 +178,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         ...super.nativePageData,
         'title': detail.value?.title ?? '直播间',
         'roomKey': '${site.id}_$roomId',
+        'castHlsUrls': site.id == Constant.kDouyu
+            ? {
+                for (final url in playUrls)
+                  if (DouyuSite.toHlsUrl(url) case final String hls) url: hls,
+              }
+            : const <String, String>{},
         'dark': Get.isDarkMode,
         'backgroundColor': Get.theme.scaffoldBackgroundColor.toARGB32(),
         'cardColor': Get.theme.cardColor.toARGB32(),
