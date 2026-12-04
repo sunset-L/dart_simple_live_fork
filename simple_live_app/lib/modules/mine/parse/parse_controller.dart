@@ -138,11 +138,21 @@ class ParseController extends GetxController {
             "\u8bfb\u53d6\u76f4\u94fe\u5931\u8d25\uff0c\u65e0\u6cd5\u8bfb\u53d6\u6e05\u6670\u5ea6");
         return;
       }
+      final orderedQualities = liveSite is DouyuSite
+          ? [
+              ...qualities.where((item) =>
+                  item.data is DouyuPlayData &&
+                  (item.data as DouyuPlayData).rate == 0),
+              ...qualities.where((item) =>
+                  item.data is! DouyuPlayData ||
+                  (item.data as DouyuPlayData).rate != 0),
+            ]
+          : qualities;
       final quality = await _chooseUrlValue<LivePlayQuality>(
           liveSite is DouyuSite
               ? "\u9009\u62e9\u6597\u9c7c\u76f4\u94fe\u753b\u8d28"
               : "\u9009\u62e9\u6e05\u6670\u5ea6",
-          qualities,
+          orderedQualities,
           (item) => item.quality,
           isCurrent,
           subtitle: (item) => item.data is DouyuPlayData &&
@@ -179,12 +189,17 @@ class ParseController extends GetxController {
         SmartDialog.showToast("读取直链失败，没有可用线路");
         return;
       }
-      final url = await _chooseUrlValue<String>(
-          liveSite is DouyuSite ? "斗鱼 HLS 兼容直链（画质由移动端接口提供）" : "选择线路",
-          playUrl.urls,
-          (item) => "线路${playUrl.urls.indexOf(item) + 1}",
-          isCurrent,
-          subtitle: (item) => item);
+      String? url;
+      if (liveSite is DouyuSite) {
+        url = playUrl.urls.first;
+      } else {
+        url = await _chooseUrlValue<String>(
+            "\u9009\u62e9\u7ebf\u8def",
+            playUrl.urls,
+            (item) => "\u7ebf\u8def${playUrl.urls.indexOf(item) + 1}",
+            isCurrent,
+            subtitle: (item) => item);
+      }
       if (!isCurrent() || url == null) return;
       await Clipboard.setData(ClipboardData(text: url));
       if (isCurrent()) {

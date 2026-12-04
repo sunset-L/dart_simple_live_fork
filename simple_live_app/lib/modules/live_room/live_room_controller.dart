@@ -30,6 +30,11 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+typedef _DouyuDirectLinkChoice = ({
+  LivePlayQuality? quality,
+  String? url,
+});
+
 class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   final Site pSite;
   final String pRoomId;
@@ -2620,7 +2625,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   bool _copyingPlayUrl = false;
-  DialogRoute<LivePlayQuality>? _douyuDirectLinkQualityDialog;
+  DialogRoute<_DouyuDirectLinkChoice>? _douyuDirectLinkQualityDialog;
 
   void _invalidatePlaybackGeneration() {
     _playbackGeneration++;
@@ -2632,47 +2637,74 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  Future<LivePlayQuality?> _chooseDouyuDirectLinkQuality(
-    List<LivePlayQuality> items,
-    bool Function() isCurrent,
-  ) async {
+  Future<_DouyuDirectLinkChoice?> _chooseDouyuDirectLinkQuality({
+    required String currentUrl,
+    required String currentQuality,
+    required List<LivePlayQuality> lowerQualities,
+    required bool Function() isCurrent,
+  }) async {
     final navigator = Get.key.currentState;
     final context = Get.context;
     if (!isCurrent() || navigator == null || context == null) return null;
-    late final DialogRoute<LivePlayQuality> route;
-    route = DialogRoute<LivePlayQuality>(
+    late final DialogRoute<_DouyuDirectLinkChoice> route;
+    route = DialogRoute<_DouyuDirectLinkChoice>(
       context: context,
       builder: (_) => SimpleDialog(
-        title: const Text("\u9009\u62e9\u6597\u9c7c\u76f4\u94fe\u753b\u8d28"),
-        children: items.map((item) {
-          final isOriginal = item.data is DouyuPlayData &&
-              (item.data as DouyuPlayData).rate == 0;
-          return ListTile(
-            title: Text(item.quality, textAlign: TextAlign.center),
-            subtitle: isOriginal
-                ? const Text("\u539f\u753b\uff08\u6700\u9ad8\u6863\uff09",
-                    textAlign: TextAlign.center)
-                : null,
+        title: const Text("\u590d\u5236\u6597\u9c7c\u64ad\u653e\u76f4\u94fe"),
+        children: [
+          ListTile(
+            title: Text("\u5f53\u524d\u64ad\u653e \u00b7 $currentQuality",
+                textAlign: TextAlign.center),
+            subtitle: const Text(
+                "\u590d\u5236\u5f53\u524d\u64ad\u653e\u5730\u5740",
+                textAlign: TextAlign.center),
             onTap: () {
-              if (isCurrent() && route.isCurrent) navigator.pop(item);
+              if (isCurrent() && route.isCurrent) {
+                navigator.pop((quality: null, url: currentUrl));
+              }
             },
-          );
-        }).toList(),
+          ),
+          if (lowerQualities.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 12, 24, 4),
+              child: Text("\u53ef\u7528\u4f4e\u753b\u8d28",
+                  textAlign: TextAlign.center),
+            ),
+            ...lowerQualities.map((item) => ListTile(
+                  title: Text(item.quality, textAlign: TextAlign.center),
+                  onTap: () {
+                    if (isCurrent() && route.isCurrent) {
+                      navigator.pop((quality: item, url: null));
+                    }
+                  },
+                )),
+          ],
+        ],
       ),
     );
-    return navigator.push<LivePlayQuality>(route);
+    _douyuDirectLinkQualityDialog = route;
+    try {
+      return await navigator.push(route);
+    } finally {
+      if (identical(_douyuDirectLinkQualityDialog, route)) {
+        _douyuDirectLinkQualityDialog = null;
+      }
+    }
   }
 
-  /// 按当前清晰度生成直链；旧房间或旧播放源的结果不能写入剪贴板。
   Future<void> copyPlayUrl() async {
-    if (_copyingPlayUrl ||
+    if (_copyingPlayUrl) {
+      _showToast(
+          "\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\uff0c\u8bf7\u7a0d\u5019");
+      return;
+    }
+    if (_disposed ||
+        _closingLiveRoom ||
         !liveStatus.value ||
-        !_canResumePlayback ||
-        _disposed ||
-        isPlayerHandedOver ||
         detail.value == null ||
-        currentQuality < 0 ||
-        currentQuality >= qualites.length) {
+        isPlayerHandedOver) {
+      _showToast(
+          "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u5730\u5740");
       return;
     }
     _copyingPlayUrl = true;
@@ -2681,93 +2713,152 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final selectedSite = site;
     final selectedRoom = roomId;
     final roomDetail = detail.value!;
-    final qualityIndex = currentQuality;
-    final quality = qualites[qualityIndex];
     final scope = LiveRequestScope();
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         !_disposed &&
+        !_closingLiveRoom &&
         !isPlayerHandedOver &&
-        nativePlayer.onResolveCastSources == resolveCastSources &&
         revision == _sourceRevision &&
         identical(site, selectedSite) &&
-        roomId == selectedRoom &&
-        qualityIndex == currentQuality &&
-        qualityIndex < qualites.length &&
-        identical(qualites[qualityIndex], quality);
+        roomId == selectedRoom;
     var copying = false;
     try {
-      if (!isCurrent()) return;
       final sourceUrl = await nativePlayer.getCurrentUrl();
-      if (!isCurrent() || sourceUrl == null) return;
-      final liveSite = selectedSite.liveSite;
-      var linkQuality = quality;
-      if (liveSite is DouyuSite) {
-        final chosenQuality =
-            await _chooseDouyuDirectLinkQuality(qualites, isCurrent);
-        if (!isCurrent() || chosenQuality == null) return;
-        linkQuality = chosenQuality;
+      if (!isCurrent()) return;
+      if (sourceUrl == null || sourceUrl.isEmpty) {
+        _showToast(
+            "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u5730\u5740");
+        return;
       }
-      final directDouyuSite = liveSite is DouyuSite
-          ? (DouyuSite()..dyAuth = liveSite.dyAuth)
-          : null;
-      _showToast(liveSite is DouyuSite
-          ? "\u6b63\u5728\u83b7\u53d6\u6597\u9c7c FLV \u76f4\u94fe\uff08\u6309\u6240\u9009\u753b\u8d28\uff09\u2026"
-          : "\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u2026");
+      final liveSite = selectedSite.liveSite;
+      if (liveSite is DouyuSite) {
+        final selectedIndex =
+            currentQuality >= 0 && currentQuality < qualites.length
+                ? currentQuality
+                : -1;
+        final playingQuality = selectedIndex >= 0
+            ? qualites[selectedIndex].quality
+            : "\u5f53\u524d\u753b\u8d28";
+        final lowerQualities = selectedIndex >= 0
+            ? qualites.skip(selectedIndex + 1).toList()
+            : qualites.toList();
+        final choice = await _chooseDouyuDirectLinkQuality(
+          currentUrl: sourceUrl,
+          currentQuality: playingQuality,
+          lowerQualities: lowerQualities,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent() || choice == null) return;
+        String url;
+        String qualityLabel;
+        if (choice.url != null) {
+          final actualUrl = await nativePlayer.getCurrentUrl();
+          if (!isCurrent() || actualUrl != sourceUrl) {
+            if (isCurrent()) {
+              _showToast(
+                  "\u64ad\u653e\u7ebf\u8def\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u83b7\u53d6\u76f4\u94fe");
+            }
+            return;
+          }
+          url = choice.url!;
+          qualityLabel = playingQuality;
+        } else {
+          final quality = choice.quality;
+          if (quality == null) return;
+          _showToast(
+              "\u6b63\u5728\u83b7\u53d6${quality.quality}\u76f4\u94fe\u2026");
+          final directDouyuSite = DouyuSite()..dyAuth = liveSite.dyAuth;
+          final playUrl = await scope
+              .run(() => directDouyuSite.getCastFlvPlayUrlsByRoomId(
+                    roomId: roomDetail.roomId,
+                    quality: quality,
+                  ))
+              .timeout(const Duration(seconds: 20));
+          if (!isCurrent()) return;
+          if (quality.data is DouyuPlayData &&
+              (quality.data as DouyuPlayData).rate == 0 &&
+              directDouyuSite.lastQualityDowngraded) {
+            final actual = directDouyuSite.lastDowngradeLabel;
+            _showToast(actual.isEmpty
+                ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
+                : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u670d\u52a1\u5668\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
+            return;
+          }
+          if (playUrl.urls.isEmpty) {
+            _showToast("\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740");
+            return;
+          }
+          url = playUrl.urls.first;
+          qualityLabel = quality.quality;
+        }
+        copying = true;
+        await Clipboard.setData(ClipboardData(text: url));
+        if (isCurrent()) {
+          _showToast(
+              "\u5df2\u590d\u5236\u6597\u9c7c $qualityLabel \u76f4\u94fe");
+        }
+        return;
+      }
+
+      if (currentQuality < 0 || currentQuality >= qualites.length) {
+        _showToast(
+            "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u753b\u8d28");
+        return;
+      }
+      final quality = qualites[currentQuality];
+      _showToast("\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u2026");
       final playUrl = await scope
           .run(() => liveSite is BiliBiliSite
               ? liveSite.getCastPlayUrlsByRoomId(
-                  roomId: roomDetail.roomId, quality: linkQuality)
-              : liveSite is DouyuSite
-                  ? directDouyuSite!.getCastFlvPlayUrlsByRoomId(
-                      roomId: roomDetail.roomId, quality: linkQuality)
-                  : liveSite.getPlayUrls(
-                      detail: roomDetail, quality: linkQuality))
+                  roomId: roomDetail.roomId, quality: quality)
+              : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
-      if (liveSite is DouyuSite &&
-          linkQuality.data is DouyuPlayData &&
-          (linkQuality.data as DouyuPlayData).rate == 0 &&
-          directDouyuSite!.lastQualityDowngraded) {
-        final actual = directDouyuSite.lastDowngradeLabel;
-        _showToast(actual.isEmpty
-            ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
-            : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u670d\u52a1\u5668\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
-        return;
-      }
       if (playUrl.urls.isEmpty) {
-        _showToast("无法读取播放地址");
+        _showToast("\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740");
         return;
       }
       final actualUrl = await nativePlayer.getCurrentUrl();
-      if (!isCurrent() || actualUrl != sourceUrl) return;
+      if (!isCurrent() || actualUrl != sourceUrl) {
+        if (isCurrent()) {
+          _showToast(
+              "\u64ad\u653e\u7ebf\u8def\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u83b7\u53d6\u76f4\u94fe");
+        }
+        return;
+      }
       copying = true;
       await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
       if (isCurrent()) {
-        _showToast(liveSite is DouyuSite
-            ? "\u5df2\u590d\u5236\u6597\u9c7c ${linkQuality.quality} FLV \u76f4\u94fe\uff0c\u8bf7\u5c3d\u5feb\u4f7f\u7528"
-            : "\u5df2\u590d\u5236\u64ad\u653e\u76f4\u94fe");
+        _showToast("\u5df2\u590d\u5236\u64ad\u653e\u76f4\u94fe");
       }
     } on TimeoutException {
-      if (isCurrent()) _showToast("获取播放直链超时，请稍后重试");
+      if (isCurrent()) {
+        _showToast(
+            "\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+      }
     } on CoreError catch (error) {
       if (isCurrent()) {
         final message = error.message;
-        _showToast((message.contains('画质') || message.contains('清晰度')) &&
+        _showToast((message.contains('\u753b\u8d28') ||
+                    message.contains('\u6e05\u6670\u5ea6')) &&
                 !message.contains('://') &&
                 !message.contains('\n')
-            ? message.replaceAll('投屏', '直链')
-            : "无法读取播放地址，请检查网络或当前清晰度");
+            ? message.replaceAll('\u6295\u5c4f', '\u76f4\u94fe')
+            : "\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u6216\u5f53\u524d\u6e05\u6670\u5ea6");
       }
     } catch (_) {
-      if (isCurrent()) _showToast(copying ? "复制播放直链失败，请重试" : "无法读取播放地址，请稍后重试");
+      if (isCurrent()) {
+        _showToast(copying
+            ? "\u590d\u5236\u64ad\u653e\u76f4\u94fe\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5"
+            : "\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+      }
     } finally {
       scope.cancel();
       _copyingPlayUrl = false;
     }
   }
 
-  // 设置弹窗全部由原生页面创建，保存仍沿用现有 Hive/GetX 设置。
   void showDanmuSettingsSheet() =>
       unawaited(nativePlayer.showPlayerDialog('settings'));
   void showPlayerSettingsSheet() => showDanmuSettingsSheet();
