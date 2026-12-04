@@ -174,16 +174,125 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   int _nativeRoomRefreshRevision = 0;
 
   @override
+  Future<Map<String, dynamic>> resolveCastSources(
+      Map<String, dynamic> arguments) async {
+    final fallback = await super.resolveCastSources(arguments);
+    if (fallback.containsKey('error')) return fallback;
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final expectedRoomKey = '${site.id}_$roomId';
+    final expectedUrl = arguments['url'] as String;
+    final selectedQualityIndex = currentQuality;
+    final selectedQuality =
+        selectedQualityIndex >= 0 && selectedQualityIndex < qualites.length
+            ? qualites[selectedQualityIndex]
+            : null;
+    final roomDetail = detail.value;
+    final liveSite = site.liveSite;
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        !_disposed &&
+        !isPlayerHandedOver &&
+        revision == _sourceRevision &&
+        expectedRoomKey == '${site.id}_$roomId' &&
+        arguments['roomKey'] == expectedRoomKey &&
+        selectedQualityIndex == currentQuality &&
+        (selectedQuality == null ||
+            (selectedQualityIndex < qualites.length &&
+                identical(qualites[selectedQualityIndex], selectedQuality)));
+    const changed = {'error': '直播间、画质或线路已变化，请重新打开投屏'};
+    final scope = LiveRequestScope();
+    try {
+      // 整个 Dart 解析阶段限时，避免串行 CDN 请求超过原生的 25 秒等待。
+      return await scope.run(() async {
+        if (!isCurrent() ||
+            await nativePlayer.getCurrentUrl() != expectedUrl ||
+            !isCurrent()) {
+          return changed;
+        }
+        Map<String, dynamic> result = fallback;
+        if (liveSite is DouyuSite && arguments['originalStream'] == true) {
+          result = {
+            'urls': [expectedUrl],
+            'requireHls': false,
+            'platform': 'douyu',
+          };
+        } else if (liveSite is BiliBiliSite || liveSite is DouyuSite) {
+          if (selectedQuality == null || roomDetail == null) {
+            return {'error': '当前画质尚未确认，请等待播放后重试投屏'};
+          }
+          if (liveSite is BiliBiliSite) {
+            final sources = await liveSite.getCastPlayUrlsByRoomId(
+              roomId: roomDetail.roomId,
+              quality: selectedQuality,
+            );
+            result = {
+              'urls': sources.urls,
+              'requireHls': true,
+              'platform': 'bilibili',
+            };
+          } else if (liveSite is DouyuSite) {
+            // 普通取流会更新授权诊断状态并临时回退 Cookie，投屏隔离这些副作用。
+            final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
+            final sources = await castSite.getPlayUrls(
+              detail: roomDetail,
+              quality: selectedQuality,
+            );
+            if (castSite.lastQualityDowngraded) {
+              final actual = castSite.lastDowngradeLabel;
+              return {
+                'error':
+                    '当前选择${selectedQuality.quality}，斗鱼投屏接口${actual.isEmpty ? '返回了较低画质' : '仅返回$actual'}，未自动更改画质，请手动选择后重试',
+              };
+            }
+            final hls = sources.urls
+                .map(DouyuSite.toHlsUrl)
+                .whereType<String>()
+                .toSet()
+                .toList();
+            if (hls.isEmpty) {
+              return {'error': '斗鱼当前画质没有可用的 HLS 投屏候选，请稍后重试'};
+            }
+            result = {
+              // 仅为候选，必须由原生校验完整分片链后再交给电视。
+              'urls': hls,
+              'requireHls': true,
+              'platform': 'douyu',
+            };
+          }
+        }
+        if (!isCurrent() ||
+            await nativePlayer.getCurrentUrl() != expectedUrl ||
+            !isCurrent()) {
+          return changed;
+        }
+        return result;
+      }).timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      return {'error': '获取投屏地址超时，请检查网络后重试'};
+    } on CoreError catch (error) {
+      if (!isCurrent()) return changed;
+      // 只返回明确的业务提示，不把网络异常中的签名地址或请求头带回界面。
+      final message = error.message;
+      return {
+        'error': message.contains('投屏') &&
+                !message.contains('://') &&
+                !message.contains('\n')
+            ? message
+            : '${site.name}投屏取流失败，请检查网络、当前画质或授权后重试',
+      };
+    } catch (_) {
+      return isCurrent() ? {'error': '获取投屏地址失败，请稍后重试'} : changed;
+    } finally {
+      scope.cancel();
+    }
+  }
+
+  @override
   Map<String, dynamic> get nativePageData => {
         ...super.nativePageData,
         'title': detail.value?.title ?? '直播间',
         'roomKey': '${site.id}_$roomId',
-        'castHlsUrls': site.id == Constant.kDouyu
-            ? {
-                for (final url in playUrls)
-                  if (DouyuSite.toHlsUrl(url) case final String hls) url: hls,
-              }
-            : const <String, String>{},
         'dark': Get.isDarkMode,
         'backgroundColor': Get.theme.scaffoldBackgroundColor.toARGB32(),
         'cardColor': Get.theme.cardColor.toARGB32(),

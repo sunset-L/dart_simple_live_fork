@@ -90,6 +90,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private var followRefresh: NativePlayerRefresh? = null
     private val logoBitmaps = mutableMapOf<String, Bitmap>()
     private var cancelCastDiscovery: (() -> Unit)? = null
+    private var cancelCastRequest: (() -> Unit)? = null
     private var disposed = false
     private var safeLeft = 0; private var safeTop = 0; private var safeRight = 0; private var safeBottom = 0
 
@@ -598,6 +599,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     }
     private fun clearSheet() {
         cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
+        cancelCastRequest?.invoke(); cancelCastRequest = null
         durationDialog?.dismiss(); durationDialog = null
         sheetRefresh = null; sheetSelectionRefresh = null; sheetItemsRefresh = null; roomPager?.dispose(); roomPager = null; sheet?.dispose(); sheet = null
         val result = sheetResult; sheetResult = null; result?.success(null)
@@ -830,13 +832,13 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         val status = label("正在搜索电视…")
         box.addView(status)
         box.addView(label("电视直接播放当前直播地址，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
-        var preferHls = false
-        if ((data["castHlsUrls"] as? Map<*, *>)?.isNotEmpty() == true) {
+        var originalStream = false
+        if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
             val toggle = NativePlayerSwitch(activity, style)
             val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-            row.addView(style.text("兼容模式：使用同源 HLS", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(style.text("使用原始 FLV（需电视支持）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(toggle)
-            toggle.setOnCheckedChangeListener { _, checked -> preferHls = checked }
+            toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
             box.addView(row)
         }
         val devices = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -865,15 +867,27 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                                 if (source == null) {
                                     status.text = "尚未取得直播地址，请等待直播开始播放后重试"
                                 } else {
-                                    busy = true; status.text = "正在连接 ${device.name}…"; updateButtons()
+                                    busy = true; status.text = "正在准备并检查投屏地址…"; updateButtons()
                                     cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
-                                    val hls = (data["castHlsUrls"] as? Map<*, *>)?.get(source.url) as? String
-                                    val selected = if (preferHls && hls != null) source.copy(url = hls) else source
-                                    controller.cast(device, selected) { error ->
-                                        if (!disposed && sheet === popup) {
-                                            busy = false
-                                            status.text = error ?: "已向 ${device.name} 发送播放指令，请在电视确认画面。出画后可关闭 App，停止播放请操作电视。"
-                                            updateButtons()
+                                    val roomKey = data["roomKey"]?.toString().orEmpty()
+                                    manager.resolveCastSources(source, roomKey, originalStream) { prepared ->
+                                        if (disposed || sheet !== popup) return@resolveCastSources
+                                        val error = prepared["error"] as? String
+                                        val urls = (prepared["urls"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                                        if (error != null || urls.isEmpty()) {
+                                            busy = false; status.text = error ?: "未取得可用的投屏地址"; updateButtons()
+                                        } else {
+                                            status.text = "正在检查直播分片并连接 ${device.name}…"
+                                            cancelCastRequest = controller.cast(device, source, urls,
+                                                prepared["requireHls"] == true, prepared["platform"]?.toString().orEmpty(),
+                                                { manager.castSource(source.title)?.url == source.url }) { castError ->
+                                                if (!disposed && sheet === popup) {
+                                                    cancelCastRequest = null
+                                                    busy = false
+                                                    status.text = castError ?: "已向 ${device.name} 发送播放指令，请在电视确认画面。出画后可关闭 App，停止播放请操作电视。"
+                                                    updateButtons()
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -889,7 +903,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                 })
             } catch (_: Exception) { status.text = "无法搜索设备，请检查网络及局域网权限后重试" }
         }
-        box.addView(label("电视需支持对应格式。部分线路有请求头校验，电视可能无法直连；切换画质、线路或地址到期后请重新投屏。"))
+        box.addView(label("斗鱼和 B站会检查 HLS 清单及实际分片后再投屏。电视仍需支持相应格式，地址到期后请重新投屏。"))
         scan()
     }
 

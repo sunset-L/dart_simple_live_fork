@@ -102,32 +102,45 @@ class DlnaCastController(private val context: Context) {
     }
 
     /** 交付直播 URL 后即完成操作；离房、后台、释放播放器均不向电视发送停止指令。 */
-    fun cast(device: Device, source: Source, onResult: (String?) -> Unit) {
+    fun cast(device: Device, source: Source, urls: List<String>, requireHls: Boolean,
+        platform: String, isSourceCurrent: () -> Boolean, onResult: (String?) -> Unit): () -> Unit {
         if (!connecting.compareAndSet(false, true)) {
             onResult("正在向电视发送播放指令，请稍后重试")
-            return
+            return {}
         }
+        val cancelled = AtomicBoolean()
         commands.execute {
-            val error = try {
-                val streamUri = URI(source.url)
+            var error: String? = null
+            try {
+                val resolved = if (requireHls) CastSourceProbe(device.network) { cancelled.get() }.resolve(urls)
+                    else CastSourceProbe.Resolved(source.url, source.mime)
+                if (cancelled.get()) return@execute
+                if (!isSourceCurrent()) throw CastSourceProbe.Failure("播放线路已变化，请重新投屏")
+                val streamUri = URI(resolved.url)
                 require(streamUri.scheme in listOf("http", "https") && streamUri.host != null)
                 val metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                     "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
                     "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>${escape(source.title)}</dc:title>" +
                     "<upnp:class>object.item.videoItem.videoBroadcast</upnp:class>" +
-                    "<res protocolInfo=\"http-get:*:${source.mime}:*\">${escape(source.url)}</res></item></DIDL-Lite>"
-                soap(device, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${escape(source.url)}</CurrentURI>" +
+                    "<res protocolInfo=\"http-get:*:${resolved.mime}:*\">${escape(resolved.url)}</res></item></DIDL-Lite>"
+                soap(device, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${escape(resolved.url)}</CurrentURI>" +
                     "<CurrentURIMetaData>${escape(metadata)}</CurrentURIMetaData>")
+                // 已交付 URI 后完成 Play，不因面板关闭再发送 Stop 或把电视留在半完成状态。
                 soap(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
-                null
+            } catch (failure: CastSourceProbe.Failure) {
+                val siteName = when (platform) { "bilibili" -> "B站"; "douyu" -> "斗鱼"; else -> "当前直播" }
+                error = "$siteName 暂无已验证可直投的地址：${failure.message}。手机播放不受影响。"
             } catch (_: Exception) {
-                "电视未接受播放指令，请确认投屏功能已开启，或切换直播线路后重试"
-            }
-            main.post {
-                connecting.set(false)
-                onResult(error)
+                error = "电视未接受播放指令，请确认投屏功能已开启后重试"
+            } finally {
+                val result = error
+                main.post {
+                    connecting.set(false)
+                    if (!cancelled.get()) onResult(result)
+                }
             }
         }
+        return { cancelled.set(true) }
     }
 
     private fun describe(location: URI, address: InetAddress, network: Network): Device? {

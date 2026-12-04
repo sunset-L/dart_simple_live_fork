@@ -277,6 +277,19 @@ class SystemVolumeState {
 /// 因此「页面 → 悬浮窗」切换不需要重新取流。
 class NativePlayerBridge {
   NativePlayerBridge._() {
+    _method.setMethodCallHandler((call) async {
+      if (call.method != 'resolveCastSources') {
+        throw MissingPluginException('不支持的播放器请求');
+      }
+      final resolve = onResolveCastSources;
+      if (resolve == null) {
+        return {'error': '直播间已关闭，请重新打开后投屏'};
+      }
+      if (call.arguments is! Map) {
+        return {'error': '投屏参数无效，请重新打开投屏'};
+      }
+      return resolve(Map<String, dynamic>.from(call.arguments as Map));
+    });
     _activity.setMethodCallHandler((call) async {
       if (call.method == 'playerPageAction' && call.arguments is Map) {
         final data = call.arguments as Map;
@@ -289,6 +302,9 @@ class NativePlayerBridge {
   }
 
   void Function(String action, dynamic value)? onPageAction;
+
+  Future<Map<String, dynamic>> Function(Map<String, dynamic>)?
+      onResolveCastSources;
 
   /// 在业务路由覆盖当前页前保存短暂底层，供原生播放页推入使用。
   Future<void> preparePlayerEntry() =>
