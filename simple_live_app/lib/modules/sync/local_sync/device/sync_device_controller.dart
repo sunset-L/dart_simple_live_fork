@@ -10,6 +10,7 @@ import 'package:simple_live_app/requests/sync_client_request.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 
 class SyncDeviceController extends BaseController {
@@ -97,6 +98,32 @@ class SyncDeviceController extends BaseController {
       SmartDialog.showToast("已同步哔哩哔哩账号");
     } catch (e) {
       SmartDialog.showToast("同步失败:$e");
+      Log.logPrint(e);
+    } finally {
+      SmartDialog.dismiss();
+    }
+  }
+
+  void syncDouyinAccount() async {
+    if (!info.supportsDouyinAccount) {
+      SmartDialog.showToast('对方设备暂不支持抖音账号同步，请更新对方应用');
+      return;
+    }
+    final account = DouyinAccountService.instance;
+    if (!account.hasAccountData) {
+      SmartDialog.showToast('请先到账号管理保存抖音 Cookie 或登录授权');
+      return;
+    }
+    try {
+      SmartDialog.showLoading(msg: '同步中...');
+      final disabled = await request.syncDouyinAccount(
+        client,
+        account.exportAccount(),
+      );
+      SmartDialog.showToast(
+          disabled.isEmpty ? '已同步抖音账号' : '已同步抖音账号，未开启${disabled.join('、')}');
+    } catch (e) {
+      SmartDialog.showToast('同步失败:$e');
       Log.logPrint(e);
     } finally {
       SmartDialog.dismiss();

@@ -87,9 +87,9 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
   void showSetting() {
     Utils.showBottomSheet(
       title: '同步选项',
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: ListView(
+        padding: EdgeInsets.zero,
+        shrinkWrap: true,
         children: [
           AppStyle.divider,
           Obx(
@@ -139,6 +139,16 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
               value: controller.isSyncDouyuAccount.value,
               controlAffinity: ListTileControlAffinity.trailing,
               onChanged: (value) => controller.changeIsSyncDouyuAccount(),
+            ),
+          ),
+          AppStyle.divider,
+          Obx(
+            () => CheckboxListTile(
+              secondary: const Icon(Remix.account_circle_line),
+              title: const Text('同步抖音账号'),
+              value: controller.isSyncDouyinAccount.value,
+              controlAffinity: ListTileControlAffinity.trailing,
+              onChanged: (value) => controller.changeIsSyncDouyinAccount(),
             ),
           ),
           AppStyle.divider,

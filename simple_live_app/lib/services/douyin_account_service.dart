@@ -10,6 +10,15 @@ enum DouyinAuthorizationUse { stream, search, danmaku }
 class DouyinAccountService extends GetxService {
   static DouyinAccountService get instance => Get.find<DouyinAccountService>();
 
+  /// 独立同步账号时不由通用设置覆盖这些键。
+  static const storageKeys = {
+    LocalStorageService.kDouyinCookie,
+    LocalStorageService.kDouyinAuthorization,
+    LocalStorageService.kDouyinStreamAuthEnabled,
+    LocalStorageService.kDouyinSearchAuthEnabled,
+    LocalStorageService.kDouyinDanmakuAuthEnabled,
+  };
+
   /// 保留已有手动 ttwid 配置，它只覆盖游客取流凭证。
   var cookie = '';
   final hasCookie = false.obs;
@@ -87,6 +96,109 @@ class DouyinAccountService extends GetxService {
         storage.getValue(LocalStorageService.kDouyinDanmakuAuthEnabled, false);
     setSite();
     super.onInit();
+  }
+
+  bool get hasAccountData =>
+      cookie.isNotEmpty || _cookies.values.any((cookies) => cookies.isNotEmpty);
+
+  Map<String, dynamic> exportAccount() => {
+        'version': 1,
+        'cookie': cookie,
+        'authorization': LocalStorageService.instance
+            .getValue<Map>(LocalStorageService.kDouyinAuthorization, {}),
+        'streamAuthEnabled': streamAuthEnabled.value,
+        'searchAuthEnabled': searchAuthEnabled.value,
+        'danmakuAuthEnabled': danmakuAuthEnabled.value,
+      };
+
+  /// 兼容此前只将账号保存在通用设置中的备份。
+  static Map<String, dynamic>? accountFromSettings(Map settings) {
+    if (!storageKeys.any(settings.containsKey)) return null;
+    return {
+      'version': 1,
+      'cookie': settings[LocalStorageService.kDouyinCookie] ?? '',
+      'authorization': settings[LocalStorageService.kDouyinAuthorization] ?? {},
+      'streamAuthEnabled':
+          settings[LocalStorageService.kDouyinStreamAuthEnabled] ?? false,
+      'searchAuthEnabled':
+          settings[LocalStorageService.kDouyinSearchAuthEnabled] ?? false,
+      'danmakuAuthEnabled':
+          settings[LocalStorageService.kDouyinDanmakuAuthEnabled] ?? false,
+    };
+  }
+
+  /// 保留 Cookie 的域、路径及有效期；恢复后立即更新请求提供器和界面。
+  /// 返回因凭据缺失或过期而没有恢复开启的授权用途。
+  Future<List<String>> importAccount(Map<String, dynamic> data) async {
+    if (data['version'] != 1) {
+      throw const FormatException('不支持的抖音账号备份版本');
+    }
+    final manualCookie = data['cookie'];
+    final authorization = data['authorization'];
+    if (manualCookie is! String || authorization is! Map) {
+      throw const FormatException('抖音账号备份格式不正确');
+    }
+    final requested = {
+      DouyinAuthorizationUse.stream: data['streamAuthEnabled'],
+      DouyinAuthorizationUse.search: data['searchAuthEnabled'],
+      DouyinAuthorizationUse.danmaku: data['danmakuAuthEnabled'],
+    };
+    if (requested.values.any((value) => value is! bool)) {
+      throw const FormatException('抖音账号授权开关格式不正确');
+    }
+    final savedCookies = authorization['cookies'] ?? const {};
+    if (savedCookies is! Map ||
+        (authorization['version'] != null && authorization['version'] != 1)) {
+      throw const FormatException('抖音登录 Cookie 备份格式不正确');
+    }
+    final snapshot = <String, List<Map<String, dynamic>>>{};
+    for (final entry in savedCookies.entries) {
+      if (!authorizationUrls.contains(entry.key)) continue;
+      if (entry.value is! List) {
+        throw const FormatException('抖音登录 Cookie 列表格式不正确');
+      }
+      final cookies = <Map<String, dynamic>>[];
+      for (final value in entry.value as List) {
+        if (value is! Map ||
+            value['name'] is! String ||
+            value['value'] is! String ||
+            (value['name'] as String).isEmpty ||
+            (value['name'] as String).contains(RegExp(r'[\s=;,]')) ||
+            (value['value'] as String).contains(RegExp(r'[\r\n;]')) ||
+            (value['expiresDate'] != null && value['expiresDate'] is! num)) {
+          throw const FormatException('抖音登录 Cookie 字段格式不正确');
+        }
+        cookies.add(Map<String, dynamic>.from(value));
+      }
+      snapshot[entry.key as String] = cookies;
+    }
+
+    final savedAuthorization = {
+      ...Map<String, dynamic>.from(authorization),
+      'version': 1,
+      'cookies': snapshot,
+    };
+    // 全部校验完成后再写入；不能让旧开关在新凭据尚未就绪时生效。
+    for (final use in DouyinAuthorizationUse.values) {
+      await setAuthorizationEnabled(use, false);
+    }
+    await LocalStorageService.instance
+        .setValue(LocalStorageService.kDouyinAuthorization, savedAuthorization);
+    _cookies = snapshot;
+    _updateAuthorizationState();
+    await setCookie(manualCookie);
+    final disabled = <String>[];
+    for (final use in DouyinAuthorizationUse.values) {
+      if (requested[use] != true) continue;
+      final issue = _authorizationIssue(use);
+      if (issue == null) {
+        await setAuthorizationEnabled(use, true);
+      } else {
+        disabled.add('${_authorizationLabel(use)}（$issue）');
+      }
+    }
+    authorizationRevision.value++;
+    return disabled;
   }
 
   void setSite() {

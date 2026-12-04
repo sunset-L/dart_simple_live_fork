@@ -14,16 +14,19 @@ class SyncClientInfoModel {
     required this.address,
     required this.port,
     required this.type,
+    this.supportsDouyinAccount = false,
   });
 
   factory SyncClientInfoModel.fromJson(Map<String, dynamic> json) =>
       SyncClientInfoModel(
         type: asT<String>(json['type'])!,
+        supportsDouyinAccount: json['supportsDouyinAccount'] == true,
         name: asT<String>(json['name'])!,
         version: asT<String>(json['version'])!,
         address: asT<String>(json['address'])!,
         port: asT<int>(json['port'])!,
       );
+  final bool supportsDouyinAccount;
   String type;
   String name;
   String version;
@@ -36,6 +39,7 @@ class SyncClientInfoModel {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'supportsDouyinAccount': supportsDouyinAccount,
         'name': name,
         'version': version,
         'address': address,

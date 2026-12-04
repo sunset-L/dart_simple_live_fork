@@ -74,6 +74,17 @@ class SyncDevicePage extends GetView<SyncDeviceController> {
                     controller.syncDouyuAccount();
                   },
                 ),
+                AppStyle.divider,
+                ListTile(
+                  leading: const Icon(Remix.account_circle_line),
+                  title: const Text('同步抖音账号'),
+                  subtitle: controller.info.supportsDouyinAccount
+                      ? null
+                      : const Text('对方设备暂不支持，请更新对方应用'),
+                  enabled: controller.info.supportsDouyinAccount,
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: controller.syncDouyinAccount,
+                ),
               ],
             ),
           ),

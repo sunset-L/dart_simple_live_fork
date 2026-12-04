@@ -15,6 +15,7 @@ import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:udp/udp.dart';
 import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -197,6 +198,7 @@ class SyncService extends GetxService {
       serverRouter.post('/sync/blocked_word', _syncBlockedWordReuqest);
       serverRouter.post('/sync/account/bilibili', _syncBiliAccountReuqest);
       serverRouter.post('/sync/account/douyu', _syncDouyuAccountRequest);
+      serverRouter.post('/sync/account/douyin', _syncDouyinAccountRequest);
 
       var server = await shelf_io.serve(
         serverRouter,
@@ -239,6 +241,7 @@ class SyncService extends GetxService {
       'version': Utils.packageInfo.version,
       'address': ipAddress.value,
       'port': httpPort,
+      'supportsDouyinAccount': true,
     });
   }
 
@@ -379,6 +382,31 @@ class SyncService extends GetxService {
       return toJsonResponse({
         'status': false,
         'message': e.toString(),
+      });
+    }
+  }
+
+  /// 完整授权按原始 URL 快照传递，不能降成单个 ttwid 或混合 Cookie。
+  Future<shelf.Response> _syncDouyinAccountRequest(
+      shelf.Request request) async {
+    try {
+      final data = json.decode(await request.readAsString());
+      if (data is! Map<String, dynamic>) {
+        throw const FormatException('抖音账号同步数据格式不正确');
+      }
+      // 请求体含登录凭据，不能记录到日志。
+      final disabled = await DouyinAccountService.instance.importAccount(data);
+      SmartDialog.showToast(
+          disabled.isEmpty ? '已同步抖音账号' : '已同步抖音账号，未开启${disabled.join('、')}');
+      return toJsonResponse({
+        'status': true,
+        'message': 'success',
+        'disabledAuthorizations': disabled,
+      });
+    } catch (e) {
+      return toJsonResponse({
+        'status': false,
+        'message': e is FormatException ? e.message : '同步抖音账号失败，请重试',
       });
     }
   }

@@ -21,6 +21,7 @@ import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_client.da
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 
 class RemoteSyncWebDAVController extends BaseController {
@@ -32,6 +33,7 @@ class RemoteSyncWebDAVController extends BaseController {
   var isSyncBlockWord = true.obs;
   var isSyncBilibiliAccount = true.obs;
   var isSyncDouyuAccount = true.obs;
+  var isSyncDouyinAccount = true.obs;
 
   late DAVClient davClient;
   var user = "--".obs;
@@ -43,6 +45,7 @@ class RemoteSyncWebDAVController extends BaseController {
   final _userBlockedWordJsonName = 'SimpleLive_blocked_word.json';
   final _userBilibiliAccountJsonName = 'SimpleLive_bilibili_account.json';
   final _userDouyuAccountJsonName = 'SimpleLive_douyu_account.json';
+  final _userDouyinAccountJsonName = 'SimpleLive_douyin_account.json';
   final _userSettingsJsonName = 'SimpleLive_Settings.json';
 
   @override
@@ -211,7 +214,10 @@ class RemoteSyncWebDAVController extends BaseController {
           File(join(profile.path, _userDouyuAccountJsonName));
       await douyuAccountJsonFile.writeAsString(jsonEncode(userDouyuAccountMap));
       // settings
-      var settingList = LocalStorageService.instance.settingsBox.toMap();
+      // 抖音账号独立存储，取消账号同步时不能被通用设置绕过。
+      var settingList = LocalStorageService.instance.settingsBox.toMap()
+        ..removeWhere(
+            (key, _) => DouyinAccountService.storageKeys.contains(key));
       var dataSettingListMap = {'data': settingList};
       final settingJsonFile = File(join(profile.path, _userSettingsJsonName));
       await settingJsonFile.writeAsString(jsonEncode(dataSettingListMap));
@@ -228,6 +234,14 @@ class RemoteSyncWebDAVController extends BaseController {
         final bytes = await file.readAsBytes();
         archive.addFile(ArchiveFile(basename(file.path), bytes.length, bytes));
       }
+      if (isSyncDouyinAccount.value) {
+        // 直接写入归档，不在备份工作目录额外留下完整登录凭据。
+        final bytes = utf8.encode(jsonEncode({
+          'data': DouyinAccountService.instance.exportAccount(),
+        }));
+        archive.addFile(
+            ArchiveFile(_userDouyinAccountJsonName, bytes.length, bytes));
+      }
       final zipEncoder = ZipEncoder();
       zipBytes = zipEncoder.encode(archive);
       profile.clearSync();
@@ -241,22 +255,60 @@ class RemoteSyncWebDAVController extends BaseController {
   // webDAV恢复到本地
   void doWebDAVRecovery() async {
     SmartDialog.showLoading(msg: "正在恢复到本地");
-    final data = await davClient.recovery();
-    final archive = await Isolate.run<Archive>(() {
-      final zipDecoder = ZipDecoder();
-      return zipDecoder.decodeBytes(data);
-    });
-    for (ArchiveFile file in archive) {
-      await _recovery(file);
+    try {
+      final data = await davClient.recovery();
+      final archive = await Isolate.run<Archive>(() {
+        final zipDecoder = ZipDecoder();
+        return zipDecoder.decodeBytes(data);
+      });
+      ArchiveFile? douyinFile;
+      Map<String, dynamic>? legacyDouyin;
+      for (final file in archive) {
+        if (!file.isFile) continue;
+        if (file.name == _userDouyinAccountJsonName) {
+          douyinFile = file;
+          continue;
+        }
+        if (isSyncDouyinAccount.value && file.name == _userSettingsJsonName) {
+          final settings = _readArchiveData(file);
+          if (settings is Map) {
+            legacyDouyin = DouyinAccountService.accountFromSettings(settings);
+          }
+        }
+        await _recovery(file);
+      }
+      final disabled = <String>[];
+      if (isSyncDouyinAccount.value) {
+        // 账号最后恢复，不受 ZIP 内文件顺序和通用设置覆盖的影响。
+        final account =
+            douyinFile == null ? legacyDouyin : _readArchiveData(douyinFile);
+        if (account != null) {
+          if (account is! Map) {
+            throw const FormatException('抖音账号备份格式不正确');
+          }
+          disabled.addAll(await DouyinAccountService.instance
+              .importAccount(Map<String, dynamic>.from(account)));
+          Log.i('已恢复抖音账号');
+        }
+      }
+      DateTime recoverTime = DateTime.now();
+      lastRecoverTime.value = Utils.parseTime(recoverTime);
+      await LocalStorageService.instance.setValue(
+          LocalStorageService.kWebDAVLastRecoverTime,
+          recoverTime.millisecondsSinceEpoch);
+      SmartDialog.showToast(
+          disabled.isEmpty ? '同步完成' : '同步完成，未开启${disabled.join('、')}');
+    } catch (e) {
+      // 解析错误可能附带原始备份内容，不能把登录凭据写入日志或提示。
+      Log.logPrint('WebDAV恢复未完成：${e.runtimeType}');
+      SmartDialog.showToast('恢复未完成，请检查网络或备份文件');
+    } finally {
+      SmartDialog.dismiss();
     }
-    SmartDialog.dismiss();
-    SmartDialog.showToast('同步完成');
-    DateTime recoverTime = DateTime.now();
-    lastRecoverTime.value = Utils.parseTime(recoverTime);
-    LocalStorageService.instance.setValue(
-        LocalStorageService.kWebDAVLastRecoverTime,
-        recoverTime.millisecondsSinceEpoch);
   }
+
+  dynamic _readArchiveData(ArchiveFile file) =>
+      json.decode(utf8.decode(file.content))['data'];
 
   Future<void> _recovery(ArchiveFile file) async {
     if (file.isFile && file.name.endsWith('.json')) {
@@ -270,8 +322,7 @@ class RemoteSyncWebDAVController extends BaseController {
       }.contains(file.name)) {
         return;
       }
-      var jsonString = utf8.decode(file.content);
-      var jsonData = json.decode(jsonString)['data'];
+      var jsonData = _readArchiveData(file);
       // 同步follows
       if (file.name == _userFollowJsonName && isSyncFollows.value) {
         // 当前云优先
@@ -335,8 +386,14 @@ class RemoteSyncWebDAVController extends BaseController {
         }
       } else if (file.name == _userSettingsJsonName) {
         try {
-          await LocalStorageService.instance.settingsBox.clear();
-          LocalStorageService.instance.settingsBox.putAll(jsonData);
+          final box = LocalStorageService.instance.settingsBox;
+          final settings = Map<dynamic, dynamic>.from(jsonData);
+          for (final key in DouyinAccountService.storageKeys) {
+            settings.remove(key);
+            if (box.containsKey(key)) settings[key] = box.get(key);
+          }
+          await box.clear();
+          await box.putAll(settings);
           Log.i('已同步用户设置');
         } catch (e) {
           Log.e("同步用户设置失败：$e", StackTrace.current);
@@ -372,5 +429,9 @@ class RemoteSyncWebDAVController extends BaseController {
 
   void changeIsSyncDouyuAccount() {
     isSyncDouyuAccount.value = !isSyncDouyuAccount.value;
+  }
+
+  void changeIsSyncDouyinAccount() {
+    isSyncDouyinAccount.value = !isSyncDouyinAccount.value;
   }
 }

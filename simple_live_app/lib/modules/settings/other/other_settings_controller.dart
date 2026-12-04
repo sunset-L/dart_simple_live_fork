@@ -11,6 +11,7 @@ import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:path/path.dart' as p;
 import 'package:simple_live_app/app/utils.dart';
+import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 
 class OtherSettingsController extends BaseController {
@@ -88,13 +89,17 @@ class OtherSettingsController extends BaseController {
 
   void exportConfig() async {
     try {
-      // 组装数据
+      // 抖音账号单独备份，避免在普通设置中重复保存凭据。
+      final config = LocalStorageService.instance.settingsBox.toMap()
+        ..removeWhere(
+            (key, _) => DouyinAccountService.storageKeys.contains(key));
       var data = {
         "type": "simple_live",
         "platform": Platform.operatingSystem,
         "version": 1,
         "time": DateTime.now().millisecondsSinceEpoch,
-        "config": LocalStorageService.instance.settingsBox.toMap(),
+        "config": config,
+        "douyinAccount": DouyinAccountService.instance.exportAccount(),
         "shield": LocalStorageService.instance.shieldBox.toMap(),
       };
 
@@ -122,12 +127,15 @@ class OtherSettingsController extends BaseController {
 
       SmartDialog.showToast("保存成功");
     } catch (e) {
-      Log.logPrint(e);
-      SmartDialog.showToast("导出失败:$e");
+      // 异常内容可能包含账号凭据，只记录异常类型。
+      Log.logPrint("本地配置导出失败：${e.runtimeType}");
+      SmartDialog.showToast("导出失败，请检查配置数据和文件保存权限");
     }
   }
 
   void importConfig() async {
+    var stage = "读取配置文件";
+    var restoreStarted = false;
     try {
       var file = await FilePicker.platform.pickFiles(
         allowedExtensions: ['json'],
@@ -137,25 +145,70 @@ class OtherSettingsController extends BaseController {
         return;
       }
       var filePath = file.files.single.path!;
-      var data = jsonDecode(await File(filePath).readAsString());
-      if (data["type"] != "simple_live") {
+      final content = await File(filePath).readAsString();
+      stage = "解析配置文件";
+      final data = jsonDecode(content);
+      if (data is! Map || data["type"] != "simple_live") {
         SmartDialog.showToast("不支持的配置文件");
         return;
       }
+      final configData = data["config"];
+      final shieldData = data["shield"];
+      final hasDouyinAccount = data.containsKey("douyinAccount");
+      final accountData = data["douyinAccount"];
+      if (configData is! Map || shieldData is! Map) {
+        SmartDialog.showToast("配置文件格式不正确，未导入");
+        return;
+      }
+      if (hasDouyinAccount && accountData is! Map) {
+        SmartDialog.showToast("抖音账号配置格式不正确，未导入");
+        return;
+      }
+      final config = Map.of(configData);
+      final shield = Map<String, String>.from(shieldData);
+      // 专用字段优先；旧备份仅在包含账号键时恢复账号。
+      final account = hasDouyinAccount
+          ? Map<String, dynamic>.from(accountData as Map)
+          : DouyinAccountService.accountFromSettings(config);
       // 检查platform
       if (data["platform"] != Platform.operatingSystem &&
           !await Utils.showAlertDialog("导入配置文件平台不匹配,是否继续导入?", title: "平台不匹配")) {
         return;
       }
-      LocalStorageService.instance.settingsBox.clear();
-      LocalStorageService.instance.shieldBox.clear();
-      LocalStorageService.instance.settingsBox.putAll(data["config"]);
-      LocalStorageService.instance.shieldBox
-          .putAll(data["shield"].cast<String, String>());
-      SmartDialog.showToast("导入成功,重启生效");
+      stage = "准备还原配置";
+      final storage = LocalStorageService.instance;
+      final currentAccountSettings = {
+        for (final key in DouyinAccountService.storageKeys)
+          if (storage.settingsBox.containsKey(key))
+            key: storage.settingsBox.get(key),
+      };
+      // 普通设置不直接覆盖账号，由账号服务统一校验、持久化并更新运行态。
+      config.removeWhere(
+          (key, _) => DouyinAccountService.storageKeys.contains(key));
+      config.addAll(currentAccountSettings);
+      stage = "还原普通设置";
+      restoreStarted = true;
+      await storage.settingsBox.clear();
+      await storage.settingsBox.putAll(config);
+      stage = "还原弹幕屏蔽配置";
+      await storage.shieldBox.clear();
+      await storage.shieldBox.putAll(shield);
+      var accountNotice = "";
+      if (account != null) {
+        stage = "还原抖音账号";
+        final disabledUses =
+            await DouyinAccountService.instance.importAccount(account);
+        accountNotice = "，抖音账号已立即生效";
+        if (disabledUses.isNotEmpty) {
+          accountNotice += "；以下抖音授权未启用：${disabledUses.join('、')}";
+        }
+      }
+      SmartDialog.showToast("导入成功$accountNotice，其他设置重启生效");
     } catch (e) {
-      Log.logPrint(e);
-      SmartDialog.showToast("导入失败:$e");
+      // 不记录原始异常或配置内容，避免解析/存储错误泄露 Cookie。
+      Log.logPrint("本地配置导入失败（$stage，${e.runtimeType}）");
+      final partialNotice = restoreStarted ? "，部分配置可能已还原" : "";
+      SmartDialog.showToast("导入失败：$stage$partialNotice，请检查后重试");
     }
   }
 

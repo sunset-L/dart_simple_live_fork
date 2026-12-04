@@ -92,6 +92,20 @@ class SyncClientRequest {
     }
   }
 
+  Future<List<String>> syncDouyinAccount(
+    SyncClinet client,
+    Map<String, dynamic> account,
+  ) async {
+    final data = await HttpClient.instance.postJson(
+      'http://${client.address}:${client.port}/sync/account/douyin',
+      data: account,
+    );
+    if (data['status'] != true) {
+      throw data['message'] ?? '同步抖音账号失败';
+    }
+    return (data['disabledAuthorizations'] as List? ?? []).cast<String>();
+  }
+
   Future<bool> syncDouyuAccount(SyncClinet client, String auth) async {
     var url = "http://${client.address}:${client.port}/sync/account/douyu";
     var data = await HttpClient.instance.postJson(
