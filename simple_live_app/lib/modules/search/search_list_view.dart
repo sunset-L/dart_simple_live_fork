@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import 'package:get/get.dart';
+import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/constant.dart';
+import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
@@ -55,7 +57,43 @@ class SearchListView extends StatelessWidget {
                     height: 48,
                     borderRadius: 24,
                   ),
-                  title: Text(item.userName),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.userName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (item.online > 0) ...[
+                        AppStyle.hGap8,
+                        Semantics(
+                          label: '热度 ${Utils.onlineToString(item.online)}',
+                          excludeSemantics: true,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Remix.fire_fill,
+                                size: 14,
+                                color: Colors.grey,
+                              ),
+                              AppStyle.hGap4,
+                              Text(
+                                Utils.onlineToString(item.online),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.normal,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                   subtitle: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

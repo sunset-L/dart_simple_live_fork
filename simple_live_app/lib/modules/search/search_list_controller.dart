@@ -14,6 +14,9 @@ class SearchListController extends BasePageController {
   final Site site;
   bool _hasMore = true;
   int _queryRevision = 0;
+  int? _refreshRevision;
+  Future<void>? _refreshFuture;
+
   Worker? _authorizationWorker;
 
   SearchListController(this.site);
@@ -35,12 +38,30 @@ class SearchListController extends BasePageController {
   }
 
   @override
-  Future refreshData() async {
-    if (keyword.isEmpty) return;
-    final revision = _queryRevision;
-    await super.refreshData();
-    if (revision == _queryRevision && !isClosed) {
-      canLoadMore.value = _hasMore && list.isNotEmpty;
+  Future refreshData() {
+    if (keyword.isEmpty) return Future<void>.value();
+    // 同一轮搜索的刷新共用在途请求；切换关键词、模式或账号后允许新请求。
+    if (_refreshRevision == _queryRevision && _refreshFuture != null) {
+      return _refreshFuture!;
+    }
+    final revision = ++_queryRevision;
+    _hasMore = false;
+    canLoadMore.value = false;
+    _refreshRevision = revision;
+    return _refreshFuture = _refreshData(revision);
+  }
+
+  Future<void> _refreshData(int revision) async {
+    try {
+      await super.refreshData();
+      if (revision == _queryRevision && !isClosed) {
+        _updatePaginationState();
+      }
+    } finally {
+      if (_refreshRevision == revision) {
+        _refreshRevision = null;
+        _refreshFuture = null;
+      }
     }
   }
 
@@ -50,9 +71,20 @@ class SearchListController extends BasePageController {
     final revision = _queryRevision;
     await super.loadData();
     if (revision == _queryRevision && !isClosed) {
-      canLoadMore.value = _hasMore && list.isNotEmpty;
+      _updatePaginationState();
     }
   }
+
+  void _updatePaginationState() {
+    final isDouyin = site.id == Constant.kDouyin;
+    canLoadMore.value = _hasMore && (isDouyin || list.isNotEmpty);
+    // 抖音可能整页都被过滤，但服务端仍有下一页，不能显示终止空态。
+    if (isDouyin && _hasMore) pageEmpty.value = false;
+  }
+
+  @override
+  bool shouldAdvancePage(List result) =>
+      site.id == Constant.kDouyin || super.shouldAdvancePage(result);
 
   @override
   Future<List> getData(int page, int pageSize) async {
@@ -93,7 +125,8 @@ class SearchListController extends BasePageController {
 
   void clear() {
     _queryRevision++;
-    _hasMore = true;
+    invalidatePageRequests();
+    _hasMore = false;
     pageEmpty.value = false;
     pageError.value = false;
     canLoadMore.value = false;

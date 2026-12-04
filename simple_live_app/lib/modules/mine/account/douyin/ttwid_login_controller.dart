@@ -1,13 +1,12 @@
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/controller/base_controller.dart';
+import 'package:simple_live_app/app/controller/web_login_controller.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 /// 通过原生 Cookie 存储读取网页登录授权，包含 HttpOnly 登录凭证。
-class DouyinTtwidLoginController extends BaseController {
-  InAppWebViewController? webViewController;
+class DouyinTtwidLoginController extends WebLoginController {
   final CookieManager cookieManager = CookieManager.instance();
   final detectedLogin = false.obs;
   final cookieCount = 0.obs;
@@ -16,6 +15,7 @@ class DouyinTtwidLoginController extends BaseController {
   Future<Map<String, List<Cookie>>>? _reading;
 
   void onWebViewCreated(InAppWebViewController controller) {
+    if (isWebLoginClosed) return;
     webViewController = controller;
     controller.loadUrl(
       urlRequest: URLRequest(url: WebUri('https://www.douyin.com/')),
@@ -23,7 +23,7 @@ class DouyinTtwidLoginController extends BaseController {
   }
 
   void onLoadStop(InAppWebViewController controller, Uri? uri) {
-    if (_isDouyinUrl(uri)) refreshAuthorization();
+    if (!isWebLoginClosed && _isDouyinUrl(uri)) refreshAuthorization();
   }
 
   void onUpdateVisitedHistory(
@@ -31,7 +31,7 @@ class DouyinTtwidLoginController extends BaseController {
     WebUri? uri,
     bool? isReload,
   ) {
-    if (_isDouyinUrl(uri)) refreshAuthorization();
+    if (!isWebLoginClosed && _isDouyinUrl(uri)) refreshAuthorization();
   }
 
   bool _isDouyinUrl(Uri? uri) =>
@@ -40,6 +40,7 @@ class DouyinTtwidLoginController extends BaseController {
       (uri.host == 'douyin.com' || uri.host.endsWith('.douyin.com'));
 
   Future<Map<String, List<Cookie>>> refreshAuthorization() {
+    if (isWebLoginClosed) return Future.value({});
     final pending = _reading;
     if (pending != null) return pending;
     late final Future<Map<String, List<Cookie>>> request;
@@ -55,9 +56,10 @@ class DouyinTtwidLoginController extends BaseController {
     try {
       final cookies = <String, List<Cookie>>{};
       for (final url in DouyinAccountService.authorizationUrls) {
+        if (isWebLoginClosed) return {};
         cookies[url] = await cookieManager.getCookies(url: WebUri(url));
       }
-      if (!isClosed) {
+      if (!isWebLoginClosed) {
         cookieCount.value = {
           for (final group in cookies.entries)
             for (final cookie in group.value)
@@ -73,36 +75,42 @@ class DouyinTtwidLoginController extends BaseController {
       }
       return cookies;
     } catch (_) {
-      if (!isClosed) {
+      if (!isWebLoginClosed) {
         detectedLogin.value = false;
         cookieCount.value = 0;
       }
       return {};
     } finally {
-      if (!isClosed) isReading.value = false;
+      if (!isWebLoginClosed) isReading.value = false;
     }
   }
 
   Future<void> saveAuthorization() async {
-    if (isSaving.value) return;
+    if (isWebLoginClosed || isSaving.value) return;
     isSaving.value = true;
     try {
       // 若自动读取尚未完成，先等它完成，再读取点击保存时的最新 Cookie。
       final pending = _reading;
       if (pending != null) await pending;
-      if (isClosed) return;
+      if (isWebLoginClosed) return;
       final cookies = await refreshAuthorization();
-      if (isClosed) return;
+      if (isWebLoginClosed) return;
       await DouyinAccountService.instance.saveAuthorization(cookies);
-      if (isClosed) return;
+      if (isWebLoginClosed) return;
       SmartDialog.showToast('抖音网页授权已保存，请按需启用取流、搜索或弹幕授权');
       Get.back();
     } on CoreError catch (error) {
-      if (!isClosed) SmartDialog.showToast(error.message);
+      if (!isWebLoginClosed) SmartDialog.showToast(error.message);
     } catch (_) {
-      if (!isClosed) SmartDialog.showToast('读取或保存授权失败，请稍后重试');
+      if (!isWebLoginClosed) SmartDialog.showToast('读取或保存授权失败，请稍后重试');
     } finally {
-      if (!isClosed) isSaving.value = false;
+      if (!isWebLoginClosed) isSaving.value = false;
     }
+  }
+
+  @override
+  void onClose() {
+    _reading = null;
+    super.onClose();
   }
 }

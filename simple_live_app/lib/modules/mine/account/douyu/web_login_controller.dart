@@ -1,7 +1,7 @@
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/controller/base_controller.dart';
+import 'package:simple_live_app/app/controller/web_login_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 
@@ -25,8 +25,7 @@ import 'package:simple_live_app/services/douyu_account_service.dart';
 ///    若 dy_auth 是 host-only 挂在移动站域名下，查 www 永远读不到。
 /// 2. 网络校验（verify）耗时可达十几秒，绝不能和「读 cookie」共用一把锁，
 ///    否则用户在读 cookie 的瞬间点「已完成」会被直接判为未登录。
-class DouyuWebLoginController extends BaseController {
-  InAppWebViewController? webViewController;
+class DouyuWebLoginController extends WebLoginController {
   final CookieManager cookieManager = CookieManager.instance();
 
   /// 是否已成功拿到 dy_auth
@@ -37,6 +36,7 @@ class DouyuWebLoginController extends BaseController {
 
   /// 上一次读到的 cookie 条数，用于失败时给用户可诊断的提示
   var lastCookieCount = 0.obs;
+  Worker? _successWorker;
 
   @override
   void onInit() {
@@ -45,8 +45,8 @@ class DouyuWebLoginController extends BaseController {
     // 只在这里注册一次（onInit 生命周期内唯一），
     // 不要放到 build 里，否则每次重建都会多挂一个监听，
     // 成功时会连续 Get.back() 把上一页也弹掉。
-    ever(successed, (bool ok) {
-      if (!ok) {
+    _successWorker = ever(successed, (bool ok) {
+      if (isWebLoginClosed || !ok) {
         return;
       }
       SmartDialog.showToast("斗鱼授权成功");
@@ -55,6 +55,7 @@ class DouyuWebLoginController extends BaseController {
   }
 
   void onWebViewCreated(InAppWebViewController controller) {
+    if (isWebLoginClosed) return;
     webViewController = controller;
     // 直接进登录页，而不是首页。
     //
@@ -72,7 +73,7 @@ class DouyuWebLoginController extends BaseController {
   /// 斗鱼登录成功后不一定跳回固定域名（可能停在 www 或 m 站首页），
   /// 所以不能只靠 URL 判断。这里每次加载完成都尝试读一次 cookie。
   void onLoadStop(InAppWebViewController controller, Uri? uri) async {
-    if (uri == null) {
+    if (isWebLoginClosed || uri == null) {
       return;
     }
     // 只在斗鱼域名下尝试，避免第三方页面误触发
@@ -93,7 +94,7 @@ class DouyuWebLoginController extends BaseController {
     WebUri? url,
     bool? isReload,
   ) async {
-    if (url == null || successed.value) {
+    if (isWebLoginClosed || url == null || successed.value) {
       return;
     }
     if (!url.host.endsWith("douyu.com")) {
@@ -109,10 +110,12 @@ class DouyuWebLoginController extends BaseController {
   /// - 当前页面真实 URL 优先（host-only cookie 只有它能读到）；
   /// - 再补顶层域与常见的 www / m / passport 子域。
   Future<List<String>> _candidateUrls() async {
+    if (isWebLoginClosed) return [];
     final urls = <String>[];
     // 1. 当前页面真实地址：最关键的一条，能覆盖 host-only cookie
     try {
       final current = await webViewController?.getUrl();
+      if (isWebLoginClosed) return [];
       if (current != null) {
         final s = current.toString();
         if (s.contains("douyu.com")) {
@@ -136,6 +139,7 @@ class DouyuWebLoginController extends BaseController {
   ///
   /// 返回是否拿到。**只做读 cookie，不做网络校验**，因此很快返回。
   Future<bool> tryExtract() async {
+    if (isWebLoginClosed) return false;
     if (successed.value) {
       return true;
     }
@@ -145,6 +149,7 @@ class DouyuWebLoginController extends BaseController {
     verifying.value = true;
     try {
       final urls = await _candidateUrls();
+      if (isWebLoginClosed) return false;
       final seen = <String>{};
       var total = 0;
 
@@ -153,11 +158,13 @@ class DouyuWebLoginController extends BaseController {
       // 某些 WebView 版本下对 path/domain 的匹配更宽松，能读到
       // getCookies 列表里被过滤掉的条目，成本也很低。
       for (final url in urls) {
+        if (isWebLoginClosed) return false;
         try {
           final one = await cookieManager.getCookie(
             url: WebUri(url),
             name: "dy_auth",
           );
+          if (isWebLoginClosed) return false;
           if (one != null && one.value.toString().isNotEmpty) {
             final value = one.value.toString();
             DouyuAccountService.instance.setAuth(value);
@@ -173,9 +180,11 @@ class DouyuWebLoginController extends BaseController {
       }
 
       for (final url in urls) {
+        if (isWebLoginClosed) return false;
         List<Cookie> cookies;
         try {
           cookies = await cookieManager.getCookies(url: WebUri(url));
+          if (isWebLoginClosed) return false;
         } catch (e) {
           Log.logPrint(e);
           continue;
@@ -208,6 +217,7 @@ class DouyuWebLoginController extends BaseController {
       // 2. 极端情况下某些机型上 getCookies 返回空，而 JS 能拿到，
       //    这时可以抢救出 dy_auth（如果该机型没按 HttpOnly 处理）。
       final jsAuth = await _readAuthByJs();
+      if (isWebLoginClosed) return false;
       if (jsAuth != null && jsAuth.isNotEmpty) {
         DouyuAccountService.instance.setAuth(jsAuth);
         successed.value = true;
@@ -224,7 +234,7 @@ class DouyuWebLoginController extends BaseController {
       Log.logPrint(e);
       return false;
     } finally {
-      verifying.value = false;
+      if (!isWebLoginClosed) verifying.value = false;
     }
   }
 
@@ -234,6 +244,7 @@ class DouyuWebLoginController extends BaseController {
   /// 但顺带把「页面里有多少 cookie」打到日志里，方便定位
   /// 「登录了但读不到」到底卡在哪一步。
   Future<String?> _readAuthByJs() async {
+    if (isWebLoginClosed) return null;
     try {
       final result = await webViewController?.evaluateJavascript(
         source: """
@@ -250,7 +261,7 @@ class DouyuWebLoginController extends BaseController {
 })()
 """,
       );
-      if (result == null) {
+      if (isWebLoginClosed || result == null) {
         return null;
       }
       final text = result.toString();
@@ -285,16 +296,18 @@ class DouyuWebLoginController extends BaseController {
   /// 这里刻意做**短轮询**：登录请求返回与 cookie 落盘之间可能有几毫秒到
   /// 几百毫秒的差，一次读不到不代表失败，连读几次更稳。
   Future<bool> confirmLogin() async {
+    if (isWebLoginClosed) return false;
     if (successed.value) {
       return true;
     }
     for (var i = 0; i < 5; i++) {
       // 等上一次读 cookie 结束（它很快），但不要因为忙就直接放弃
       var guard = 0;
-      while (verifying.value && guard < 20) {
+      while (!isWebLoginClosed && verifying.value && guard < 20) {
         await Future.delayed(const Duration(milliseconds: 50));
         guard++;
       }
+      if (isWebLoginClosed) return false;
       if (await tryExtract()) {
         return true;
       }
@@ -303,5 +316,12 @@ class DouyuWebLoginController extends BaseController {
       }
     }
     return false;
+  }
+
+  @override
+  void onClose() {
+    _successWorker?.dispose();
+    _successWorker = null;
+    super.onClose();
   }
 }

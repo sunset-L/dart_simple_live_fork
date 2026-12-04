@@ -499,7 +499,7 @@ class HuyaSite implements LiveSite {
         "do": "getSearchContent",
         "q": keyword,
         "uid": 0,
-        "v": 1,
+        "v": 4,
         "typ": -5,
         "livestate": 0,
         "rows": 20,
@@ -507,6 +507,12 @@ class HuyaSite implements LiveSite {
       },
     );
     var result = json.decode(resultText);
+    // v=4 同一响应的直播房间组提供热度，按房间关联，不额外请求详情。
+    final onlineByRoom = <String, int>{
+      for (final room in result["response"]["3"]?["docs"] ?? [])
+        room["room_id"].toString():
+            int.tryParse(room["game_total_count"].toString()) ?? 0,
+    };
     var items = <LiveAnchorItem>[];
     for (var item in result["response"]["1"]["docs"]) {
       var anchorItem = LiveAnchorItem(
@@ -514,6 +520,7 @@ class HuyaSite implements LiveSite {
         avatar: item["game_avatarUrl180"].toString(),
         userName: item["game_nick"].toString(),
         liveStatus: item["gameLiveOn"],
+        online: onlineByRoom[item["room_id"].toString()] ?? 0,
       );
       items.add(anchorItem);
     }

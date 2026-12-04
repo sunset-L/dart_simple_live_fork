@@ -710,6 +710,7 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
         avatar: item["anchorInfo"]["avatar"].toString(),
         userName: item["anchorInfo"]["nickName"].toString(),
         liveStatus: liveStatus && roomType == 0,
+        // searchUser 未返回热度；fansNum/followerCount 是粉丝数。
       );
       items.add(roomItem);
     }

@@ -64,6 +64,15 @@ class BasePageController<T> extends BaseController {
 
   int _requestRevision = 0;
 
+  /// 废弃在途分页请求，旧响应不能再修改列表或加载状态。
+  void invalidatePageRequests() {
+    _requestRevision++;
+    loadding = false;
+    pageLoadding.value = false;
+  }
+
+  /// 默认仅非空结果推进页码，子类可按接口分页语义覆盖。
+  bool shouldAdvancePage(List<T> result) => result.isNotEmpty;
   Future refreshData() => _loadPage(1, refresh: true);
 
   Future loadData() => _loadPage(currentPage);
@@ -87,7 +96,7 @@ class BasePageController<T> extends BaseController {
       } else {
         list.addAll(result);
       }
-      currentPage = result.isNotEmpty ? page + 1 : page;
+      currentPage = shouldAdvancePage(result) ? page + 1 : page;
       canLoadMore.value = result.isNotEmpty;
       pageEmpty.value = list.isEmpty;
     } catch (e) {

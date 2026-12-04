@@ -523,6 +523,8 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
         avatar: "https:${item["uface"]}@400w.jpg",
         userName: uname,
         liveStatus: item["is_live"],
+        // live_user 未提供 online 时留 0，不使用 attentions 代替。
+        online: int.tryParse(item["online"].toString()) ?? 0,
       );
       items.add(anchorItem);
     }

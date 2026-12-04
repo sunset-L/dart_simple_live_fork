@@ -13,11 +13,15 @@ class LiveAnchorItem {
   /// 直播中
   final bool liveStatus;
 
+  /// 热度或在线人数，接口未提供时为 0。
+  final int online;
+
   LiveAnchorItem({
     required this.roomId,
     required this.avatar,
     required this.userName,
     required this.liveStatus,
+    this.online = 0,
   });
 
   @override
@@ -27,6 +31,7 @@ class LiveAnchorItem {
       "avatar": avatar,
       "userName": userName,
       "liveStatus": liveStatus,
+      "online": online,
     });
   }
 }

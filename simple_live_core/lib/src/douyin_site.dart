@@ -47,7 +47,7 @@ class DouyinSite implements LiveSite {
   /// 可选的网页登录态，仅用于搜索和用户资料。
   Future<String> Function()? searchCookieProvider;
 
-  DouyinSearchClient get _searchClient => DouyinSearchClient(() async {
+  late final DouyinSearchClient _searchClient = DouyinSearchClient(() async {
     final searchCookie = await _readCookieProvider(searchCookieProvider);
     if (searchCookie.isNotEmpty) return searchCookie;
     // 不经过取流请求头，也不使用手动覆盖值，防止搜索借用其他授权。
@@ -1238,16 +1238,9 @@ class DouyinSite implements LiveSite {
     if (keyword.trim().isEmpty || page < 1) {
       return LiveSearchAnchorResult(hasMore: false, items: []);
     }
-    try {
-      return parseSearchAnchorsResponse(
-        await _searchClient.search(keyword.trim(), anchors: true, page: page),
-      );
-    } on CoreError {
-      // 用户搜索受限时仍尝试直播搜索，按真实主播资料返回正在开播的结果。
-      return parseSearchAnchorsResponse(
-        await _searchClient.search(keyword.trim(), anchors: false, page: page),
-      );
-    }
+    return parseSearchAnchorsResponse(
+      await _searchClient.search(keyword.trim(), anchors: true, page: page),
+    );
   }
 
   @override
