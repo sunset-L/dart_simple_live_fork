@@ -27,6 +27,15 @@ export interface Room {
   isRecord?: boolean;
 }
 
+export interface Anchor {
+  roomId: string;
+  siteId: string;
+  userName: string;
+  avatar: string;
+  liveStatus: boolean;
+  online: number;
+}
+
 export interface Category {
   id: string;
   parentId: string;

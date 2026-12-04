@@ -1,14 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Spin, Switch, Tabs, Tooltip } from "antd";
+import { Button, Segmented, Spin, Switch, Tabs, Tooltip } from "antd";
 import { ArrowLeft, Cloud, Compass, RefreshCw } from "lucide-react";
 import { api } from "../../services/libraryData";
 import {
   platforms,
+  type Anchor,
   type Category,
   type CategoryGroup,
   type Follow,
   type Room,
 } from "../../services/libraryData";
+import { AnchorCard } from "./AnchorCard";
 import { LiveCard } from "../../components/LiveCard";
 import { Picture } from "../../components/Picture";
 import {
@@ -96,6 +98,7 @@ interface Props {
   follows: Follow[];
   onFollow: (room: Room) => void;
   search: string;
+  searchRevision: number;
   categories?: boolean;
   onOpenPlayback: (room: Room) => void;
 }
@@ -106,12 +109,14 @@ export function Catalog({
   follows,
   onFollow,
   search,
+  searchRevision,
   categories = false,
   onOpenPlayback,
 }: Props) {
   const { data } = usePreferences();
   const [category, setCategory] = useState<Category | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [searchMode, setSearchMode] = useState<"room" | "anchor">("room");
   const [groups, setGroups] = useState<CategoryGroup[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(false);
   const [groupsError, setGroupsError] = useState("");
@@ -143,8 +148,10 @@ export function Catalog({
     ? `搜索：${search}`
     : (effectiveCategory?.name ?? (categories ? "全部分类" : "热门直播"));
   const params = new URLSearchParams({ site });
-  if (search) params.set("q", search);
-  else if (effectiveCategory) {
+  if (search) {
+    params.set("q", search);
+    params.set("mode", searchMode);
+  } else if (effectiveCategory) {
     params.set("category", effectiveCategory.id);
     params.set("parent", effectiveCategory.parentId);
   }
@@ -159,7 +166,7 @@ export function Catalog({
         }}
         onRefresh={() => setRefresh((value) => value + 1)}
         extraActions={
-          site === "douyu" && (
+          site === "douyu" && (!search || searchMode === "room") && (
             <>
               <label className="muted" htmlFor="douyu-replay-filter">
                 过滤轮播
@@ -191,6 +198,17 @@ export function Catalog({
           )}
           <h1>{title}</h1>
         </div>
+        {search && (
+          <Segmented
+            aria-label="搜索类型"
+            value={searchMode}
+            options={[
+              { label: "房间", value: "room" },
+              { label: "主播", value: "anchor" },
+            ]}
+            onChange={(value) => setSearchMode(value as "room" | "anchor")}
+          />
+        )}
       </div>
       {showCategories ? (
         groupsLoading ? (
@@ -225,9 +243,12 @@ export function Catalog({
           <Empty title="暂无分类" />
         )
       ) : (
-        <Rooms
-          key={`${endpoint}:${refresh}`}
+        <Results
+          key={`${endpoint}:${refresh}:${searchRevision}`}
           endpoint={endpoint}
+          searching={Boolean(search)}
+          anchorSearch={Boolean(search) && searchMode === "anchor"}
+          onRefresh={() => setRefresh((value) => value + 1)}
           hideDouyuReplay={site === "douyu" && data.hideDouyuReplay}
           follows={follows}
           onFollow={onFollow}
@@ -245,20 +266,27 @@ function Loading() {
     </div>
   );
 }
-function Rooms({
+function Results({
   endpoint,
+  searching,
+  anchorSearch,
+  onRefresh,
   hideDouyuReplay,
   follows,
   onFollow,
   onOpenPlayback,
 }: {
   endpoint: string;
+  searching: boolean;
+  anchorSearch: boolean;
+  onRefresh: () => void;
   hideDouyuReplay: boolean;
   follows: Follow[];
   onFollow: (room: Room) => void;
   onOpenPlayback: (room: Room) => void;
 }) {
-  const [rooms, setRooms] = useState<Room[]>([]);
+  const [rooms, setRooms] = useState<(Room | Anchor)[]>([]);
+  const [session] = useState(createSearchSession);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -273,8 +301,10 @@ function Rooms({
     const controller = new AbortController();
     setLoading(true);
     setError("");
-    api<{ items: Room[]; hasMore: boolean }>(
-      `${endpoint}&page=${page}`,
+    const params = new URLSearchParams({ page: String(page) });
+    if (searching) params.set("session", session);
+    api<{ items: (Room | Anchor)[]; hasMore: boolean }>(
+      `${endpoint}&${params}`,
       undefined,
       controller.signal,
     )
@@ -297,20 +327,33 @@ function Rooms({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [endpoint, page, retry]);
+  }, [endpoint, page, retry, searching, session]);
   // Keep the raw pages so toggling the filter restores loaded replay rooms.
   // Pagination follows the upstream hasMore even when a whole page is hidden.
   const visibleRooms = hideDouyuReplay
-    ? rooms.filter((room) => room.siteId !== "douyu" || !room.isRecord)
+    ? rooms.filter(
+        (room) => room.siteId !== "douyu" || !("isRecord" in room && room.isRecord),
+      )
     : rooms;
   if (loading && !rooms.length) return <Loading />;
   return (
     <>
-      <div className="live-card-grid">
+      <div className={anchorSearch ? "anchor-card-grid" : "live-card-grid"}>
         {visibleRooms.map((room) => {
           const followed = follows.find(
             (user) => user.id === `${room.siteId}_${room.roomId}`,
           );
+          if ("avatar" in room) {
+            return (
+              <AnchorCard
+                key={`${room.siteId}_${room.roomId}`}
+                anchor={room}
+                followed={Boolean(followed)}
+                onFollow={onFollow}
+                onOpen={onOpenPlayback}
+              />
+            );
+          }
           return (
             <LiveCard
               key={`${room.siteId}_${room.roomId}`}
@@ -327,13 +370,13 @@ function Rooms({
       </div>
       {error && (
         <Empty
-          title="直播列表加载失败"
+          title={searching ? "搜索加载失败" : "直播列表加载失败"}
           message={error}
-          retry={() => setRetry((value) => value + 1)}
+          retry={searching ? onRefresh : () => setRetry((value) => value + 1)}
         />
       )}
       {!error && !loading && !hasMore && !visibleRooms.length && (
-        <Empty title="没有找到直播间" />
+        <Empty title={anchorSearch ? "没有找到主播" : "没有找到直播间"} />
       )}
       {hasMore && !error && (
         <div
@@ -352,4 +395,13 @@ function Rooms({
       )}
     </>
   );
+}
+
+function createSearchSession(): string {
+  // getRandomValues also works when opening the server over LAN HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_tv_app/app/app_focus_node.dart';
 import 'package:simple_live_tv_app/app/app_style.dart';
 import 'package:simple_live_tv_app/app/sites.dart';
 import 'package:simple_live_tv_app/modules/search/room/search_room_controller.dart';
@@ -27,7 +26,7 @@ class SearchRoomPage extends GetView<SearchRoomController> {
             children: [
               AppStyle.hGap48,
               HighlightButton(
-                focusNode: AppFocusNode(),
+                focusNode: controller.backFocusNode,
                 iconData: Icons.arrow_back,
                 text: "返回",
                 //autofocus: true,
@@ -59,14 +58,14 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                 ),
               ),
               AppStyle.hGap24,
-              // HighlightButton(
-              //   focusNode: AppFocusNode(),
-              //   iconData: Icons.refresh,
-              //   text: "刷新",
-              //   onTap: () {
-              //     controller.refreshData();
-              //   },
-              // ),
+              HighlightButton(
+                focusNode: controller.refreshFocusNode,
+                iconData: Icons.refresh,
+                text: "刷新 / 重试",
+                onTap: () {
+                  controller.refreshData();
+                },
+              ),
               AppStyle.hGap48,
             ],
           ),
@@ -85,7 +84,7 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                       ),
                       text: e.name,
                       selected: controller.siteId.value == e.id,
-                      focusNode: AppFocusNode(),
+                      focusNode: controller.siteFocusNodes[e.id]!,
                       onTap: () {
                         controller.setSite(e.id);
                       },
@@ -109,13 +108,7 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                     itemBuilder: (_, i) {
                       var item = controller.list[i];
 
-                      if (i == 0) {
-                        Future.delayed(Duration.zero, () {
-                          if (controller.currentPage == 2) {
-                            item.focusNode.requestFocus();
-                          }
-                        });
-                      }
+                      final resultSite = controller.resultSite;
                       return LiveRoomCard(
                         cover: item.cover,
                         anchor: item.userName,
@@ -125,7 +118,7 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                         online: item.online,
                         onTap: () {
                           AppNavigator.toLiveRoomDetail(
-                            site: controller.site,
+                            site: resultSite,
                             roomId: item.roomId,
                           );
                         },
@@ -136,7 +129,8 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                     () => Visibility(
                       visible: controller.list.isEmpty &&
                           !controller.loadding.value &&
-                          !controller.pageError.value,
+                          !controller.pageError.value &&
+                          !controller.canLoadMore.value,
                       child: AppEmptyWidget(
                         onRefresh: () {
                           controller.refreshData();
@@ -146,7 +140,8 @@ class SearchRoomPage extends GetView<SearchRoomController> {
                   ),
                   Obx(
                     () => Visibility(
-                      visible: controller.pageError.value &&
+                      visible: controller.list.isEmpty &&
+                          controller.pageError.value &&
                           !controller.loadding.value,
                       child: AppErrorWidget(
                         errorMsg: controller.errorMsg.value,
@@ -157,6 +152,27 @@ class SearchRoomPage extends GetView<SearchRoomController> {
               ),
             ),
           ),
+          Obx(() => Visibility(
+                visible: controller.canLoadMore.value ||
+                    (controller.list.isNotEmpty &&
+                        controller.errorMsg.value.isNotEmpty),
+                maintainState: true,
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: 24.w),
+                  child: HighlightButton(
+                    focusNode: controller.loadMoreFocusNode,
+                    iconData: Icons.expand_more,
+                    text: controller.loadding.value
+                        ? "加载中…"
+                        : controller.errorMsg.value.isNotEmpty
+                            ? "重试"
+                            : "加载更多",
+                    onTap: () {
+                      controller.loadData();
+                    },
+                  ),
+                ),
+              )),
         ],
       ),
     );

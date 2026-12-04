@@ -106,6 +106,8 @@ export function App() {
   );
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const [searchRevision, setSearchRevision] = useState(0);
+  const searchRequest = useRef(0);
   const [addFollow, setAddFollow] = useState(false);
   const [filter, setFilter] = useState("all");
   const [followRefreshKey, setFollowRefreshKey] = useState(0);
@@ -123,6 +125,7 @@ export function App() {
       if (nextPage === "sync") setSyncVisited(true);
       if (nextPage === "follow") setFollowVisited(true);
       setPage(nextPage);
+      searchRequest.current += 1;
       setSearch("");
       setQuery("");
     };
@@ -184,6 +187,7 @@ export function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   async function handleSearch(value: string) {
+    const request = ++searchRequest.current;
     const input = value.trim();
     if (!input) {
       setSearch("");
@@ -203,12 +207,18 @@ export function App() {
       const parsed = await get<{ site: string; roomId: string }>(
         `parse?${new URLSearchParams({ url: input })}`,
       );
+      if (request !== searchRequest.current) {
+        pendingWindow?.close();
+        return;
+      }
       setQuery("");
       setSearch("");
       openPlayback(parsed.site, parsed.roomId, pendingWindow);
     } catch {
       pendingWindow?.close();
+      if (request !== searchRequest.current) return;
       setSearch(input);
+      setSearchRevision((value) => value + 1);
     }
   }
   function toggleFollow(room: Room | Follow | History) {
@@ -289,7 +299,10 @@ export function App() {
               allowClear
               onChange={(event) => {
                 setQuery(event.target.value);
-                if (!event.target.value) setSearch("");
+                if (!event.target.value) {
+                  searchRequest.current += 1;
+                  setSearch("");
+                }
               }}
               onSearch={(value) => void handleSearch(value)}
               placeholder="搜索直播间或主播"
@@ -366,6 +379,7 @@ export function App() {
               site={site}
               onSite={setSite}
               search={search}
+              searchRevision={searchRevision}
               categories={page === "category"}
               onFollow={toggleFollow}
               follows={data.follows}

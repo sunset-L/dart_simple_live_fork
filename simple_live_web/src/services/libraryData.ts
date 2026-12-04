@@ -4,6 +4,7 @@ export type {
   History,
   Library,
   Room,
+  Anchor,
   Category,
   CategoryGroup,
   Selection,

@@ -10,6 +10,7 @@ import 'danmaku/danmaku_service.dart';
 import 'library/library_service.dart';
 import 'playback/playback_service.dart';
 import 'routes/catalog_routes.dart';
+import 'routes/douyin_search_sessions.dart';
 import 'routes/live_status_routes.dart';
 import 'routes/parse_routes.dart';
 import 'routes/playback_routes.dart';
@@ -25,6 +26,7 @@ final sites = <String, LiveSite>{
   'huya': HuyaSite(),
   'douyin': DouyinSite(),
 };
+final douyinSearchSessions = DouyinSearchSessions(sites);
 final playback = PlaybackService(sites);
 final accounts = AccountService(sites, playback.invalidate);
 final playbackRoutes = PlaybackRoutes(playback, accounts);
@@ -144,6 +146,7 @@ Future<void> handle(HttpRequest request) async {
         result = await readCatalogApi(
           request.uri,
           sites,
+          douyinSearchSessions: douyinSearchSessions,
         ).timeout(const Duration(seconds: 90));
       }
     } else if (request.method == 'POST') {
