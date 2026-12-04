@@ -630,7 +630,7 @@ export function PlaybackPage({
             </div>
           )}
         </aside>
-        {!sidebarCollapsed && (
+        {!sidebarCollapsed && panel !== "chat" && (
           <FloatButton.BackTop
             key={panel}
             target={getSidebarScrollTarget}
