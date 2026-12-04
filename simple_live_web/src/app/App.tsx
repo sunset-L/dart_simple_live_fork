@@ -2,7 +2,13 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { App as AntApp, Button, FloatButton, Input, Tooltip } from "antd";
 import { ArrowLeft, Cloud, Download, RefreshCw, Trash2 } from "lucide-react";
 import { get } from "../services/apiClient";
-import { isShortLiveLink, openPlayback, parseLiveLink, type Page } from "./routes";
+import {
+  isShortLiveLink,
+  openPlayback,
+  parseLiveLink,
+  readPlaybackPath,
+  type Page,
+} from "./routes";
 import { Sidebar } from "./Sidebar";
 import { ThemePicker } from "./ThemePicker";
 import { useAppearance } from "./AppearanceProvider";
@@ -95,9 +101,7 @@ export function App() {
   const [historyParent, setHistoryParent] = useState<"follow" | "mine">(
     "follow",
   );
-  const playbackMatch = location.pathname.match(
-    /^\/live\/(bilibili|douyu|huya|douyin)\/([A-Za-z0-9_-]{1,100})$/,
-  );
+  const playbackMatch = readPlaybackPath(location.pathname);
   const [site, setSite] = useState("bilibili");
   const [data, setData] = useState(() => loadLibrary().data);
   const [storageError, setStorageError] = useState(() => loadLibrary().error);
@@ -256,9 +260,9 @@ export function App() {
     return (
       <Suspense fallback={null}>
         <PlaybackPage
-          key={`${playbackMatch[1]}:${playbackMatch[2]}`}
-          site={playbackMatch[1]}
-          roomId={playbackMatch[2]}
+          key={`${playbackMatch.site}:${playbackMatch.roomId}`}
+          site={playbackMatch.site}
+          roomId={playbackMatch.roomId}
         />
       </Suspense>
     );

@@ -3,6 +3,8 @@ import 'dart:math';
 import 'dart:io';
 import 'package:simple_live_core/simple_live_core.dart';
 
+import '../room_identifier.dart';
+
 class PlaybackService {
   PlaybackService(this.sites);
   final Map<String, LiveSite> sites;
@@ -35,7 +37,7 @@ class PlaybackService {
     bool fresh = false,
   }) async {
     final platform = site(id);
-    if (!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(roomId)) {
+    if (!isValidRoomIdentifier(id, roomId)) {
       throw const FormatException('房间号格式无效');
     }
     final key = '$id:$roomId';

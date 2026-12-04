@@ -8,6 +8,26 @@ export interface ParsedLiveLink {
   roomId: string;
 }
 const roomIdPattern = /^[A-Za-z0-9_-]{1,100}$/;
+export function readPlaybackPath(
+  pathname: string,
+  route = "live",
+): ParsedLiveLink | null {
+  const segments = pathname.split("/");
+  if (segments.length !== 4 || segments[0] || segments[1] !== route) return null;
+  const site = segments[2];
+  if (!["bilibili", "douyu", "huya", "douyin"].includes(site)) return null;
+  let roomId: string;
+  try {
+    roomId = decodeURIComponent(segments[3]);
+  } catch {
+    return null;
+  }
+  if (
+    !roomIdPattern.test(roomId) &&
+    !(site === "douyin" && /^douyin-user:[A-Za-z0-9_-]{1,100}$/.test(roomId))
+  ) return null;
+  return { site: site as ParsedLiveLink["site"], roomId };
+}
 function hostIs(host: string, domain: string) {
   return host === domain || host.endsWith(`.${domain}`);
 }
