@@ -829,12 +829,13 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         box.addView(label("请将手机和电视连接到同一局域网，并开启电视的 DLNA 投屏功能。"))
         val status = label("正在搜索电视…")
         box.addView(status)
-        box.addView(label("电视直接播放当前直播地址，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
+        box.addView(label("电视直接拉取直播流，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
         var originalStream = false
         if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
+            box.addView(label("默认使用斗鱼移动端 HLS 兼容流，画质由接口决定，可能低于本机所选画质。原始 FLV 会单独获取新地址，但部分电视仍可能秒退。"))
             val toggle = NativePlayerSwitch(activity, style)
             val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-            row.addView(style.text("使用原始 FLV（需电视支持）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(style.text("使用原始 FLV（当前画质，需电视支持）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(toggle)
             toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
             box.addView(row)

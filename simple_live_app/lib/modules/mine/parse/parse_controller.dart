@@ -127,34 +127,45 @@ class ParseController extends GetxController {
           .run(() => site.liveSite.getRoomDetail(roomId: parseResult.first))
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
-      final qualities = await scope
-          .run(() => site.liveSite.getPlayQualites(detail: detail))
-          .timeout(const Duration(seconds: 20));
-      _setUrlLoading(false);
-      if (!isCurrent()) return;
-      if (qualities.isEmpty) {
-        SmartDialog.showToast("读取直链失败，无法读取清晰度");
-        return;
-      }
-      final quality = await _chooseUrlValue<LivePlayQuality>(
-          "选择清晰度", qualities, (item) => item.quality, isCurrent);
-      if (!isCurrent() || quality == null) return;
-      _setUrlLoading(true);
       final liveSite = site.liveSite;
-      final playUrl = await scope
-          .run(() => liveSite is BiliBiliSite
-              ? liveSite.getCastPlayUrlsByRoomId(
-                  roomId: detail.roomId, quality: quality)
-              : liveSite.getPlayUrls(detail: detail, quality: quality))
-          .timeout(const Duration(seconds: 20));
+      final LivePlayUrl playUrl;
+      if (liveSite is DouyuSite) {
+        // 兼容 HLS 不承诺桌面端画质，不能让用户先选原画却复制到 2M 流。
+        playUrl = await scope
+            .run(() => liveSite.getHlsPlayUrlsByRoomId(roomId: detail.roomId))
+            .timeout(const Duration(seconds: 20));
+      } else {
+        final qualities = await scope
+            .run(() => liveSite.getPlayQualites(detail: detail))
+            .timeout(const Duration(seconds: 20));
+        _setUrlLoading(false);
+        if (!isCurrent()) return;
+        if (qualities.isEmpty) {
+          SmartDialog.showToast("读取直链失败，无法读取清晰度");
+          return;
+        }
+        final quality = await _chooseUrlValue<LivePlayQuality>(
+            "选择清晰度", qualities, (item) => item.quality, isCurrent);
+        if (!isCurrent() || quality == null) return;
+        _setUrlLoading(true);
+        playUrl = await scope
+            .run(() => liveSite is BiliBiliSite
+                ? liveSite.getCastPlayUrlsByRoomId(
+                    roomId: detail.roomId, quality: quality)
+                : liveSite.getPlayUrls(detail: detail, quality: quality))
+            .timeout(const Duration(seconds: 20));
+      }
       _setUrlLoading(false);
       if (!isCurrent()) return;
       if (playUrl.urls.isEmpty) {
         SmartDialog.showToast("读取直链失败，没有可用线路");
         return;
       }
-      final url = await _chooseUrlValue<String>("选择线路", playUrl.urls,
-          (item) => "线路${playUrl.urls.indexOf(item) + 1}", isCurrent,
+      final url = await _chooseUrlValue<String>(
+          liveSite is DouyuSite ? "斗鱼 HLS 兼容直链（画质由移动端接口提供）" : "选择线路",
+          playUrl.urls,
+          (item) => "线路${playUrl.urls.indexOf(item) + 1}",
+          isCurrent,
           subtitle: (item) => item);
       if (!isCurrent() || url == null) return;
       await Clipboard.setData(ClipboardData(text: url));

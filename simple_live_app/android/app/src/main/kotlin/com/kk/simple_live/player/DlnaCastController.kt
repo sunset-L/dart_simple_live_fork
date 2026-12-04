@@ -113,7 +113,8 @@ class DlnaCastController(private val context: Context) {
             var error: String? = null
             try {
                 val resolved = if (requireHls) CastSourceProbe(device.network) { cancelled.get() }.resolve(urls)
-                    else CastSourceProbe.Resolved(source.url, source.mime)
+                    // FLV 使用为接收端单独准备的新地址，不复用本机已连接的地址，也不预读消耗它。
+                    else CastSourceProbe.Resolved(urls.firstOrNull() ?: throw CastSourceProbe.Failure("未取得可用的直播地址"), source.mime)
                 if (cancelled.get()) return@execute
                 if (!isSourceCurrent()) throw CastSourceProbe.Failure("播放线路已变化，请重新投屏")
                 val streamUri = URI(resolved.url)

@@ -212,13 +212,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           return changed;
         }
         Map<String, dynamic> result = fallback;
-        if (liveSite is DouyuSite && arguments['originalStream'] == true) {
-          result = {
-            'urls': [expectedUrl],
-            'requireHls': false,
-            'platform': 'douyu',
-          };
-        } else if (liveSite is BiliBiliSite || liveSite is DouyuSite) {
+        if (liveSite is BiliBiliSite || liveSite is DouyuSite) {
           if (selectedQuality == null || roomDetail == null) {
             return {'error': '当前画质尚未确认，请等待播放后重试投屏'};
           }
@@ -233,31 +227,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
               'platform': 'bilibili',
             };
           } else if (liveSite is DouyuSite) {
-            // 普通取流会更新授权诊断状态并临时回退 Cookie，投屏隔离这些副作用。
+            // 外部取流隔离普通播放的授权诊断状态，不复用本机已连接的 FLV。
             final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
-            final sources = await castSite.getPlayUrls(
-              detail: roomDetail,
-              quality: selectedQuality,
-            );
-            if (castSite.lastQualityDowngraded) {
+            final originalStream = arguments['originalStream'] == true;
+            final sources = originalStream
+                ? await castSite.getCastFlvPlayUrlsByRoomId(
+                    roomId: roomDetail.roomId,
+                    quality: selectedQuality,
+                  )
+                : await castSite.getHlsPlayUrlsByRoomId(
+                    roomId: roomDetail.roomId,
+                  );
+            if (originalStream && castSite.lastQualityDowngraded) {
               final actual = castSite.lastDowngradeLabel;
               return {
                 'error':
                     '当前选择${selectedQuality.quality}，斗鱼投屏接口${actual.isEmpty ? '返回了较低画质' : '仅返回$actual'}，未自动更改画质，请手动选择后重试',
               };
             }
-            final hls = sources.urls
-                .map(DouyuSite.toHlsUrl)
-                .whereType<String>()
-                .toSet()
-                .toList();
-            if (hls.isEmpty) {
-              return {'error': '斗鱼当前画质没有可用的 HLS 投屏候选，请稍后重试'};
-            }
             result = {
-              // 仅为候选，必须由原生校验完整分片链后再交给电视。
-              'urls': hls,
-              'requireHls': true,
+              // HLS 为移动端接口直接返回的兼容流，画质与本机选择独立。
+              'urls': sources.urls,
+              'requireHls': !originalStream,
               'platform': 'douyu',
             };
           }
@@ -2667,13 +2658,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (!isCurrent()) return;
       final sourceUrl = await nativePlayer.getCurrentUrl();
       if (!isCurrent() || sourceUrl == null) return;
-      _showToast("正在获取播放直链…");
       final liveSite = selectedSite.liveSite;
+      _showToast(
+          liveSite is DouyuSite ? "正在获取斗鱼 HLS 兼容直链，画质由移动端接口提供…" : "正在获取播放直链…");
       final playUrl = await scope
           .run(() => liveSite is BiliBiliSite
               ? liveSite.getCastPlayUrlsByRoomId(
                   roomId: roomDetail.roomId, quality: quality)
-              : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
+              : liveSite is DouyuSite
+                  ? liveSite.getHlsPlayUrlsByRoomId(roomId: roomDetail.roomId)
+                  : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
       if (playUrl.urls.isEmpty) {
@@ -2684,7 +2678,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (!isCurrent() || actualUrl != sourceUrl) return;
       copying = true;
       await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
-      if (isCurrent()) _showToast("已复制播放直链");
+      if (isCurrent()) {
+        _showToast(
+            liveSite is DouyuSite ? "已复制斗鱼 HLS 兼容直链，画质与本机选择独立" : "已复制播放直链");
+      }
     } on TimeoutException {
       if (isCurrent()) _showToast("获取播放直链超时，请稍后重试");
     } on CoreError catch (error) {
