@@ -20,11 +20,10 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
-/** 只处理局域网 DLNA；直播地址和播放请求头来自当前 ExoPlayer 媒体源。 */
+/** 只发送局域网 DLNA 播放指令；电视直接拉取当前直播地址，不依赖手机中转或保活。 */
 class DlnaCastController(private val context: Context) {
-    data class Source(val url: String, val headers: Map<String, String>, val title: String) {
+    data class Source(val url: String, val title: String) {
         val mime: String get() = when {
             URI(url).path.orEmpty().endsWith(".m3u8", true) -> "application/vnd.apple.mpegurl"
             URI(url).path.orEmpty().endsWith(".flv", true) -> "video/x-flv"
@@ -33,15 +32,10 @@ class DlnaCastController(private val context: Context) {
     }
     data class Device(val id: String, val name: String, val control: URI,
         val service: String, val network: Network, val address: InetAddress)
-    private data class Session(val device: Device, val proxy: CastStreamProxy?)
-
     private val main = Handler(Looper.getMainLooper())
     private val commands = Executors.newSingleThreadExecutor { r -> Thread(r, "dlna-commands").apply { isDaemon = true } }
-    private val revision = AtomicInteger()
-    @Volatile private var session: Session? = null
-    @Volatile private var connecting = false
-    val deviceName: String? get() = session?.device?.name
-    val isConnecting: Boolean get() = connecting
+    private val connecting = AtomicBoolean()
+    val isConnecting: Boolean get() = connecting.get()
 
     /** 每次面板关闭都会取消发现并释放组播锁，不保留 Activity。 */
     fun discover(onDevice: (Device) -> Unit, onDone: (String?) -> Unit): () -> Unit {
@@ -107,90 +101,33 @@ class DlnaCastController(private val context: Context) {
         return { cancelled.set(true); socket.close(); worker.interrupt() }
     }
 
+    /** 交付直播 URL 后即完成操作；离房、后台、释放播放器均不向电视发送停止指令。 */
     fun cast(device: Device, source: Source, onResult: (String?) -> Unit) {
-        if (connecting) return
-        val generation = revision.incrementAndGet()
-        connecting = true
+        if (!connecting.compareAndSet(false, true)) {
+            onResult("正在向电视发送播放指令，请稍后重试")
+            return
+        }
         commands.execute {
-            var proxy: CastStreamProxy? = null
-            try {
-                if (revision.get() != generation) return@execute
-                session?.let { previous ->
-                    soap(previous.device, "Stop", "<InstanceID>0</InstanceID>")
-                    previous.proxy?.close()
-                    session = null
-                }
-                if (revision.get() != generation) return@execute
+            val error = try {
                 val streamUri = URI(source.url)
                 require(streamUri.scheme in listOf("http", "https") && streamUri.host != null)
-                val url = if (source.headers.isNotEmpty()) {
-                    proxy = CastStreamProxy(source, device.address, localAddress(device))
-                    proxy!!.url
-                } else source.url
                 val metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                     "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
                     "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>${escape(source.title)}</dc:title>" +
                     "<upnp:class>object.item.videoItem.videoBroadcast</upnp:class>" +
-                    "<res protocolInfo=\"http-get:*:${source.mime}:*\">${escape(url)}</res></item></DIDL-Lite>"
-                soap(device, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${escape(url)}</CurrentURI>" +
+                    "<res protocolInfo=\"http-get:*:${source.mime}:*\">${escape(source.url)}</res></item></DIDL-Lite>"
+                soap(device, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${escape(source.url)}</CurrentURI>" +
                     "<CurrentURIMetaData>${escape(metadata)}</CurrentURIMetaData>")
-                if (revision.get() != generation) {
-                    runCatching { soap(device, "Stop", "<InstanceID>0</InstanceID>") }
-                    return@execute
-                }
                 soap(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
-                if (revision.get() != generation) {
-                    runCatching { soap(device, "Stop", "<InstanceID>0</InstanceID>") }
-                    return@execute
-                }
-                session = Session(device, proxy)
-                connecting = false
-                proxy = null // 所有权交给 Session。
-                main.post { if (revision.get() == generation) onResult(null) }
+                null
             } catch (_: Exception) {
-                if (revision.get() == generation) connecting = false
-                main.post { if (revision.get() == generation) onResult("电视未接受播放指令，请确认投屏功能已开启，或切换直播线路后重试") }
-            } finally {
-                proxy?.close()
-                if (revision.get() == generation) connecting = false
+                "电视未接受播放指令，请确认投屏功能已开启，或切换直播线路后重试"
+            }
+            main.post {
+                connecting.set(false)
+                onResult(error)
             }
         }
-    }
-
-    fun stop(onResult: (String?) -> Unit) {
-        val generation = revision.incrementAndGet()
-        connecting = false
-        commands.execute {
-            val previous = session
-            var error: String? = null
-            try {
-                if (previous != null) soap(previous.device, "Stop", "<InstanceID>0</InstanceID>")
-                previous?.proxy?.close()
-                session = null
-            } catch (_: Exception) {
-                error = "电视未确认停止，请重试或在电视上停止播放"
-            }
-            val result = error
-            main.post { if (revision.get() == generation) onResult(result) }
-        }
-    }
-
-    /** 离房或释放播放器时，即使电视离线也必须关闭手机的转发端口。 */
-    fun close() {
-        revision.incrementAndGet()
-        connecting = false
-        commands.execute {
-            val previous = session
-            session = null
-            previous?.proxy?.close()
-            if (previous != null) runCatching { soap(previous.device, "Stop", "<InstanceID>0</InstanceID>") }
-        }
-    }
-
-    private fun localAddress(device: Device): InetAddress = DatagramSocket().use {
-        device.network.bindSocket(it)
-        it.connect(device.address, device.control.port.takeIf { port -> port > 0 } ?: 80)
-        it.localAddress
     }
 
     private fun describe(location: URI, address: InetAddress, network: Network): Device? {

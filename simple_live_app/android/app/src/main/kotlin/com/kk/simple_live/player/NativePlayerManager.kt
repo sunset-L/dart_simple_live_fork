@@ -130,7 +130,6 @@ class NativePlayerManager private constructor() {
 
     /** 当前播放地址，重复 open 同一个地址时直接忽略 */
     private var currentUrl: String? = null
-    private var currentHeaders: Map<String, String> = emptyMap()
     private var castController: DlnaCastController? = null
 
     fun casting(): DlnaCastController? {
@@ -140,7 +139,7 @@ class NativePlayerManager private constructor() {
 
     fun castSource(title: String): DlnaCastController.Source? {
         val url = currentUrl ?: return null
-        return DlnaCastController.Source(url, currentHeaders.toMap(), title)
+        return DlnaCastController.Source(url, title)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1470,9 +1469,6 @@ class NativePlayerManager private constructor() {
         }
 
         currentUrl = url
-        currentHeaders = if (headers.isNullOrEmpty()) emptyMap() else headers.toMutableMap().apply {
-            put("User-Agent", playbackUserAgent(headers))
-        }
         hasError = false
         resetVideoSizeForSourceChange()
 
@@ -1522,9 +1518,6 @@ class NativePlayerManager private constructor() {
         val context = appContext ?: return
 
         currentUrl = url
-        currentHeaders = if (headers.isNullOrEmpty()) emptyMap() else headers.toMutableMap().apply {
-            put("User-Agent", playbackUserAgent(headers))
-        }
         hasError = false
         resetVideoSizeForSourceChange()
 
@@ -1575,8 +1568,6 @@ class NativePlayerManager private constructor() {
     }
 
     private fun stop() {
-        castController?.close()
-        currentHeaders = emptyMap()
         floatingWindow?.setLoading(false)
         // 明确停止/换房才清旧画面，普通切线仍保留当前帧。
         fullscreenView?.setKeepContentOnPlayerReset(false)
@@ -1589,8 +1580,6 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
-        castController?.close()
-        currentHeaders = emptyMap()
         floatingReturnFrame = null
         floatingRoomRevision++
         floatingWindow?.setLoading(false)
