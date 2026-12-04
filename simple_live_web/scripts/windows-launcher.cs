@@ -246,7 +246,6 @@ internal sealed class LauncherWindow : Form
         tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += delegate { ShowOutput(); };
-        tray.Visible = false;
         FormClosing += OnWindowClosing;
         KeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.Control && e.KeyCode == Keys.C &&
@@ -569,7 +568,6 @@ internal sealed class LauncherWindow : Form
 
     private void EnterTray()
     {
-        tray.Visible = true;
         Hide();
         ReleasePanel();
     }
@@ -633,6 +631,7 @@ internal sealed class LauncherWindow : Form
     {
         try
         {
+            tray.Visible = true;
             if (!String.IsNullOrEmpty(preferences.LoadError)) {
                 ShowOutput();
                 QueueOutput("无法读取启动选项，已使用默认值：" + preferences.LoadError);
@@ -902,7 +901,6 @@ internal sealed class LauncherWindow : Form
         if (stopping || disposed || IsDisposed || Disposing) return;
         bool wasBackground = !captureOutput;
         EnsurePanel();
-        tray.Visible = false;
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
@@ -1037,6 +1035,7 @@ internal sealed class LauncherWindow : Form
 
     private void StopServer()
     {
+        tray.Visible = false;
         if (portableHost != null) { portableHost.Dispose(); portableHost = null; }
         if (group != null) { group.Dispose(); group = null; }
         if (child != null) {
@@ -1057,7 +1056,6 @@ internal sealed class LauncherWindow : Form
             disposed = true;
             captureOutput = false;
             StopServer();
-            tray.Visible = false;
             tray.Dispose();
             menu.Dispose();
             ReleasePanel();
