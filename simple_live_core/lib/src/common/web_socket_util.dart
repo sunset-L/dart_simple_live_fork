@@ -2,11 +2,7 @@ import 'dart:async';
 
 import 'package:web_socket_channel/io.dart';
 
-enum SocketStatus {
-  connected,
-  failed,
-  closed,
-}
+enum SocketStatus { connected, failed, closed }
 
 class WebScoketUtils {
   SocketStatus status = SocketStatus.closed;
@@ -64,60 +60,88 @@ class WebScoketUtils {
   /// - 主动关闭（切换直播间、退出页面）后不再自动重连
   bool _manuallyClosed = false;
 
+  /// 隔离旧连接的异步握手和回调，避免关闭后重新启动心跳。
+  int _connectionRevision = 0;
+
   void connect({bool retry = false}) async {
     _manuallyClosed = false;
+    reconnectTimer?.cancel();
+    reconnectTimer = null;
 
     // 注意：这里不能调用 close()，因为 close() 会把 _manuallyClosed 置为 true
     // 并且会取消正在等待的重连定时器，导致重连彻底失效。
     _reset();
+    final revision = _connectionRevision;
 
     try {
       var wsurl = url;
       if (backupUrl != null && backupUrl!.isNotEmpty && retry) {
         wsurl = backupUrl!;
       }
-      webSocket = IOWebSocketChannel.connect(
+      final channel = IOWebSocketChannel.connect(
         wsurl,
-        connectTimeout: Duration(seconds: 10),
+        connectTimeout: const Duration(seconds: 10),
+        // 应用层心跳只负责发送；协议层 ping/pong 用于发现网络半断开。
+        pingInterval: const Duration(seconds: 30),
         headers: headers,
       );
 
-      await webSocket?.ready;
+      webSocket = channel;
+
+      await channel.ready;
+      if (_manuallyClosed || revision != _connectionRevision) {
+        return;
+      }
       ready();
     } catch (e) {
+      if (_manuallyClosed || revision != _connectionRevision) {
+        return;
+      }
       if (!retry && backupUrl != null && backupUrl!.isNotEmpty) {
         // 主链接失败，尝试备用链接
         connect(retry: true);
         return;
       }
       onError(e, e);
-      // 连接失败同样要进入重连流程，否则一次网络抖动就永久断开
-      scheduleReconnect();
     }
   }
 
   /// 连接完成
   void ready() {
+    if (_manuallyClosed || webSocket == null) {
+      return;
+    }
+    final revision = _connectionRevision;
     status = SocketStatus.connected;
 
     streamSubscription = webSocket?.stream.listen(
-      (data) => receiveMessage(data),
-      onError: (e, s) => onError(e, s),
-      onDone: onDone,
+      (data) {
+        if (revision == _connectionRevision) receiveMessage(data);
+      },
+      onError: (e, s) {
+        if (revision == _connectionRevision) onError(e, s);
+      },
+      onDone: () {
+        if (revision == _connectionRevision) onDone();
+      },
     );
 
     onReady?.call();
-    initHeartBeat();
+    if (!_manuallyClosed && revision == _connectionRevision) {
+      initHeartBeat();
+    }
   }
 
   void initHeartBeat() {
     heartBeatTimer?.cancel();
-    heartBeatTimer = Timer.periodic(
-      Duration(milliseconds: heartBeatTime),
-      (timer) {
-        onHeartBeat?.call();
-      },
-    );
+    if (heartBeatTime <= 0) {
+      return;
+    }
+    heartBeatTimer = Timer.periodic(Duration(milliseconds: heartBeatTime), (
+      timer,
+    ) {
+      onHeartBeat?.call();
+    });
   }
 
   void receiveMessage(dynamic data) {
@@ -127,6 +151,10 @@ class WebScoketUtils {
   }
 
   void onError(e, s) {
+    if (_manuallyClosed) {
+      return;
+    }
+    _reset();
     status = SocketStatus.failed;
     onClose?.call(e.toString());
     scheduleReconnect();
@@ -136,18 +164,25 @@ class WebScoketUtils {
     if (_manuallyClosed) {
       return;
     }
+    // 先清除 connected 状态，否则重连定时器会误判连接仍然可用。
+    _reset();
     onReconnect?.call();
     scheduleReconnect();
   }
 
   void sendMessage(dynamic message) {
     if (status == SocketStatus.connected) {
-      webSocket?.sink.add(message);
+      try {
+        webSocket?.sink.add(message);
+      } catch (e, s) {
+        onError(e, s);
+      }
     }
   }
 
   /// 清理当前连接资源，但不改变「是否主动关闭」的语义
   void _reset() {
+    _connectionRevision++;
     status = SocketStatus.closed;
 
     streamSubscription?.cancel();
