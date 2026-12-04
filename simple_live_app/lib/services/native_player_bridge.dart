@@ -448,10 +448,13 @@ class NativePlayerBridge {
   /// 原生播放器里是否还有一条活着的流
   ///
   /// 从悬浮小窗/同一主播回到播放页时，用它判断能否直接接管画面，
-  /// 避免重新取流导致的一次 loading。
-  Future<bool> hasActiveStream() async {
+  /// 避免重新取流导致的一次 loading。交还页面时用 [requireReady] 排除卡住的缓冲流。
+  Future<bool> hasActiveStream({bool requireReady = false}) async {
     try {
-      final result = await _method.invokeMethod<bool>("hasActiveStream");
+      final result = await _method.invokeMethod<bool>(
+        "hasActiveStream",
+        {"requireReady": requireReady},
+      );
       return result ?? false;
     } catch (_) {
       return false;

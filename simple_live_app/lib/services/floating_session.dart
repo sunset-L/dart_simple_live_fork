@@ -1094,42 +1094,57 @@ class FloatingSession {
     onRefreshUrl = null;
   }
 
-  /// 轻点小窗：回到直播页
+  bool _returningToRoomPage = false;
+
+  /// 轻点小窗：先停止小窗任务、关闭窗口，再由播放页接管或重新取流。
   void _onTap() async {
-    // 加载中回到播放页也要取消小窗取流，避免与页面的新请求争抢播放器。
-    _invalidateSessionRequests();
-    // 房间信息可能缺失（退到桌面再回来，Dart 侧是全新的），
-    // 先尝试从原生侧补一次，否则下面会把点击直接丢掉，
-    // 用户看到的就是「点小窗没反应」。
-    if (_site == null || _roomId == null) {
+    if (_returningToRoomPage) return;
+    _returningToRoomPage = true;
+    try {
+      _invalidateSessionRequests();
+      // 先撤销旧控制器的续流权限，防止其请求在交接期间重新换源。
+      onRefreshUrl = null;
+      if (_site == null || _roomId == null) {
+        await syncFromNative();
+      }
+      final targetSite = _site;
+      final targetRoomId = _roomId;
+      if (targetSite == null || targetRoomId == null) {
+        Log.d("点小窗时拿不到房间信息，无法回到播放页");
+        restoredFromFloating = false;
+        SmartDialog.showToast('无法读取直播间信息，请关闭小窗后重新进入');
+        return;
+      }
+
+      await detachKeepAlive();
+      restoredFromFloating = true;
+      // 无论当前是缓冲、切房取流还是正常播放，都要先移除系统浮窗。
+      // detachKeepAlive 保留房间和线路元数据，页面无需靠窗口可见性判断接管。
+      final native = NativePlayerBridge.instance;
+      try {
+        await native.exitFloating(handoverToPage: true);
+      } catch (e) {
+        // 通道回执丢失时窗口可能已经关掉，以原生实际状态判断是否继续。
+        if (await native.isFloating()) rethrow;
+        Log.logPrint(e);
+      }
+      if (!restoredFromFloating || !isSameRoom(targetSite, targetRoomId)) {
+        return;
+      }
+      if (Get.currentRoute == RoutePath.kLiveRoomDetail &&
+          await onRestoreRoomPage?.call(targetSite, targetRoomId) == true) {
+        return;
+      }
+      unawaited(_openRoomPage(targetSite, targetRoomId));
+    } catch (e) {
+      Log.logPrint(e);
+      restoredFromFloating = false;
+      // 退出失败且窗口仍在时恢复会话监控；finally 释放点击锁，允许再次返回。
       await syncFromNative();
+      SmartDialog.showToast('返回播放页失败，请重试');
+    } finally {
+      _returningToRoomPage = false;
     }
-
-    final targetSite = _site;
-    final targetRoomId = _roomId;
-    if (targetSite == null || targetRoomId == null) {
-      // 原生侧在发 floatingTap 之前已经 bringAppToFront 了，
-      // 这里拿不到房间就到此为止，至少 App 已经回到前台。
-      Log.d("点小窗时拿不到房间信息，无法回到播放页");
-      return;
-    }
-
-    // 页面可能仍停在进入小窗前的旧主播，由页面核对并接管实际目标房间。
-    if (Get.currentRoute == RoutePath.kLiveRoomDetail &&
-        await onRestoreRoomPage?.call(targetSite, targetRoomId) == true) {
-      return;
-    }
-
-    isFloating.value = false;
-    restoredFromFloating = true;
-
-    // 注意顺序：先打开直播页，由页面的 _restoreFromFloating 决定如何接管，
-    // 再让页面自己调 exitFloating。
-    //
-    // 这里不能提前 exitFloating：一旦小窗先关掉，页面起来时
-    // restoredFromFloating 虽然为 true，但原生侧 isFloating 已经是 false，
-    // 接管判断会失败，退化成重新取流（用户看到的就是「又 loading 一次」）。
-    _openRoomPage(targetSite, targetRoomId);
   }
 
   /// 是否正在打开直播页（防止连点小窗开出多个页面）

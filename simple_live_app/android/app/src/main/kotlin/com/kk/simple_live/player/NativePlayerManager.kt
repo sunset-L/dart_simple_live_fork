@@ -98,8 +98,9 @@ class NativePlayerManager private constructor() {
     var onPrepareFloatingReturn: (() -> Unit)? = null
     var onHoldFullscreenFrame: ((android.graphics.Bitmap?) -> Unit)? = null
     private var returningFromFloating = false
-    private var floatingReturnListener: Player.Listener? = null
-    fun captureFloatingFrame(): android.graphics.Bitmap? = floatingWindow?.captureFrame()
+    private var floatingReturnFrame: android.graphics.Bitmap? = null
+    fun captureFloatingFrame(): android.graphics.Bitmap? =
+        floatingWindow?.captureFrame() ?: floatingReturnFrame
     fun captureFullscreenFrame(): android.graphics.Bitmap? =
         (fullscreenView?.videoSurfaceView as? android.view.TextureView)?.bitmap
 
@@ -107,14 +108,13 @@ class NativePlayerManager private constructor() {
     fun attachFullscreenView(view: PlayerView) {
         fullscreenView = view
         applySurface()
+        floatingReturnFrame = null
     }
 
     fun detachFullscreenView(view: PlayerView) {
         if (fullscreenView !== view) return
         view.player = null
         fullscreenView = null
-        floatingReturnListener?.let { player?.removeListener(it) }
-        floatingReturnListener = null
         returningFromFloating = false
         boundSurface = null
         applySurface()
@@ -714,7 +714,10 @@ class NativePlayerManager private constructor() {
             }
 
             // 原生播放器当前是否还有可用的流（用于判断能否直接接管而不是重新取流）
-            "hasActiveStream" -> result.success(hasActiveStream())
+            "hasActiveStream" -> {
+                val args = arguments as? Map<*, *>
+                result.success(hasActiveStream(requireReady = args?.get("requireReady") == true))
+            }
 
             // 小窗里正在播的房间。Dart 启动时读回，用于恢复 FloatingSession。
             "getFloatingRoom" -> {
@@ -1541,13 +1544,14 @@ class NativePlayerManager private constructor() {
      * 播放器还在跑就直接接管画面，不必重新取流，
      * 否则才会走完整的取流流程。
      */
-    fun hasActiveStream(): Boolean {
+    fun hasActiveStream(requireReady: Boolean = false): Boolean {
         val exoPlayer = player ?: return false
         if (currentUrl.isNullOrEmpty() || hasError) {
             return false
         }
         return when (exoPlayer.playbackState) {
-            Player.STATE_BUFFERING, Player.STATE_READY -> true
+            Player.STATE_READY -> true
+            Player.STATE_BUFFERING -> !requireReady
             else -> false
         }
     }
@@ -1565,12 +1569,11 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        floatingReturnFrame = null
         floatingRoomRevision++
         floatingWindow?.setLoading(false)
         onFloatingDockStateChanged(false, animate = false)
         playbackVolume = 1f
-        floatingReturnListener?.let { player?.removeListener(it) }
-        floatingReturnListener = null
         returningFromFloating = false
         hasError = false
         currentUrl = null
@@ -1643,8 +1646,7 @@ class NativePlayerManager private constructor() {
     // ---------------------------------------------------------------- 悬浮窗
 
     private fun enterFloating(width: Int, height: Int): Boolean {
-        floatingReturnListener?.let { player?.removeListener(it) }
-        floatingReturnListener = null
+        floatingReturnFrame = null
         returningFromFloating = false
         if (!floatingWindowEnabled || isTvDevice()) {
             return false
@@ -1666,32 +1668,23 @@ class NativePlayerManager private constructor() {
 
     private fun exitFloating(handoverToPage: Boolean = false) {
         floatingRoomRevision++
-        if (!handoverToPage) { finishFloatingReturn(); return }
-        if (!isFloatingVisible()) { isFloating = false; return }
-        if (returningFromFloating) return
-        returningFromFloating = true
-        val exo = player
-        if (exo == null) { finishFloatingReturn(); return }
-        val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                fullscreenView?.postOnAnimation { if (floatingReturnListener === this) finishFloatingReturn() }
+        if (handoverToPage) {
+            floatingWindow?.captureFrame()?.let { frame ->
+                // 新页面可能尚未创建，保留快照直到它挂载，不让窗口存活来等首帧。
+                floatingReturnFrame = frame
+                onHoldFullscreenFrame?.invoke(frame)
             }
-            override fun onPlayerError(error: PlaybackException) { finishFloatingReturn() }
         }
-        floatingReturnListener = listener
-        exo.addListener(listener)
-        // 页内输出可能还没创建，保持小窗和它的最后一帧，attachFullscreenView 会接续绑定。
-        applySurface()
-    }
-
-    private fun finishFloatingReturn() {
-        floatingReturnListener?.let { player?.removeListener(it) }
-        floatingReturnListener = null
-        // hide 的 Surface 回调仍应指向页内，不能先恢复“小窗优先”。
-        floatingWindow?.hide()
-        returningFromFloating = false
-        isFloating = false
-        applySurface()
+        // 交还输出必须独立于新流是否出帧。缓冲/停流时可能永远没有首帧，
+        // 等首帧再 hide 会让浮窗残留；旧页 detach 还会把输出抢回浮窗。
+        returningFromFloating = true
+        try {
+            floatingWindow?.hide()
+        } finally {
+            returningFromFloating = false
+            isFloating = false
+            applySurface()
+        }
     }
 
     fun hasOverlayPermission(): Boolean {
