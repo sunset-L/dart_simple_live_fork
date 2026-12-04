@@ -175,11 +175,10 @@ class FollowUserController extends BasePageController<FollowUser> {
   }
 
   void _selectFilter(FollowFilter filter) {
-    final enteringHistory =
-        filter == FollowFilter.history && !isHistorySelected;
+    if (filter == filterMode.value) return;
     filterMode.value = filter;
     _updateSelectedList();
-    if (enteringHistory) {
+    if (filter == FollowFilter.history) {
       unawaited(historyController.refreshData());
     }
   }

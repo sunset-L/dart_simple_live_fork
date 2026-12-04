@@ -51,6 +51,10 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
     list.assignAll(
         _hideReplay ? _allRooms.where((room) => !room.isRecord) : _allRooms);
     if (list.isNotEmpty) pageError.value = false;
+    _updateEmptyState();
+  }
+
+  void _updateEmptyState() {
     pageEmpty.value = _hasLoaded &&
         list.isEmpty &&
         !loadding &&
@@ -142,7 +146,7 @@ abstract class RoomListController extends BasePageController<LiveRoomItem> {
       if (revision == _requestRevision) {
         loadding = false;
         pageLoadding.value = false;
-        _updateVisibleRooms();
+        _updateEmptyState();
       }
     }
   }
