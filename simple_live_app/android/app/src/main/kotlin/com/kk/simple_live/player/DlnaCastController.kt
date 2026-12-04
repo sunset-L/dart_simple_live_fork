@@ -24,11 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** 只发送局域网 DLNA 播放指令；电视直接拉取当前直播地址，不依赖手机中转或保活。 */
 class DlnaCastController(private val context: Context) {
     data class Source(val url: String, val title: String) {
-        val mime: String get() = when {
-            URI(url).path.orEmpty().endsWith(".m3u8", true) -> "application/vnd.apple.mpegurl"
-            URI(url).path.orEmpty().endsWith(".flv", true) -> "video/x-flv"
-            else -> "video/mp2t"
-        }
+        val mime: String get() = mimeForUrl(url)
     }
     data class Device(val id: String, val name: String, val control: URI,
         val service: String, val network: Network, val address: InetAddress)
@@ -114,7 +110,11 @@ class DlnaCastController(private val context: Context) {
             try {
                 val resolved = if (requireHls) CastSourceProbe(device.network) { cancelled.get() }.resolve(urls)
                     // FLV 使用为接收端单独准备的新地址，不复用本机已连接的地址，也不预读消耗它。
-                    else CastSourceProbe.Resolved(urls.firstOrNull() ?: throw CastSourceProbe.Failure("未取得可用的直播地址"), source.mime)
+                    else {
+                        val url = urls.firstOrNull()
+                            ?: throw CastSourceProbe.Failure("\u672a\u53d6\u5f97\u53ef\u7528\u7684\u76f4\u64ad\u5730\u5740")
+                        CastSourceProbe.Resolved(url, mimeForUrl(url))
+                    }
                 if (cancelled.get()) return@execute
                 if (!isSourceCurrent()) throw CastSourceProbe.Failure("播放线路已变化，请重新投屏")
                 val streamUri = URI(resolved.url)
@@ -213,4 +213,10 @@ class DlnaCastController(private val context: Context) {
             }
         }
     }
+}
+
+private fun mimeForUrl(url: String): String = when {
+    URI(url).path.orEmpty().endsWith(".m3u8", true) -> "application/vnd.apple.mpegurl"
+    URI(url).path.orEmpty().endsWith(".flv", true) -> "video/x-flv"
+    else -> "video/mp2t"
 }
