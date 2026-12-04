@@ -7,6 +7,7 @@ import 'package:simple_live_app/models/db/history.dart';
 
 class DBService extends GetxService {
   static DBService get instance => Get.find<DBService>();
+  static const int _maxHistoryCount = 50;
   late Box<History> historyBox;
   late Box<FollowUser> followBox;
 
@@ -17,6 +18,7 @@ class DBService extends GetxService {
     ).wait;
     historyBox = history;
     followBox = follows;
+    await _trimHistory();
   }
 
   bool getFollowExist(String id) {
@@ -42,16 +44,23 @@ class DBService extends GetxService {
     return null;
   }
 
-  Future addOrUpdateHistory(History history) async {
+  Future<void> addOrUpdateHistory(History history) async {
     await historyBox.put(history.id, history);
+    await _trimHistory();
   }
 
-  /// 读取全部历史，按更新时间倒序。
-  ///
-  /// 【不要在这里做条数裁剪】
-  /// 「我的 - 历史」页面需要完整记录，WebDAV 备份、局域网同步也要搬全量。
-  /// 只有播放器全屏那个弹窗才限 20 条 —— 那是显示层的取舍，
-  /// 放在 [PlayerRoomListPanel] 里，不要污染数据层。
+  /// 启动和每次写入（包括同步恢复）后，只保留最近更新的 50 条记录。
+  Future<void> _trimHistory() async {
+    if (historyBox.length <= _maxHistoryCount) return;
+
+    final expiredIds = getHistores()
+        .skip(_maxHistoryCount)
+        .map((history) => history.id)
+        .toList();
+    await historyBox.deleteAll(expiredIds);
+  }
+
+  /// 读取已保留的全部历史，按更新时间倒序；不在读取时修改存储或刷新列表。
   List<History> getHistores() {
     var his = historyBox.values.toList();
     his.sort((a, b) => b.updateTime.compareTo(a.updateTime));

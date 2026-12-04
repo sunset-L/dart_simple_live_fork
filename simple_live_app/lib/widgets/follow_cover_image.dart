@@ -1,5 +1,6 @@
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
+import 'package:simple_live_app/services/image_disk_cache_service.dart';
 
 /// 在父级提供的有限尺寸内显示封面，并在更新 URL 时保留上一张可用图。
 ///
@@ -54,6 +55,9 @@ class _FollowCoverImageState extends State<FollowCoverImage> {
               fit: BoxFit.cover,
               gaplessPlayback: true,
               loadStateChanged: (state) {
+                if (state.extendedImageLoadState == LoadState.completed) {
+                  ImageDiskCacheService.instance.scheduleMaintenance();
+                }
                 // 换图和失败时也可能仍有旧图；由库持有并管理其生命周期。
                 if (state.extendedImageInfo != null) {
                   return state.completedWidget;
@@ -82,6 +86,9 @@ class _FollowCoverImageState extends State<FollowCoverImage> {
             fit: BoxFit.cover,
             gaplessPlayback: true,
             loadStateChanged: (state) {
+              if (state.extendedImageLoadState == LoadState.completed) {
+                ImageDiskCacheService.instance.scheduleMaintenance();
+              }
               if (state.extendedImageInfo != null) {
                 return state.completedWidget;
               }

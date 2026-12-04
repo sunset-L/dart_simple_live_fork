@@ -55,6 +55,27 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
           ),
           Padding(
             padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
+            child: Text("图片缓存", style: Get.textTheme.titleSmall),
+          ),
+          SettingsCard(
+            child: Obx(() {
+              final cache = controller.imageCache;
+              final size = cache.sizeBytes.value;
+              final usage = size == null ? "统计中" : Utils.parseFileSize(size);
+              return ListTile(
+                title: const Text("图片磁盘缓存"),
+                subtitle: Text("$usage / 100 MiB\n保留 7 天，超限后优先清理旧图"),
+                isThreeLine: true,
+                trailing: TextButton(
+                  onPressed:
+                      cache.clearing.value ? null : controller.clearImageCache,
+                  child: Text(cache.clearing.value ? "清理中" : "清理"),
+                ),
+              );
+            }),
+          ),
+          Padding(
+            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
             child: Text(
               "日志记录",
               style: Get.textTheme.titleSmall,

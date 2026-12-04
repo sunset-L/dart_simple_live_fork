@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -12,15 +13,28 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:path/path.dart' as p;
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/image_disk_cache_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 
 class OtherSettingsController extends BaseController {
   RxList<LogFileModel> logFiles = <LogFileModel>[].obs;
+  final imageCache = ImageDiskCacheService.instance;
 
   @override
   void onInit() {
     loadLogFiles();
+    unawaited(imageCache.refreshSize());
     super.onInit();
+  }
+
+  Future<void> clearImageCache() async {
+    try {
+      await imageCache.clear();
+      SmartDialog.showToast("图片磁盘缓存已清理，正在显示的图片不受影响");
+    } catch (_) {
+      await imageCache.refreshSize();
+      SmartDialog.showToast("图片缓存清理失败，请稍后重试");
+    }
   }
 
   void setLogEnable(e) {

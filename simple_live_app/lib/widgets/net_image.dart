@@ -1,5 +1,6 @@
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
+import 'package:simple_live_app/services/image_disk_cache_service.dart';
 
 class NetImage extends StatelessWidget {
   final String picUrl;
@@ -38,6 +39,9 @@ class NetImage extends StatelessWidget {
         shape: BoxShape.rectangle,
         borderRadius: BorderRadius.circular(borderRadius),
         loadStateChanged: (e) {
+          if (e.extendedImageLoadState == LoadState.completed) {
+            ImageDiskCacheService.instance.scheduleMaintenance();
+          }
           if (e.extendedImageLoadState == LoadState.loading) {
             return const Icon(
               Icons.image,
