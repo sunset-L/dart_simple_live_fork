@@ -240,7 +240,7 @@ export function App() {
   const isCatalog = page === "home" || page === "category";
   const secondary = ["sync", "history", "blocked", "accounts"].includes(page);
   const activeNav =
-    page === "history" ? historyParent : secondary ? "mine" : page;
+    page === "history" ? historyParent : secondary && page !== "sync" ? "mine" : page;
 
   if (playbackMatch)
     return (

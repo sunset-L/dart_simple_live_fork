@@ -467,14 +467,14 @@ class SettingsPage extends GetView<SettingsController> {
         HighlightListTile(
           focusNode: AppFocusNode(),
           title: "抖音账号",
-          subtitle: "无需登录",
+          subtitle: "Cookie 过长，请通过数据同步设置",
           leading: Image.asset(
             "assets/images/douyin.png",
             width: 64.w,
             height: 64.w,
           ),
           onTap: () {
-            SmartDialog.showToast("无需登录抖音，您可以直接观看直播");
+            SmartDialog.showToast("Cookie 过长，请通过数据同步设置");
           },
         )
       ],
@@ -489,7 +489,7 @@ class SettingsPage extends GetView<SettingsController> {
           focusNode: controller.versionFocusNode,
           title: "版本",
           subtitle: "v${Utils.packageInfo.version}",
-          onTap: ()=>{},
+          onTap: () => {},
         ),
       ],
     );

@@ -59,7 +59,10 @@ export function Sidebar({
               title={item.label}
               aria-label={item.label}
               aria-current={activePage === item.id ? "page" : undefined}
-              className={activePage === item.id ? "active" : ""}
+              className={[
+                item.id === "mine" ? "nav-mine" : "",
+                activePage === item.id ? "active" : "",
+              ].filter(Boolean).join(" ")}
               onClick={() => onNavigate(item.id)}
               onDoubleClick={item.id === "follow" ? onRefreshFollows : undefined}
             >
@@ -73,21 +76,22 @@ export function Sidebar({
         <button
           title="数据同步"
           aria-label="数据同步"
+          aria-current={activePage === "sync" ? "page" : undefined}
+          className={activePage === "sync" ? "active" : ""}
           onClick={() => onNavigate("sync")}
         >
-          <Cloud size={19} />
+          <Cloud size={20} />
           <span className="nav-label">数据同步</span>
         </button>
         <button
-          className="profile-mini"
-          title="本地数据"
-          aria-label="本地数据"
+          className={`profile-mini ${activePage === "mine" ? "active" : ""}`}
+          title="我的"
+          aria-label="我的"
+          aria-current={activePage === "mine" ? "page" : undefined}
           onClick={() => onNavigate("mine")}
         >
-          <span className="avatar">
-            <User size={15} />
-          </span>
-          <span className="nav-label">本地数据</span>
+          <User size={20} />
+          <span className="nav-label">我的</span>
           <ChevronRight className="nav-label" size={16} />
         </button>
       </div>
