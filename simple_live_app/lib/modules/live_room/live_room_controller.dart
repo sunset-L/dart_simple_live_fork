@@ -235,10 +235,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             // 外部取流隔离普通播放的授权诊断状态，不复用本机已连接的 FLV。
             final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
             final originalStream = arguments['originalStream'] == true;
+            LivePlayQuality? castQuality = selectedQuality;
+            if (originalStream) {
+              for (final quality in qualites) {
+                if (quality.data is DouyuPlayData &&
+                    (quality.data as DouyuPlayData).rate == 0) {
+                  castQuality = quality;
+                  break;
+                }
+              }
+              if (castQuality == null ||
+                  castQuality.data is! DouyuPlayData ||
+                  (castQuality.data as DouyuPlayData).rate != 0) {
+                return {
+                  'error':
+                      '\u5f53\u524d\u6388\u6743\u4e0b\u6ca1\u6709\u53ef\u7528\u7684\u6597\u9c7c\u539f\u753b\u6863\uff0c\u8bf7\u91cd\u65b0\u9a8c\u8bc1\u767b\u5f55\u72b6\u6001\u5e76\u5237\u65b0\u753b\u8d28',
+                };
+              }
+            }
             final sources = originalStream
                 ? await castSite.getCastFlvPlayUrlsByRoomId(
                     roomId: roomDetail.roomId,
-                    quality: selectedQuality,
+                    quality: castQuality,
                   )
                 : await castSite.getHlsPlayUrlsByRoomId(
                     roomId: roomDetail.roomId,
@@ -247,7 +265,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
               final actual = castSite.lastDowngradeLabel;
               return {
                 'error':
-                    '当前选择${selectedQuality.quality}，斗鱼投屏接口${actual.isEmpty ? '返回了较低画质' : '仅返回$actual'}，未自动更改画质，请手动选择后重试',
+                    '\u6597\u9c7c\u539f\u753b\u6295\u5c4f\u8bf7\u6c42\u88ab${actual.isEmpty ? '\u964d\u6863' : '\u964d\u81f3$actual'}\uff0c\u672a\u53d6\u7528\u4f4e\u753b\u8d28\u5730\u5740\uff0c\u8bf7\u68c0\u67e5\u6388\u6743\u540e\u91cd\u8bd5',
               };
             }
             result = {
