@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { Library, Selection, Archive } from "../../types/library";
-import { accountSites, type AccountCredentials } from "../../types/accounts";
+import { accountSites, hasAccountData, type AccountCredentials, type DouyinAccount } from "../../types/accounts";
 import {
   emptyLibrary,
   record,
@@ -50,15 +50,58 @@ export function hasLibraryData(files: Archive, selection: Selection) {
   );
 }
 
+function douyinAccount(input: unknown): DouyinAccount {
+  const data = record(input);
+  if (data.version !== 1 || typeof data.cookie !== "string" ||
+    data.cookie.length > 50000 || /[\r\n\x00]/.test(data.cookie) ||
+    [data.streamAuthEnabled, data.searchAuthEnabled, data.danmakuAuthEnabled]
+      .some((value) => typeof value !== "boolean")) throw new Error();
+  const authorization = record(data.authorization);
+  if (authorization.version != null && authorization.version !== 1) throw new Error();
+  for (const key of ["updatedAt", "savedAt"]) {
+    const value = authorization[key];
+    if (value != null && (typeof value !== "number" || !Number.isFinite(value))) throw new Error("备份中的抖音授权时间无效");
+  }
+  for (const key of ["browser", "userAgent"]) {
+    if (authorization[key] != null && typeof authorization[key] !== "string") throw new Error();
+  }
+  for (const group of Object.values(record(authorization.cookies ?? {}))) {
+    if (!Array.isArray(group)) throw new Error();
+    for (const inputCookie of group) {
+      const cookie = record(inputCookie);
+      if (typeof cookie.name !== "string" || !cookie.name ||
+        /[\s=;,\x00-\x1f\x7f]/.test(cookie.name) ||
+        typeof cookie.value !== "string" || /[;\r\n\x00]/.test(cookie.value) ||
+        (cookie.expiresDate != null &&
+          (typeof cookie.expiresDate !== "number" || !Number.isFinite(cookie.expiresDate)))) throw new Error();
+      for (const key of ["domain", "path", "sameSite"]) {
+        if (cookie[key] != null && typeof cookie[key] !== "string") throw new Error();
+      }
+      for (const key of ["isHttpOnly", "isSecure", "isSessionOnly"]) {
+        if (cookie[key] != null && typeof cookie[key] !== "boolean") throw new Error();
+      }
+    }
+  }
+  if (new TextEncoder().encode(JSON.stringify(data)).byteLength > 256 * 1024) throw new Error();
+  // 原样保留域、路径、HttpOnly、过期时间和授权元数据，不压成 Cookie 字符串。
+  return data as unknown as DouyinAccount;
+}
+
 export function readAccounts(files: Archive, selection: Selection): AccountCredentials {
   const result: AccountCredentials = {};
   for (const site of accountSites) {
     const file = accountFiles[site];
     if (!selection[site] || !files[file.name]) continue;
     try {
-      const value = record(record(JSON.parse(strFromU8(files[file.name]))).data)[file.field];
-      if (typeof value !== "string" || value.length > 50000) throw new Error();
-      result[site] = value;
+      const data = record(record(JSON.parse(strFromU8(files[file.name]))).data);
+      if (site === "douyin" && (data.version !== undefined || "authorization" in data ||
+        ["streamAuthEnabled", "searchAuthEnabled", "danmakuAuthEnabled"].some((key) => key in data))) {
+        result.douyin = douyinAccount(data);
+      } else {
+        const value = data[file.field];
+        if (typeof value !== "string" || value.length > 50000 || /[\r\n\x00]/.test(value)) throw new Error();
+        result[site] = value;
+      }
     } catch {
       // JSON parser messages can contain fragments of private credentials.
       throw new Error("备份中的账号数据格式无效，未修改本地数据");
@@ -123,10 +166,22 @@ export function makeArchive(
   }
   for (const site of accountSites) {
     if (!selection[site]) continue;
-    if (typeof accounts[site] !== "string") throw new Error("账号数据未读取，备份已取消");
+    const value = accounts[site];
+    if (value === undefined || (site !== "douyin" && typeof value !== "string"))
+      throw new Error("账号数据未读取，备份已取消");
+    // 默认勾选空账号不能清除云端已有凭据，也不生成空账号备份文件。
+    if (!hasAccountData(value)) continue;
     const file = accountFiles[site];
-    files[file.name] = strToU8(JSON.stringify({ data: { [file.field]: accounts[site] } }));
+    let account: DouyinAccount | Record<string, string>;
+    try {
+      account = site === "douyin" && typeof value !== "string"
+        ? douyinAccount(value) : { [file.field]: value as string };
+    } catch {
+      throw new Error("抖音账号快照格式无效，备份已取消，请刷新账号后重试");
+    }
+    files[file.name] = strToU8(JSON.stringify({ data: account }));
   }
+  if (!Object.keys(files).length) throw new Error("所选账号均未配置，没有可导出的数据");
   const size = Object.values(files).reduce(
     (sum, value) => sum + value.byteLength,
     0,

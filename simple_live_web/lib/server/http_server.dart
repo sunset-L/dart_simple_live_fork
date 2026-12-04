@@ -137,6 +137,10 @@ Future<void> handle(HttpRequest request) async {
             .timeout(const Duration(seconds: 90));
       } else {
         await accounts.refresh();
+        if (request.uri.path == '/api/search' &&
+            request.uri.queryParameters['site'] == 'douyin') {
+          accounts.requireDouyinSearchAuthorization();
+        }
         result = await readCatalogApi(
           request.uri,
           sites,

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { App as AntApp, Alert, Button, Input, Modal, QRCode, Tabs, Tag, Tooltip } from "antd";
 import { LogIn, LogOut, RefreshCw, UsersRound } from "lucide-react";
+import { DouyinAccountDialog } from "./DouyinAccountDialog";
 import { platforms } from "../../app/platforms";
 import {
-  acceptAccounts,
   qrLogin,
   refreshAccounts,
   updateAccount,
@@ -20,6 +20,11 @@ export function AccountPage() {
   const { data, error } = useAccounts();
   const [busy, setBusy] = useState("");
   const locked = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [editing, setEditing] = useState<AccountSite | null>(null);
   const [method, setMethod] = useState("qr");
   const [credential, setCredential] = useState("");
@@ -53,15 +58,20 @@ export function AccountPage() {
         const result = await qrLogin.poll(session.sessionId, controller.signal);
         if (controller.signal.aborted) return;
         setQrState(result.state);
-        if (result.state === "success" && result.accounts) {
+        if (result.state === "success") {
+          if (!result.accounts) throw new Error("登录结果不完整，请刷新账号状态");
           done = true;
           clearTimeout(expiry);
-          acceptAccounts(result.accounts);
+          // QR 响应可能晚于另一账号操作，读取当前版本而不是覆盖更新的缓存。
+          const latest = await refreshAccounts().catch(() => null);
+          if (controller.signal.aborted) return;
           setEditing(null);
-          void message.success("哔哩哔哩登录成功");
-          void updateAccount("check", "bilibili", result.accounts.revision).catch(() => {
-            void message.warning("账号已保存，暂时无法校验，请稍后重试");
-          });
+          if (!latest) void message.warning("哔哩哔哩账号已保存，但读取最新状态失败，请刷新账号页面");
+          else void message.success("哔哩哔哩登录成功");
+          if (latest?.revision === result.accounts.revision)
+            void updateAccount("check", "bilibili", latest.revision).catch(() => {
+              if (mounted.current) void message.warning("账号已保存，暂时无法校验，请稍后重试");
+            });
         } else if (result.state !== "expired") {
           timer = setTimeout(() => void poll(), 3000);
         } else {
@@ -94,16 +104,16 @@ export function AccountPage() {
   }, [editing, method, qrVersion, message]);
 
   async function run(key: string, action: () => Promise<unknown>) {
-    if (locked.current) return;
+    if (!mounted.current || locked.current) return;
     locked.current = true;
     setBusy(key);
     try { await action(); }
     catch (error) {
-      void message.error(error instanceof Error ? error.message : "账号操作失败");
-      await refreshAccounts().catch(() => {});
+      if (mounted.current) void message.error(error instanceof Error ? error.message : "账号操作失败");
+      void refreshAccounts().catch(() => {});
     } finally {
       locked.current = false;
-      setBusy("");
+      if (mounted.current) setBusy("");
     }
   }
   const close = () => { setEditing(null); setCredential(""); };
@@ -143,7 +153,7 @@ export function AccountPage() {
                       loading={busy === `check-${item.site}`} disabled={!!busy || !!error}
                       onClick={() => void run(`check-${item.site}`, () => updateAccount("check", item.site as AccountSite, data.revision))} />
                   </Tooltip>}
-                <Tooltip title={item.configured ? "更新账号" : item.site === "douyin" ? "配置 ttwid" : "登录"}>
+                <Tooltip title={item.configured ? "更新账号" : item.site === "douyin" ? "登录与授权" : "登录"}>
                   <Button icon={<LogIn size={16} />} aria-label="登录或更新账号" disabled={!!busy || !!error}
                     onClick={() => { setCredential(""); setMethod("qr"); setEditing(item.site as AccountSite); }} />
                 </Tooltip>
@@ -153,7 +163,7 @@ export function AccountPage() {
                     onClick={() => void run(`clear-${item.site}`, async () => {
                       if (!(await modal.confirm({ title: `清除${platform?.name}账号？`, okButtonProps: { danger: true } }))) return;
                       await updateAccount("clear", item.site as AccountSite, data.revision);
-                      void message.success("账号已清除");
+                      if (mounted.current) void message.success("账号已清除");
                     })} />
                 </Tooltip>}
               </div>}
@@ -161,7 +171,9 @@ export function AccountPage() {
           );
         })}
       </div>
-      <Modal open={editing !== null} title={`${editingPlatform?.name ?? ""}账号`}
+      {data?.douyin && <DouyinAccountDialog open={editing === "douyin"} onClose={close}
+        revision={data.revision} authorization={data.douyin} />}
+      <Modal open={editing !== null && editing !== "douyin"} title={`${editingPlatform?.name ?? ""}账号`}
         onCancel={close} closable={!busy} maskClosable={!busy} keyboard={!busy}
         footer={editing === "bilibili" && method === "qr" ? null : [
           <Button key="cancel" disabled={!!busy} onClick={close}>取消</Button>,
@@ -170,6 +182,7 @@ export function AccountPage() {
             onClick={() => void run("save", async () => {
               if (!editing || !data) return;
               await updateAccount("save", editing, data.revision, credential);
+              if (!mounted.current) return;
               close();
               void message.success("账号已保存");
             })}>保存</Button>,

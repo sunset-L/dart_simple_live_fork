@@ -108,6 +108,17 @@ class LocalStorageService extends GetxService {
   /// 斗鱼 dy_auth 票据
   static const String kDouyuAuth = "DouyuAuth";
 
+  /// 抖音手动 Cookie（兼容单独的 ttwid）
+  static const String kDouyinCookie = "DouyinCookie";
+
+  /// 抖音完整登录授权 Cookie 快照
+  static const String kDouyinAuthorization = "DouyinAuthorization";
+
+  /// 抖音各项授权开关
+  static const String kDouyinStreamAuthEnabled = "DouyinStreamAuthEnabled";
+  static const String kDouyinSearchAuthEnabled = "DouyinSearchAuthEnabled";
+  static const String kDouyinDanmakuAuthEnabled = "DouyinDanmakuAuthEnabled";
+
   ///主题色
   static const String kStyleColor = "kStyleColor";
 

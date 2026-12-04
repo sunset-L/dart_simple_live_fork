@@ -8,18 +8,26 @@ import 'package:simple_live_core/simple_live_core.dart';
 
 import '../library/library_service.dart';
 import '../storage/data_directory.dart';
+import '../sync/douyin_account_sync_store.dart';
+import 'douyin_authorization.dart';
+import 'douyin_browser_login.dart';
 
 const accountSites = ['bilibili', 'douyu', 'douyin'];
 
-Map<String, String> normalizeAccounts(Object? value) {
+Map<String, dynamic> normalizeAccounts(Object? value) {
   if (value is! Map<String, dynamic>) {
     throw const FormatException('账号数据格式无效');
   }
-  final result = <String, String>{};
+  final result = <String, dynamic>{};
   for (final entry in value.entries) {
-    if (!accountSites.contains(entry.key) ||
-        entry.value is! String ||
-        (entry.value as String).length > 50000) {
+    if (!accountSites.contains(entry.key)) {
+      throw const FormatException('账号字段无效');
+    }
+    if (entry.key == 'douyin') {
+      result[entry.key] = normalizeDouyinAccount(entry.value);
+      continue;
+    }
+    if (entry.value is! String || (entry.value as String).length > 50000) {
       throw const FormatException('账号字段无效或过长');
     }
     var text = (entry.value as String).trim();
@@ -27,18 +35,16 @@ Map<String, String> normalizeAccounts(Object? value) {
       text = normalizeCookie(text);
       if (text.isEmpty) throw const FormatException('Cookie 格式无效');
     } else if (text.isNotEmpty) {
-      final key = entry.key == 'douyu' ? 'dy_auth' : 'ttwid';
-      final match = RegExp('(?:^|[;\\s])$key=([^;\\s]+)').firstMatch(text);
+      final match = RegExp(r'(?:^|[;\s])dy_auth=([^;\s]+)').firstMatch(text);
       if (match != null) {
         text = match[1]!;
-      } else if (text.contains(';') || text.contains('$key=')) {
-        throw FormatException('未识别到 $key');
+      } else if (text.contains(';') || text.contains('dy_auth=')) {
+        throw const FormatException('未识别到 dy_auth');
       }
       text = text.replaceAll(RegExp(r'''^["']|["';]+$'''), '').trim();
       if (text.isEmpty || RegExp(r'[\x00-\x20\x7f;,]').hasMatch(text)) {
-        throw FormatException('$key 格式无效');
+        throw const FormatException('dy_auth 格式无效');
       }
-      if (entry.key == 'douyin') text = 'ttwid=$text';
     }
     if (RegExp(r'[\r\n\x00]').hasMatch(text)) {
       throw const FormatException('账号数据含有无效字符');
@@ -65,12 +71,18 @@ class AccountService {
   );
   Future<void> _queue = Future.value();
   String? _revision;
-  Map<String, String> _data = {for (final site in accountSites) site: ''};
+  Map<String, dynamic> _data = normalizeAccounts({
+    for (final site in accountSites) site: '',
+  });
+  final _browserLogin = DouyinBrowserLogin();
+  String? _douyinLoginId;
+  String? _douyinLoginRevision;
   final _states = <String, Map<String, dynamic>>{};
   final _qr = <String, ({String key, String revision, DateTime expires})>{};
   final _polling = <String>{};
 
   bool get hasPendingLogin =>
+      _browserLogin.pending ||
       _polling.isNotEmpty ||
       _qr.values.any((session) => session.expires.isAfter(DateTime.now()));
 
@@ -98,9 +110,9 @@ class AccountService {
 
   Future<Map<String, dynamic>> _read() async {
     if (!await _file.exists()) {
-      return {'revision': '', 'data': <String, String>{}};
+      return {'revision': '', 'data': <String, dynamic>{}};
     }
-    if ((await _file.stat()).size > 256 * 1024) {
+    if ((await _file.stat()).size > 512 * 1024) {
       throw const FormatException('账号文件过大，已停止写入，请先手动备份');
     }
     try {
@@ -121,38 +133,71 @@ class AccountService {
     final value = await _read();
     if (_revision == value['revision']) return;
     _revision = value['revision'] as String;
-    _data = {
+    _data = normalizeAccounts({
       for (final site in accountSites) site: '',
-      ...value['data'] as Map<String, String>,
-    };
+      ...value['data'] as Map<String, dynamic>,
+    });
     _states.clear();
     final bili = BiliBiliSite()
-      ..cookie = _data['bilibili']!
+      ..cookie = _data['bilibili'] as String
       ..userId =
-          int.tryParse(cookieValue(_data['bilibili'], 'DedeUserID')) ?? 0;
+          int.tryParse(
+            cookieValue(_data['bilibili'] as String, 'DedeUserID'),
+          ) ??
+          0;
     BiliBiliSite.clearWbiCache();
     sites['bilibili'] = bili;
-    sites['douyu'] = DouyuSite()..dyAuth = _data['douyu']!;
-    sites['douyin'] = DouyinSite()..cookie = _data['douyin']!;
+    sites['douyu'] = DouyuSite()..dyAuth = _data['douyu'] as String;
+    sites['douyin'] = DouyinSite()
+      ..cookie = _douyin.manualCookie
+      ..streamCookieProvider = (() async => _douyin.cookieFor('stream'))
+      ..searchCookieProvider = (() async => _douyin.cookieFor('search'))
+      ..danmakuCookieProvider = (() async => _douyin.cookieFor('danmaku'));
     onChanged();
   });
 
+  DouyinAuthorization get _douyin =>
+      DouyinAuthorization(_data['douyin'] as Map<String, dynamic>);
+
   Map<String, dynamic> _summary() => {
     'revision': _revision ?? '',
+    'douyin': _douyin.summary(browserLoginSupported: _browserLogin.supported),
     'items': [
       for (final site in [...accountSites, 'huya'])
         {
           'site': site,
-          'configured': _data[site]?.isNotEmpty ?? false,
+          'configured': site == 'douyin'
+              ? _douyin.hasData
+              : (_data[site] as String? ?? '').isNotEmpty,
           'state': site == 'huya'
               ? 'default'
-              : _data[site]!.isEmpty
-              ? (site == 'douyin' ? 'default' : 'empty')
+              : site == 'douyin'
+              ? (_douyin.hasAuthorization
+                    ? 'valid'
+                    : _douyin.hasData
+                    ? 'saved'
+                    : 'default')
+              : (_data[site] as String).isEmpty
+              ? 'empty'
               : 'saved',
+          if (site == 'douyin')
+            'message': _douyin.hasAuthorization
+                ? '已保存登录 Cookie · 请按需启用授权用途'
+                : _douyin.hasData
+                ? '已保存 Cookie · 缺少有效登录凭证'
+                : '游客模式',
           ...?_states[site],
         },
     ],
   };
+
+  void requireDouyinSearchAuthorization() {
+    if (!_douyin.enabled('search')) {
+      throw const HttpException('请到账号管理的“抖音直播”完成登录，并启用搜索授权');
+    }
+    final issue = _douyin.issue('search');
+    if (issue != null) throw HttpException('搜索授权不可用：$issue。请更新抖音 Cookie');
+  }
 
   Future<Map<String, dynamic>> summary() async {
     await refresh();
@@ -175,7 +220,7 @@ class AccountService {
 
   Future<void> _save(
     Object? revision,
-    Map<String, String> patch, {
+    Map<String, dynamic> patch, {
     bool Function()? allowed,
   }) async {
     await _locked(() async {
@@ -186,11 +231,18 @@ class AccountService {
       if (revision != current['revision']) throw LibraryConflict();
       final next = {
         'revision': _token(),
-        'data': {...current['data'] as Map<String, String>, ...patch},
+        'data': {
+          ...current['data'] as Map<String, dynamic>,
+          ...normalizeAccounts(patch),
+        },
       };
+      final encoded = jsonEncode(next);
+      if (utf8.encode(encoded).length > 512 * 1024) {
+        throw const FormatException('账号数据不能超过 512 KB');
+      }
       final temporary = File('${_file.path}.tmp');
       try {
-        await temporary.writeAsString(jsonEncode(next), flush: true);
+        await temporary.writeAsString(encoded, flush: true);
         await temporary.rename(_file.path);
       } finally {
         if (await temporary.exists()) await temporary.delete();
@@ -199,7 +251,10 @@ class AccountService {
     await refresh();
   }
 
-  Future<Map<String, String>> export(Object? revision, Object? selected) async {
+  Future<Map<String, dynamic>> export(
+    Object? revision,
+    Object? selected,
+  ) async {
     await refresh();
     _expect(revision);
     if (selected is! List ||
@@ -211,8 +266,9 @@ class AccountService {
 
   Future<void> _verify(String site) async {
     final revision = _revision;
-    final credential = _data[site]!;
-    if (credential.isEmpty || site == 'douyin') return;
+    if (site == 'douyin') return;
+    final credential = _data[site] as String;
+    if (credential.isEmpty) return;
     var state = <String, dynamic>{
       'state': 'unknown',
       'message': '已保存，暂时无法校验，请稍后重试',
@@ -263,6 +319,9 @@ class AccountService {
   Future<Object> handle(Map<String, dynamic> body) async {
     await refresh();
     final action = body['action'];
+    if (action is String && action.startsWith('douyin-')) {
+      return _handleDouyin(action, body);
+    }
     if (action == 'export') {
       return {'data': await export(body['revision'], body['sites'])};
     }
@@ -285,7 +344,18 @@ class AccountService {
         final patch = normalizeAccounts({
           site as String: action == 'clear' ? '' : body['credential'],
         });
+        if (site == 'douyin' && action == 'save') {
+          patch['douyin'] = {
+            ..._douyin.account,
+            'cookie': (patch['douyin'] as Map)['cookie'],
+          };
+        }
         await _save(body['revision'], patch);
+        if (site == 'douyin' && action == 'clear') {
+          await _browserLogin.cancel(null);
+          _douyinLoginId = null;
+          _douyinLoginRevision = null;
+        }
       }
       if (action != 'clear') await _verify(site as String);
       return _summary();
@@ -373,5 +443,120 @@ class AccountService {
       }
     }
     throw const FormatException('未知账号操作');
+  }
+
+  Future<Object> _handleDouyin(String action, Map<String, dynamic> body) async {
+    final sessionId = body['sessionId'];
+    if (action == 'douyin-login-cancel') {
+      if (sessionId is! String) throw const FormatException('登录会话无效');
+      await _browserLogin.cancel(sessionId);
+      if (_douyinLoginId == sessionId) {
+        _douyinLoginId = null;
+        _douyinLoginRevision = null;
+      }
+      return {'status': true};
+    }
+    _expect(body['revision']);
+    if (action == 'douyin-login-start') {
+      final session = await _browserLogin.start();
+      if (_douyinLoginId != session['sessionId']) {
+        _douyinLoginId = session['sessionId'] as String;
+        _douyinLoginRevision = body['revision'] as String;
+      }
+      return session;
+    }
+    if (action == 'douyin-login-finish') {
+      if (sessionId is! String) throw const FormatException('登录会话无效');
+      if (_douyinLoginId != sessionId ||
+          _douyinLoginRevision != body['revision']) {
+        throw LibraryConflict();
+      }
+      final account = await _browserLogin.finish(sessionId);
+      await _saveDouyinCookie(body['revision'], account);
+      _douyinLoginId = null;
+      _douyinLoginRevision = null;
+    } else if (action == 'douyin-cookie') {
+      final input = body['credential'];
+      if (input is! String ||
+          input.trim().isEmpty ||
+          input.length > 50000 ||
+          RegExp(r'[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(input)) {
+        throw const FormatException('请输入有效的抖音 Cookie（最多 50000 字）');
+      }
+      var text = input.trim().replaceFirst(
+        RegExp(r'^cookie\s*:\s*', caseSensitive: false),
+        '',
+      );
+      if (!text.contains('=') && !text.contains(';')) text = 'ttwid=$text';
+      final cookies = <Map<String, dynamic>>[];
+      for (final part in text.split(';')) {
+        if (part.trim().isEmpty) continue;
+        final separator = part.indexOf('=');
+        if (separator <= 0) throw const FormatException('Cookie 字段格式不正确');
+        final name = part.substring(0, separator).trim();
+        final value = part.substring(separator + 1).trim();
+        if (!RegExp(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$").hasMatch(name) ||
+            RegExp(r'[\x00-\x20\x7f;,]').hasMatch(value)) {
+          throw const FormatException('Cookie 字段格式不正确');
+        }
+        cookies.add({
+          'name': name,
+          'value': value,
+          'domain': '.douyin.com',
+          'path': '/',
+          'isSecure': true,
+          'isHttpOnly': false,
+          'expiresDate': -1,
+        });
+      }
+      if (cookies.isEmpty) throw const FormatException('未找到有效 Cookie 字段');
+      final ttwid = cookies
+          .where((cookie) => cookie['name'] == 'ttwid')
+          .firstOrNull;
+      await _saveDouyinCookie(body['revision'], {
+        'version': 1,
+        'cookie': ttwid == null || (ttwid['value'] as String).isEmpty
+            ? ''
+            : "ttwid=${ttwid['value']}",
+        'authorization': {
+          'version': 1,
+          'updatedAt': DateTime.now().millisecondsSinceEpoch,
+          'browser': 'manual',
+          'cookies': {for (final url in DouyinAuthorization.urls) url: cookies},
+        },
+      });
+    } else if (action == 'douyin-authorize') {
+      final use = body['use'];
+      final enabled = body['enabled'];
+      if (use is! String ||
+          !DouyinAuthorization.uses.contains(use) ||
+          enabled is! bool) {
+        throw const FormatException('抖音授权用途或开关无效');
+      }
+      final issue = _douyin.issue(use);
+      if (enabled && issue != null) {
+        throw FormatException('无法开启${DouyinAuthorization.label(use)}：$issue');
+      }
+      await _save(body['revision'], {
+        'douyin': {..._douyin.account, DouyinAuthorization.key(use): enabled},
+      });
+    } else {
+      throw const FormatException('未知抖音账号操作');
+    }
+    return _summary();
+  }
+
+  Future<void> _saveDouyinCookie(
+    Object? revision,
+    Map<String, dynamic> account,
+  ) async {
+    // 更新 Cookie 不自动开启授权；已开启的用途仅在新凭据仍有效时保留。
+    await _save(revision, {
+      'douyin': {
+        ...account,
+        for (final use in DouyinAuthorization.uses)
+          DouyinAuthorization.key(use): _douyin.enabled(use),
+      },
+    });
   }
 }

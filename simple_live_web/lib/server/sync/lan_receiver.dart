@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../accounts/account_service.dart';
+import '../accounts/douyin_authorization.dart';
 import '../library/library_service.dart';
+import 'douyin_account_sync_store.dart';
 
 class LanSyncReceiver {
   LanSyncReceiver(this._library, this._accounts);
@@ -141,6 +143,7 @@ class LanSyncReceiver {
           'version': '1',
           'address': (await _localAddresses()).join(';'),
           'port': server.port,
+          'supportsDouyinAccount': true,
         };
       } else {
         if (request.method != 'POST') {
@@ -148,7 +151,7 @@ class LanSyncReceiver {
         }
         final payload = await _readJson(request);
         final overlay = request.uri.queryParameters['overlay'] == '1';
-        await _receive(request.uri.path, payload, overlay);
+        result = await _receive(request.uri.path, payload, overlay) ?? result;
       }
     } on _ReceiverError catch (error) {
       status = error.status;
@@ -185,18 +188,29 @@ class LanSyncReceiver {
     return jsonDecode(utf8.decode(bytes));
   }
 
-  Future<void> _receive(String path, Object? payload, bool overlay) async {
+  Future<Map<String, dynamic>?> _receive(
+    String path,
+    Object? payload,
+    bool overlay,
+  ) async {
     switch (path) {
       case '/sync/follow':
-        return _receiveLibrary('follows', payload, overlay);
+        await _receiveLibrary('follows', payload, overlay);
+        return null;
       case '/sync/history':
-        return _receiveLibrary('histories', payload, overlay);
+        await _receiveLibrary('histories', payload, overlay);
+        return null;
       case '/sync/blocked_word':
-        return _receiveLibrary('blocked', payload, overlay);
+        await _receiveLibrary('blocked', payload, overlay);
+        return null;
       case '/sync/account/bilibili':
-        return _receiveAccount('bilibili', 'cookie', payload);
+        await _receiveAccount('bilibili', 'cookie', payload);
+        return null;
       case '/sync/account/douyu':
-        return _receiveAccount('douyu', 'auth', payload);
+        await _receiveAccount('douyu', 'auth', payload);
+        return null;
+      case '/sync/account/douyin':
+        return _receiveDouyinAccount(payload);
       default:
         throw const _ReceiverError(HttpStatus.notFound, '不支持的数据类型');
     }
@@ -271,6 +285,25 @@ class LanSyncReceiver {
       }
     }
     return merged.values.toList();
+  }
+
+  Future<Map<String, dynamic>> _receiveDouyinAccount(Object? payload) async {
+    final normalized = normalizeDouyinAccount(payload);
+    final authorization = DouyinAuthorization(normalized);
+    final disabled = <String>[
+      for (final use in DouyinAuthorization.uses)
+        if (payload is Map &&
+            payload[DouyinAuthorization.key(use)] == true &&
+            !authorization.enabled(use))
+          "${DouyinAuthorization.label(use)}（${authorization.issue(use)}）",
+    ];
+    final current = await _accounts.summary();
+    await _accounts.handle({
+      'action': 'restore',
+      'revision': current['revision'],
+      'data': {'douyin': payload},
+    });
+    return {'status': true, 'disabledAuthorizations': disabled};
   }
 
   Future<void> _receiveAccount(

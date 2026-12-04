@@ -20,6 +20,7 @@ import 'package:simple_live_tv_app/routes/route_path.dart';
 import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/db_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
+import 'package:simple_live_tv_app/services/douyin_account_service.dart';
 import 'package:simple_live_tv_app/services/follow_user_service.dart';
 import 'package:simple_live_tv_app/services/local_storage_service.dart';
 import 'package:simple_live_tv_app/services/sync_service.dart';
@@ -70,13 +71,17 @@ Future initServices() async {
   Utils.packageInfo = await PackageInfo.fromPlatform();
   //本地存储
   Log.d("Init LocalStorage Service");
-  await Get.put(LocalStorageService()).init();
+  final localStorage = LocalStorageService();
+  await localStorage.init();
+  Get.put(localStorage);
   await Get.put(DBService()).init();
   //初始化设置控制器
   Get.put(AppSettingsController());
 
   Get.put(BiliBiliAccountService());
   Get.put(DouyuAccountService());
+  // 本地存储就绪后更新共享 Site，在 LAN 接收服务启动前安装三用途 provider。
+  Get.put(DouyinAccountService());
 
   Get.put(SyncService());
 

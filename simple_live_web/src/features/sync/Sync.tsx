@@ -38,7 +38,7 @@ import {
   useAccounts,
   validateAccounts,
 } from "../../stores/accountsStorage";
-import { accountSites, type AccountCredentials } from "../../types/accounts";
+import { accountSites, hasAccountData, type AccountCredentials, type AccountSite } from "../../types/accounts";
 import type { Archive } from "../../types/library";
 import { platforms } from "../../app/platforms";
 import { updatePreferences, usePreferences } from "../../stores/preferencesStorage";
@@ -70,9 +70,9 @@ export function Sync({ active, data, commit, notify }: Props) {
     follows: true,
     histories: true,
     blocked: true,
-    bilibili: false,
-    douyu: false,
-    douyin: false,
+    bilibili: true,
+    douyu: true,
+    douyin: true,
   });
   const [replace, setReplace] = useState(false);
   const [address, setAddress] = useState("");
@@ -215,34 +215,50 @@ export function Sync({ active, data, commit, notify }: Props) {
       setStatus("局域网接收已关闭");
     }
   }
-  async function archiveCredentials(): Promise<AccountCredentials> {
-    if (!selectedAccounts.length) return {};
+  async function archiveCredentials(): Promise<{
+    data: AccountCredentials; sites: AccountSite[]; revision?: string;
+  }> {
+    if (!selectedAccounts.length) return { data: {}, sites: [] };
     const snapshot = await refreshAccounts();
-    return exportAccounts(selectedAccounts, snapshot.revision);
+    const credentials = await exportAccounts(selectedAccounts, snapshot.revision);
+    if (selectedAccounts.some((site) => credentials[site] === undefined))
+      throw new Error("账号数据未完整读取，本次同步已取消");
+    return {
+      data: credentials,
+      sites: selectedAccounts.filter((site) => hasAccountData(credentials[site])),
+      revision: snapshot.revision,
+    };
+  }
+  function requireOutgoing(sites: AccountSite[]) {
+    if (!selection.follows && !selection.histories && !selection.blocked && !sites.length)
+      throw new Error("所选账号均未配置，没有可同步的数据");
   }
   async function applyArchive(files: Archive) {
     const hasLibrary = hasLibraryData(files, selection);
     const incoming = readAccounts(files, selection);
-    const hasAccounts = Object.keys(incoming).length > 0;
-    if (!hasLibrary && !hasAccounts) throw new Error("备份中没有所选类型的数据，未修改本地数据");
-    const next = hasLibrary ? restore(data, files, selection, replace) : data;
-    // Validate both files before either independent local store is changed.
-    if (hasAccounts) await validateAccounts(incoming);
-    if (!(await confirmRestore())) return false;
-    if (hasAccounts && !(await confirmAccounts(false))) return false;
     const patch: AccountCredentials = {};
     for (const site of accountSites) {
-      if (incoming[site] !== undefined && (replace || incoming[site]?.trim()))
-        patch[site] = incoming[site];
+      const value = incoming[site];
+      if (value === undefined || (!replace && !hasAccountData(value))) continue;
+      if (site === "douyin") patch.douyin = value;
+      else if (typeof value === "string") patch[site] = value;
     }
-    const snapshot = Object.keys(patch).length ? await refreshAccounts() : null;
+    const hasAccounts = Object.keys(patch).length > 0;
+    if (!hasLibrary && !hasAccounts) throw new Error("备份中没有可恢复的所选数据；合并模式会跳过空账号，未修改本地数据");
+    const next = hasLibrary ? restore(data, files, selection, replace) : data;
+    // 先校验两类数据。账号版本在确认前固定，确认期间发生修改应报冲突。
+    if (Object.keys(incoming).length) await validateAccounts(incoming);
+    const snapshot = hasAccounts ? await refreshAccounts() : null;
+    if (!(await confirmRestore())) return false;
+    if (hasAccounts && !(await confirmAccounts(false))) return false;
     if (hasLibrary) await commit(next, data);
     if (snapshot) {
       try { await restoreAccounts(patch, snapshot.revision); }
       catch {
+        void refreshAccounts().catch(() => {});
         throw new Error(hasLibrary
-          ? "列表数据已恢复，但账号恢复失败，无法自动回滚，请只选择账号重试"
-          : "账号恢复失败，请刷新账号状态后重试");
+          ? "列表数据已恢复，但账号恢复失败（可能已被其他页面或设备更新），无法自动回滚，请只选择账号重试"
+          : "账号恢复失败（可能已被其他页面或设备更新），请刷新账号状态后重试");
       }
     }
     return true;
@@ -264,6 +280,8 @@ export function Sync({ active, data, commit, notify }: Props) {
       return;
     }
     if (!chosen) throw new Error("请选择至少一项同步数据");
+    const outgoing = action === "upload" ? await archiveCredentials() : null;
+    if (outgoing) requireOutgoing(outgoing.sites);
     if (
       action === "upload" &&
       !(await modal.confirm({
@@ -272,7 +290,7 @@ export function Sync({ active, data, commit, notify }: Props) {
       }))
     )
       return;
-    if (action === "upload" && selectedAccounts.length && !(await confirmAccounts(true))) return;
+    if (outgoing?.sites.length && !(await confirmAccounts(true))) return;
     const remote = await api<Remote>("webdav", {
       ...credentials,
       action: "download",
@@ -295,11 +313,10 @@ export function Sync({ active, data, commit, notify }: Props) {
         }))
       )
         return;
-      const credentialsData = await archiveCredentials();
       await api("webdav", {
         ...credentials,
         action: "upload",
-        data: toBase64(makeArchive(data, selection, base, credentialsData)),
+        data: toBase64(makeArchive(data, selection, base, outgoing!.data)),
         etag: remote.etag,
         missing: remote.missing,
       });
@@ -309,7 +326,8 @@ export function Sync({ active, data, commit, notify }: Props) {
   async function push() {
     if (!address.trim()) throw new Error("请填写设备 IP 地址");
     if (!chosen) throw new Error("请选择至少一项同步数据");
-    if (selection.douyin) throw new Error("设备协议不支持抖音账号，请使用 ZIP 或 WebDAV");
+    const outgoing = await archiveCredentials();
+    requireOutgoing(outgoing.sites);
     if (
       !(await modal.confirm({
         title: `${replace ? "覆盖" : "合并"}设备 ${address} 上的所选数据？`,
@@ -317,9 +335,17 @@ export function Sync({ active, data, commit, notify }: Props) {
       }))
     )
       return;
-    if (selectedAccounts.length && !(await confirmAccounts(true))) return;
-    await api("device", { address: address.trim(), kind: "info" });
-    const accountSnapshot = selectedAccounts.length ? await refreshAccounts() : null;
+    if (outgoing.sites.length && !(await confirmAccounts(true))) return;
+    const device = await api<{ supportsDouyinAccount?: boolean }>("device", {
+      address: address.trim(), kind: "info",
+    });
+    if (outgoing.sites.includes("douyin") && device.supportsDouyinAccount !== true)
+      throw new Error("设备尚不支持抖音账号同步，请更新接收端，或取消勾选抖音账号");
+    if (outgoing.sites.length) {
+      const current = await refreshAccounts();
+      if (current.revision !== outgoing.revision)
+        throw new Error("账号已被其他页面或设备更新，请重新推送");
+    }
     const entries: [string, unknown, string][] = [
       ...(selection.follows
         ? ([
@@ -340,28 +366,37 @@ export function Sync({ active, data, commit, notify }: Props) {
             string,
           ][])
         : []),
-      ...selectedAccounts.map((site): [string, unknown, string] => [
+      ...outgoing.sites.map((site): [string, unknown, string] => [
         `account/${site}`, undefined, `${platforms.find((item) => item.id === site)?.name}账号`,
       ]),
     ];
     const completed: string[] = [];
+    const disabledAuthorizations = new Set<string>();
     for (const [kind, payload, label] of entries) {
       try {
-        await api("device", {
+        const result = await api<{ disabledAuthorizations?: string[] }>("device", {
           address: address.trim(),
           kind,
           data: payload,
           overlay: replace,
-          revision: accountSnapshot?.revision,
+          revision: outgoing.revision,
         });
         completed.push(label);
+        if (Array.isArray(result?.disabledAuthorizations)) {
+          for (const use of result.disabledAuthorizations) {
+            if (typeof use === "string" && use.trim())
+              disabledAuthorizations.add(use.trim());
+          }
+        }
       } catch {
         throw new Error(
           `${label}传输失败。${completed.length ? `已传输：${completed.join("、")}；设备端无法回滚，请重新推送。` : "请检查设备地址和同步服务。"}`,
         );
       }
     }
-    complete("已推送至局域网设备");
+    complete(disabledAuthorizations.size
+      ? `已推送至局域网设备；账号已同步，但以下授权用途未启用：${[...disabledAuthorizations].join("、")}`
+      : "已推送至局域网设备");
   }
 
   return (
@@ -379,10 +414,7 @@ export function Sync({ active, data, commit, notify }: Props) {
         className="sync-tabs"
         aria-label="同步方式"
         activeKey={tab}
-        onChange={(value) => {
-          setTab(value);
-          if (value === "device") setSelection((current) => ({ ...current, douyin: false }));
-        }}
+        onChange={setTab}
         items={[
           { key: "webdav", label: <span className="sync-tab-label"><Cloud size={18} />WebDAV</span>, disabled: !!busy },
           { key: "device", label: <span className="sync-tab-label"><Monitor size={18} />局域网</span>, disabled: !!busy },
@@ -413,23 +445,23 @@ export function Sync({ active, data, commit, notify }: Props) {
                   aria-label={label}
                   checked={selection[key]}
                   onChange={(checked) =>
-                    setSelection({ ...selection, [key]: checked })
+                    setSelection((current) => ({ ...current, [key]: checked }))
                   }
                 />
               </label>
             ))}
             {accountSites.map((site) => {
               const account = accounts.data?.items.find((item) => item.site === site);
-              const label = `${platforms.find((item) => item.id === site)?.name}${site === "douyin" ? " ttwid" : "账号"}`;
+              const label = `${platforms.find((item) => item.id === site)?.name}账号`;
               return (
                 <label className="setting-row" key={site}>
                   <span>{label}<small>{accounts.error ? "读取失败" : !accounts.data ? "未读取" : account?.configured ? "已保存" : "未配置"}</small></span>
                   <Switch aria-label={label} checked={selection[site]}
-                    disabled={tab === "device" && site === "douyin"}
-                    onChange={(checked) => setSelection({ ...selection, [site]: checked })} />
+                    onChange={(checked) => setSelection((current) => ({ ...current, [site]: checked }))} />
                 </label>
               );
             })}
+            <p className="muted">未配置的账号会在导出、上传和推送时自动跳过，不清除对端已有账号。导入时，合并跳过空账号，覆盖则会清除备份中对应的空账号。</p>
             <div className="setting-row">
               <span>恢复与推送方式</span>
               <Segmented
@@ -603,10 +635,11 @@ export function Sync({ active, data, commit, notify }: Props) {
                   disabled={!!busy || !chosen}
                   onClick={() =>
                     run("导出中", async () => {
-                      if (selectedAccounts.length && !(await confirmAccounts(true))) return;
-                      const credentialsData = await archiveCredentials();
+                      const outgoing = await archiveCredentials();
+                      requireOutgoing(outgoing.sites);
+                      if (outgoing.sites.length && !(await confirmAccounts(true))) return;
                       download(
-                        makeArchive(data, selection, {}, credentialsData),
+                        makeArchive(data, selection, {}, outgoing.data),
                         `SimpleLive_${new Date().toISOString().slice(0, 10)}.zip`,
                       );
                       setStatus("备份已导出");

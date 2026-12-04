@@ -15,6 +15,7 @@ import 'package:simple_live_tv_app/models/db/history.dart';
 import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/db_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
+import 'package:simple_live_tv_app/services/douyin_account_service.dart';
 import 'package:udp/udp.dart';
 import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -151,6 +152,7 @@ class SyncService extends GetxService {
       serverRouter.post('/sync/blocked_word', _syncBlockedWordReuqest);
       serverRouter.post('/sync/account/bilibili', _syncBiliAccountReuqest);
       serverRouter.post('/sync/account/douyu', _syncDouyuAccountRequest);
+      serverRouter.post('/sync/account/douyin', _syncDouyinAccountRequest);
 
       var server = await shelf_io.serve(
         serverRouter,
@@ -193,6 +195,7 @@ class SyncService extends GetxService {
       'version': Utils.packageInfo.version,
       'address': ipAddress.value,
       'port': httpPort,
+      'supportsDouyinAccount': true,
     });
   }
 
@@ -317,8 +320,7 @@ class SyncService extends GetxService {
   ///
   /// 只接收 `dy_auth` 一个值：斗鱼取流只认它，
   /// 保存整串 Cookie 既没必要，也扩大了泄露面。
-  Future<shelf.Response> _syncDouyuAccountRequest(
-      shelf.Request request) async {
+  Future<shelf.Response> _syncDouyuAccountRequest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
       Log.d('_syncDouyuAccountRequest: $body');
@@ -338,7 +340,62 @@ class SyncService extends GetxService {
     }
   }
 
-  shelf.Response toJsonResponse(Map<String, dynamic> data) {    return shelf.Response.ok(
+  /// 接收手机端同步的抖音完整账号授权。请求体包含登录凭据，不记录原文。
+  Future<shelf.Response> _syncDouyinAccountRequest(
+      shelf.Request request) async {
+    final String body;
+    try {
+      body = await request.readAsString();
+    } catch (_) {
+      return toJsonResponse({
+        'status': false,
+        'message': '读取抖音账号同步数据失败',
+      });
+    }
+
+    final dynamic decoded;
+    try {
+      decoded = json.decode(body);
+    } on FormatException {
+      return toJsonResponse({
+        'status': false,
+        'message': '抖音账号同步数据格式不正确',
+      });
+    }
+    if (decoded is! Map<String, dynamic>) {
+      return toJsonResponse({
+        'status': false,
+        'message': '抖音账号同步数据格式不正确',
+      });
+    }
+
+    try {
+      final disabled =
+          await DouyinAccountService.instance.importAccount(decoded);
+      SmartDialog.showToast(
+        disabled.isEmpty ? '已同步抖音账号' : '已同步抖音账号，未开启${disabled.join('、')}',
+      );
+      return toJsonResponse({
+        'status': true,
+        'message': 'success',
+        'disabledAuthorizations': disabled,
+      });
+    } on FormatException catch (e) {
+      return toJsonResponse({
+        'status': false,
+        'message': e.message,
+      });
+    } catch (_) {
+      // 不把可能包含凭据的存储异常回传给调用端。
+      return toJsonResponse({
+        'status': false,
+        'message': '同步抖音账号失败，请重试',
+      });
+    }
+  }
+
+  shelf.Response toJsonResponse(Map<String, dynamic> data) {
+    return shelf.Response.ok(
       json.encode(data),
       headers: {
         'Content-Type': 'application/json',

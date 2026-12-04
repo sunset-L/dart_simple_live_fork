@@ -144,6 +144,7 @@ Future<Object> device(
     'blocked_word',
     'account/bilibili',
     'account/douyu',
+    'account/douyin',
   ].contains(kind)) {
     throw const FormatException('不支持的数据类型');
   }
@@ -157,25 +158,26 @@ Future<Object> device(
         : {'overlay': body['overlay'] == true ? '1' : '0'},
   );
   Object? payload = body['data'];
-  if (kind == 'account/bilibili' || kind == 'account/douyu') {
+  if (kind == 'account/douyin') {
+    final info = await _deviceRequest(uri.replace(path: '/info', query: ''));
+    if (info is! Map || info['supportsDouyinAccount'] != true) {
+      throw const HttpException('目标设备不支持抖音完整账号同步，请取消勾选抖音账号或升级目标设备客户端');
+    }
+  }
+  if (kind == 'account/bilibili' ||
+      kind == 'account/douyu' ||
+      kind == 'account/douyin') {
     final site = (kind as String).split('/').last;
     final saved = await accounts.export(body['revision'], [site]);
-    payload = {site == 'bilibili' ? 'cookie' : 'auth': saved[site]};
+    payload = site == 'douyin'
+        ? saved[site]
+        : {site == 'bilibili' ? 'cookie' : 'auth': saved[site]};
   }
-  final response = await network.request<dynamic>(
-    uri.toString(),
-    data: kind == 'info' ? null : jsonEncode(payload),
-    options: Options(
-      method: kind == 'info' ? 'GET' : 'POST',
-      responseType: ResponseType.stream,
-      headers: {'Content-Type': 'application/json'},
-    ),
+  final result = await _deviceRequest(
+    uri,
+    post: kind != 'info',
+    payload: payload,
   );
-  if ((response.statusCode ?? 0) >= 300) {
-    await discard(response);
-    requireSuccess(response);
-  }
-  final result = jsonDecode(utf8.decode(await limitedBytes(response)));
   if (result is! Map || (kind != 'info' && result['status'] != true)) {
     throw const HttpException('设备拒绝同步，部分数据可能已传输');
   }
@@ -184,6 +186,44 @@ Future<Object> device(
           'name': result['name'],
           'type': result['type'],
           'version': result['version'],
+          'supportsDouyinAccount': result['supportsDouyinAccount'] == true,
         }
-      : {'status': true};
+      : {
+          'status': true,
+          if (kind == 'account/douyin' &&
+              result['disabledAuthorizations'] is List)
+            'disabledAuthorizations': (result['disabledAuthorizations'] as List)
+                .whereType<String>()
+                .where((value) => value.length <= 300)
+                .take(3)
+                .toList(),
+        };
+}
+
+Future<Object?> _deviceRequest(
+  Uri uri, {
+  bool post = false,
+  Object? payload,
+}) async {
+  try {
+    final response = await network.request<dynamic>(
+      uri.toString(),
+      data: post ? jsonEncode(payload) : null,
+      options: Options(
+        method: post ? 'POST' : 'GET',
+        responseType: ResponseType.stream,
+        headers: {'Content-Type': 'application/json'},
+      ),
+    );
+    if ((response.statusCode ?? 0) >= 300) {
+      await discard(response);
+      requireSuccess(response);
+    }
+    return jsonDecode(utf8.decode(await limitedBytes(response)));
+  } on DioException {
+    // Do not expose request details containing complete account credentials.
+    throw const HttpException('无法连接同步设备，请检查局域网连接及设备接收服务');
+  } on FormatException {
+    throw const FormatException('设备返回的数据格式无效，请检查并升级设备客户端');
+  }
 }
