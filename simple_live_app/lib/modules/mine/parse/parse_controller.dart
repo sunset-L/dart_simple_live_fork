@@ -9,6 +9,7 @@ import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 class ParseController extends GetxController {
@@ -83,7 +84,9 @@ class ParseController extends GetxController {
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                   onTap: () {
                     // 只关闭本次选择弹窗，不能误弹出后来打开的路由。
-                    if (isCurrent() && route.isCurrent) navigator.pop(item);
+                    if (route.isCurrent) {
+                      navigator.pop(isCurrent() ? item : null);
+                    }
                   },
                 ))
             .toList(),
@@ -107,11 +110,15 @@ class ParseController extends GetxController {
     final page = Get.currentRoute;
     final scope = LiveRequestScope();
     _urlScope = scope;
+    int? authorizationRevision;
     bool isCurrent() =>
         !_closed &&
         !isClosed &&
         identical(_urlScope, scope) &&
-        Get.currentRoute == page;
+        Get.currentRoute == page &&
+        (authorizationRevision == null ||
+            authorizationRevision ==
+                DouyuAccountService.instance.authorizationRevision);
     try {
       final parseResult = await parse(e).timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
@@ -122,12 +129,19 @@ class ParseController extends GetxController {
         return;
       }
       final site = parseResult[1] as Site;
+      final liveSite = site.liveSite;
+      final session = liveSite is DouyuSite
+          ? DouyuAccountService.instance.requireProjectionSession()
+          : null;
+      if (liveSite is DouyuSite) {
+        authorizationRevision =
+            DouyuAccountService.instance.authorizationRevision;
+      }
       _setUrlLoading(true);
       final detail = await scope
           .run(() => site.liveSite.getRoomDetail(roomId: parseResult.first))
           .timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
-      final liveSite = site.liveSite;
       final qualities = await scope
           .run(() => liveSite.getPlayQualites(detail: detail))
           .timeout(const Duration(seconds: 20));
@@ -160,31 +174,20 @@ class ParseController extends GetxController {
               ? "\u539f\u753b\uff08\u6700\u9ad8\u6863\uff0c\u9700\u6709\u6548\u6388\u6743\uff09"
               : null);
       if (!isCurrent() || quality == null) return;
-      final directDouyuSite = liveSite is DouyuSite
-          ? (DouyuSite()..dyAuth = liveSite.dyAuth)
-          : null;
       _setUrlLoading(true);
       final LivePlayUrl playUrl = await scope
           .run(() => liveSite is BiliBiliSite
               ? liveSite.getCastPlayUrlsByRoomId(
                   roomId: detail.roomId, quality: quality)
               : liveSite is DouyuSite
-                  ? directDouyuSite!.getCastFlvPlayUrlsByRoomId(
-                      roomId: detail.roomId, quality: quality)
+                  ? DouyuSite().getProjectionPlayUrlsByRoomId(
+                      roomId: detail.roomId,
+                      quality: quality,
+                      session: session!)
                   : liveSite.getPlayUrls(detail: detail, quality: quality))
           .timeout(const Duration(seconds: 20));
       _setUrlLoading(false);
       if (!isCurrent()) return;
-      if (liveSite is DouyuSite &&
-          quality.data is DouyuPlayData &&
-          (quality.data as DouyuPlayData).rate == 0 &&
-          directDouyuSite!.lastQualityDowngraded) {
-        final actual = directDouyuSite.lastDowngradeLabel;
-        SmartDialog.showToast(actual.isEmpty
-            ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
-            : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
-        return;
-      }
       if (playUrl.urls.isEmpty) {
         SmartDialog.showToast("读取直链失败，没有可用线路");
         return;
@@ -214,12 +217,13 @@ class ParseController extends GetxController {
     } on CoreError catch (error) {
       if (isCurrent()) {
         final message = error.message;
-        SmartDialog.showToast(
-            (message.contains('画质') || message.contains('清晰度')) &&
-                    !message.contains('://') &&
-                    !message.contains('\n')
-                ? message.replaceAll('投屏', '直链')
-                : "读取直链失败，请检查网络或当前清晰度");
+        SmartDialog.showToast((message.contains('画质') ||
+                    message.contains('清晰度') ||
+                    message.contains('授权')) &&
+                !message.contains('://') &&
+                !message.contains('\n')
+            ? message.replaceAll('投屏', '直链')
+            : "读取直链失败，请检查网络或当前清晰度");
       }
     } catch (_) {
       if (isCurrent()) SmartDialog.showToast("读取或复制直链失败，请重试");

@@ -13,6 +13,7 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:path/path.dart' as p;
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/image_disk_cache_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 
@@ -103,10 +104,11 @@ class OtherSettingsController extends BaseController {
 
   void exportConfig() async {
     try {
-      // 抖音账号单独备份，避免在普通设置中重复保存凭据。
+      // 账号单独备份，避免在普通设置中重复保存凭据。
       final config = LocalStorageService.instance.settingsBox.toMap()
-        ..removeWhere(
-            (key, _) => DouyinAccountService.storageKeys.contains(key));
+        ..removeWhere((key, _) =>
+            DouyinAccountService.storageKeys.contains(key) ||
+            DouyuAccountService.storageKeys.contains(key));
       var data = {
         "type": "simple_live",
         "platform": Platform.operatingSystem,
@@ -114,6 +116,7 @@ class OtherSettingsController extends BaseController {
         "time": DateTime.now().millisecondsSinceEpoch,
         "config": config,
         "douyinAccount": DouyinAccountService.instance.exportAccount(),
+        "douyuAccount": DouyuAccountService.instance.exportAccount(),
         "shield": LocalStorageService.instance.shieldBox.toMap(),
       };
 
@@ -170,6 +173,8 @@ class OtherSettingsController extends BaseController {
       final shieldData = data["shield"];
       final hasDouyinAccount = data.containsKey("douyinAccount");
       final accountData = data["douyinAccount"];
+      final hasDouyuAccount = data.containsKey("douyuAccount");
+      final douyuAccountData = data["douyuAccount"];
       if (configData is! Map || shieldData is! Map) {
         SmartDialog.showToast("配置文件格式不正确，未导入");
         return;
@@ -178,12 +183,19 @@ class OtherSettingsController extends BaseController {
         SmartDialog.showToast("抖音账号配置格式不正确，未导入");
         return;
       }
+      if (hasDouyuAccount && douyuAccountData is! Map) {
+        SmartDialog.showToast("斗鱼账号配置格式不正确，未导入");
+        return;
+      }
       final config = Map.of(configData);
       final shield = Map<String, String>.from(shieldData);
       // 专用字段优先；旧备份仅在包含账号键时恢复账号。
       final account = hasDouyinAccount
           ? Map<String, dynamic>.from(accountData as Map)
           : DouyinAccountService.accountFromSettings(config);
+      final douyuAccount = hasDouyuAccount
+          ? Map<String, dynamic>.from(douyuAccountData as Map)
+          : DouyuAccountService.accountFromSettings(config);
       // 检查platform
       if (data["platform"] != Platform.operatingSystem &&
           !await Utils.showAlertDialog("导入配置文件平台不匹配,是否继续导入?", title: "平台不匹配")) {
@@ -192,13 +204,17 @@ class OtherSettingsController extends BaseController {
       stage = "准备还原配置";
       final storage = LocalStorageService.instance;
       final currentAccountSettings = {
-        for (final key in DouyinAccountService.storageKeys)
+        for (final key in {
+          ...DouyinAccountService.storageKeys,
+          ...DouyuAccountService.storageKeys,
+        })
           if (storage.settingsBox.containsKey(key))
             key: storage.settingsBox.get(key),
       };
       // 普通设置不直接覆盖账号，由账号服务统一校验、持久化并更新运行态。
-      config.removeWhere(
-          (key, _) => DouyinAccountService.storageKeys.contains(key));
+      config.removeWhere((key, _) =>
+          DouyinAccountService.storageKeys.contains(key) ||
+          DouyuAccountService.storageKeys.contains(key));
       config.addAll(currentAccountSettings);
       stage = "还原普通设置";
       restoreStarted = true;
@@ -216,6 +232,11 @@ class OtherSettingsController extends BaseController {
         if (disabledUses.isNotEmpty) {
           accountNotice += "；以下抖音授权未启用：${disabledUses.join('、')}";
         }
+      }
+      if (douyuAccount != null) {
+        stage = "还原斗鱼账号";
+        await DouyuAccountService.instance.importAccount(douyuAccount);
+        accountNotice += "，斗鱼账号已立即生效";
       }
       SmartDialog.showToast("导入成功$accountNotice，其他设置重启生效");
     } catch (e) {

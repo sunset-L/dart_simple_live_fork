@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/core_log.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
+import 'package:simple_live_core/src/common/live_request_scope.dart';
 import 'package:simple_live_core/src/danmaku/douyu_danmaku.dart';
 import 'package:simple_live_core/src/interface/live_danmaku.dart';
 import 'package:simple_live_core/src/interface/live_site.dart';
+import 'package:simple_live_core/src/model/douyu_projection_session.dart';
 import 'package:simple_live_core/src/model/live_anchor_item.dart';
 import 'package:simple_live_core/src/model/live_category.dart';
 import 'package:simple_live_core/src/model/live_message.dart';
@@ -354,6 +357,126 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
       throw CoreError('斗鱼返回的 HLS 地址无效');
     }
     return LivePlayUrl(urls: [value]);
+  }
+
+  /// 用完整账号会话向官方投屏接口重新签名取流。
+  ///
+  /// 会话仅参与 API 签名，返回的 CDN 地址可直接交给投屏接收端。
+  /// 请求原画时同时检查响应档位和流名，拒绝静默降档。
+  Future<LivePlayUrl> getProjectionPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+    required DouyuProjectionSession session,
+    LiveRequestScope? scope,
+  }) {
+    if (roomId.isEmpty || RegExp(r'[^0-9]').hasMatch(roomId)) {
+      throw CoreError('斗鱼房间号必须为纯数字');
+    }
+    final qualityData = quality.data;
+    if (qualityData is! DouyuPlayData || qualityData.rate < 0) {
+      throw CoreError('当前画质无法用于斗鱼投屏');
+    }
+    final issue = session.validationIssue;
+    if (issue != null) {
+      throw CoreError(issue);
+    }
+    Future<LivePlayUrl> request() =>
+        _getProjectionPlayUrls(roomId, qualityData.rate, session);
+    return scope == null ? request() : scope.run(request);
+  }
+
+  Future<LivePlayUrl> _getProjectionPlayUrls(
+    String roomId,
+    int rate,
+    DouyuProjectionSession session,
+  ) async {
+    final query = <String, String>{
+      'rid': roomId,
+      'channel': 'projection',
+      'cdn': 'unkown',
+      'rate': '$rate',
+      'net_type': '4G',
+      'iar': '0',
+      'is_dytv': '0',
+      'uid': session.uid,
+      'token': session.token,
+      'phone-model': 'Android',
+      'client_sys': 'android',
+    };
+    final time = '${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
+    const aid = 'android1';
+    final signParameters = <String, String>{...query, 'aid': aid, 'time': time};
+    final keys = signParameters.keys.toList()..sort();
+    final signQuery = keys
+        .map((key) => '$key=${signParameters[key]}')
+        .join('&');
+    final auth = md5
+        .convert(
+          utf8.encode(
+            'lapi/live/projection/stream?${signQuery}vq47Hd9JUgfDCytC',
+          ),
+        )
+        .toString();
+    final result = await HttpClient.instance.getJson(
+      'https://playclient.douyucdn.cn/lapi/live/projection/stream',
+      queryParameters: query,
+      header: {
+        'channel': '94',
+        'User-Agent': 'okhttp/3.14.9',
+        'aid': aid,
+        'time': time,
+        'auth': auth,
+        'User-Device':
+            'MTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE1MTF8djguMi42LjA=',
+      },
+      sensitive: true,
+    );
+    if (result is! Map || result['error']?.toString() != '0') {
+      throw CoreError('斗鱼投屏取流失败，请检查登录授权或稍后重试');
+    }
+    final data = result['data'];
+    if (data is! Map) {
+      throw CoreError('斗鱼未返回可用投屏地址');
+    }
+    if (data['rate']?.toString() != '$rate') {
+      throw CoreError('斗鱼投屏接口未返回所选画质，请重新授权或选择其他画质');
+    }
+    var value = data['mixed_url'];
+    if (value is! String || value.isEmpty) {
+      final baseUrl = data['rtmp_url'];
+      final stream = data['rtmp_live'];
+      if (baseUrl is! String ||
+          baseUrl.isEmpty ||
+          stream is! String ||
+          stream.isEmpty) {
+        throw CoreError('斗鱼未返回可用投屏地址');
+      }
+      value = '$baseUrl/$stream';
+    }
+    final url = HtmlUnescape().convert(value);
+    final uri = Uri.tryParse(url);
+    if (RegExp(r'[\x00-\x20\x7f\\]').hasMatch(url) ||
+        uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasFragment ||
+        !uri.path.toLowerCase().endsWith('.flv')) {
+      throw CoreError('斗鱼返回的投屏地址无效');
+    }
+    String fileName;
+    try {
+      fileName = Uri.decodeComponent(uri.path.split('/').last);
+    } on FormatException {
+      throw CoreError('斗鱼返回的投屏地址无效');
+    }
+    if (rate == 0 &&
+        RegExp(r'_\d+\.flv$', caseSensitive: false).hasMatch(fileName)) {
+      throw CoreError('斗鱼投屏接口下发了较低画质，请重新登录授权');
+    }
+    return LivePlayUrl(urls: [url]);
   }
 
   /// 为投屏单独获取一条新鲜 FLV，保留当前画质和 CDN 优先顺序。

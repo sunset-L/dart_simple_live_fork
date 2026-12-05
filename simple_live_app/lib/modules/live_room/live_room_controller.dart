@@ -30,11 +30,6 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-typedef _DouyuDirectLinkChoice = ({
-  LivePlayQuality? quality,
-  String? url,
-});
-
 class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   final Site pSite;
   final String pRoomId;
@@ -195,6 +190,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             : null;
     final roomDetail = detail.value;
     final liveSite = site.liveSite;
+    int? authorizationRevision;
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         !_disposed &&
@@ -205,7 +201,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         selectedQualityIndex == currentQuality &&
         (selectedQuality == null ||
             (selectedQualityIndex < qualites.length &&
-                identical(qualites[selectedQualityIndex], selectedQuality)));
+                identical(qualites[selectedQualityIndex], selectedQuality))) &&
+        (authorizationRevision == null ||
+            authorizationRevision ==
+                DouyuAccountService.instance.authorizationRevision);
     const changed = {'error': '直播间、画质或线路已变化，请重新打开投屏'};
     final scope = LiveRequestScope();
     try {
@@ -253,23 +252,24 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                 };
               }
             }
+            final account = DouyuAccountService.instance;
+            if (originalStream) {
+              authorizationRevision = account.authorizationRevision;
+            }
             final sources = originalStream
-                ? await castSite.getCastFlvPlayUrlsByRoomId(
+                ? await castSite.getProjectionPlayUrlsByRoomId(
                     roomId: roomDetail.roomId,
                     quality: castQuality,
+                    session: account.requireProjectionSession(),
                   )
                 : await castSite.getHlsPlayUrlsByRoomId(
                     roomId: roomDetail.roomId,
                   );
-            if (originalStream && castSite.lastQualityDowngraded) {
-              final actual = castSite.lastDowngradeLabel;
-              return {
-                'error':
-                    '\u6597\u9c7c\u539f\u753b\u6295\u5c4f\u8bf7\u6c42\u88ab${actual.isEmpty ? '\u964d\u6863' : '\u964d\u81f3$actual'}\uff0c\u672a\u53d6\u7528\u4f4e\u753b\u8d28\u5730\u5740\uff0c\u8bf7\u68c0\u67e5\u6388\u6743\u540e\u91cd\u8bd5',
-              };
+            if (originalStream &&
+                authorizationRevision != account.authorizationRevision) {
+              return {'error': '斗鱼账号授权已变化，请重新投屏'};
             }
             result = {
-              // HLS 为移动端接口直接返回的兼容流，画质与本机选择独立。
               'urls': sources.urls,
               'requireHls': !originalStream,
               'platform': 'douyu',
@@ -290,7 +290,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       // 只返回明确的业务提示，不把网络异常中的签名地址或请求头带回界面。
       final message = error.message;
       return {
-        'error': message.contains('投屏') &&
+        'error': (message.contains('投屏') || message.contains('授权')) &&
                 !message.contains('://') &&
                 !message.contains('\n')
             ? message
@@ -749,7 +749,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     isPlayerHandedOver = false;
     // 页面仍存活时，旧小窗续流回调也可能正在等待网络结果。
     // 先换代并清掉恢复任务，再判断能否接管，旧结果不能写回新页面。
-    final generation = ++_playbackGeneration;
+    final generation = _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     _resetPlaybackRecovery();
     _cancelUrlRefresh();
@@ -2220,6 +2220,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       {bool forceReload = false, bool preserveFrame = false}) async {
     final generation = _playbackGeneration;
     final revision = ++_sourceRevision;
+    _cancelDirectLinkRequest();
     bool isCurrent() =>
         _isPlaybackCurrent(generation) && revision == _sourceRevision;
     if (!isCurrent() || _recoveryStopped || playUrls.isEmpty) return;
@@ -2277,6 +2278,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void _resetPlaybackRecovery() {
     _sourceRevision++;
+    _cancelDirectLinkRequest();
     _refreshRequestId++;
     _recoveryRevision++;
     _refreshingPlayUrl = false;
@@ -2643,70 +2645,41 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   bool _copyingPlayUrl = false;
-  DialogRoute<_DouyuDirectLinkChoice>? _douyuDirectLinkQualityDialog;
+  bool _choosingDirectLink = false;
+  LiveRequestScope? _directLinkScope;
 
-  void _invalidatePlaybackGeneration() {
+  int _invalidatePlaybackGeneration() {
     _playbackGeneration++;
-    final dialog = _douyuDirectLinkQualityDialog;
-    _douyuDirectLinkQualityDialog = null;
-    final navigator = dialog?.navigator;
-    if (dialog != null && dialog.isActive && navigator?.mounted == true) {
-      navigator!.removeRoute(dialog);
+    _cancelDirectLinkRequest();
+    return _playbackGeneration;
+  }
+
+  void _cancelDirectLinkRequest() {
+    _directLinkScope?.cancel();
+    if (_choosingDirectLink) {
+      unawaited(nativePlayer
+          .showPlayerDialog('dismissDirectLinkQuality')
+          .then<void>((_) {}, onError: (Object _) {}));
     }
   }
 
-  Future<_DouyuDirectLinkChoice?> _chooseDouyuDirectLinkQuality({
-    required String currentUrl,
-    required String currentQuality,
-    required List<LivePlayQuality> lowerQualities,
+  Future<LivePlayQuality?> _chooseDouyuDirectLinkQuality({
+    required List<LivePlayQuality> qualities,
     required bool Function() isCurrent,
   }) async {
-    final navigator = Get.key.currentState;
-    final context = Get.context;
-    if (!isCurrent() || navigator == null || context == null) return null;
-    late final DialogRoute<_DouyuDirectLinkChoice> route;
-    route = DialogRoute<_DouyuDirectLinkChoice>(
-      context: context,
-      builder: (_) => SimpleDialog(
-        title: const Text("\u590d\u5236\u6597\u9c7c\u64ad\u653e\u76f4\u94fe"),
-        children: [
-          ListTile(
-            title: Text("\u5f53\u524d\u64ad\u653e \u00b7 $currentQuality",
-                textAlign: TextAlign.center),
-            subtitle: const Text(
-                "\u590d\u5236\u5f53\u524d\u64ad\u653e\u5730\u5740",
-                textAlign: TextAlign.center),
-            onTap: () {
-              if (isCurrent() && route.isCurrent) {
-                navigator.pop((quality: null, url: currentUrl));
-              }
-            },
-          ),
-          if (lowerQualities.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.fromLTRB(24, 12, 24, 4),
-              child: Text("\u53ef\u7528\u4f4e\u753b\u8d28",
-                  textAlign: TextAlign.center),
-            ),
-            ...lowerQualities.map((item) => ListTile(
-                  title: Text(item.quality, textAlign: TextAlign.center),
-                  onTap: () {
-                    if (isCurrent() && route.isCurrent) {
-                      navigator.pop((quality: item, url: null));
-                    }
-                  },
-                )),
-          ],
-        ],
-      ),
-    );
-    _douyuDirectLinkQualityDialog = route;
+    if (!isCurrent()) return null;
+    _choosingDirectLink = true;
     try {
-      return await navigator.push(route);
+      final index = await nativePlayer.showPlayerDialog('directLinkQuality', {
+        'items': [
+          for (final quality in qualities) '复制${quality.quality}直链',
+        ],
+      });
+      if (!isCurrent() || index is! int) return null;
+      if (index < 0 || index >= qualities.length) return null;
+      return qualities[index];
     } finally {
-      if (identical(_douyuDirectLinkQualityDialog, route)) {
-        _douyuDirectLinkQualityDialog = null;
-      }
+      _choosingDirectLink = false;
     }
   }
 
@@ -2732,6 +2705,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final selectedRoom = roomId;
     final roomDetail = detail.value!;
     final scope = LiveRequestScope();
+    _directLinkScope = scope;
+    final account = DouyuAccountService.instance;
+    final authorizationRevision = account.authorizationRevision;
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         !_disposed &&
@@ -2739,7 +2715,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         !isPlayerHandedOver &&
         revision == _sourceRevision &&
         identical(site, selectedSite) &&
-        roomId == selectedRoom;
+        roomId == selectedRoom &&
+        (selectedSite.liveSite is! DouyuSite ||
+            authorizationRevision == account.authorizationRevision);
     var copying = false;
     try {
       final sourceUrl = await nativePlayer.getCurrentUrl();
@@ -2751,70 +2729,41 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       final liveSite = selectedSite.liveSite;
       if (liveSite is DouyuSite) {
-        final selectedIndex =
-            currentQuality >= 0 && currentQuality < qualites.length
-                ? currentQuality
-                : -1;
-        final playingQuality = selectedIndex >= 0
-            ? qualites[selectedIndex].quality
-            : "\u5f53\u524d\u753b\u8d28";
-        final lowerQualities = selectedIndex >= 0
-            ? qualites.skip(selectedIndex + 1).toList()
-            : qualites.toList();
-        final choice = await _chooseDouyuDirectLinkQuality(
-          currentUrl: sourceUrl,
-          currentQuality: playingQuality,
-          lowerQualities: lowerQualities,
+        final session = account.requireProjectionSession();
+        final qualities = [
+          ...qualites.where((item) =>
+              item.data is DouyuPlayData &&
+              (item.data as DouyuPlayData).rate == 0),
+          ...qualites.where((item) =>
+              item.data is DouyuPlayData &&
+              (item.data as DouyuPlayData).rate != 0),
+        ];
+        if (qualities.isEmpty) {
+          _showToast('当前没有可用的斗鱼直链画质，请刷新直播间');
+          return;
+        }
+        final quality = await _chooseDouyuDirectLinkQuality(
+          qualities: qualities,
           isCurrent: isCurrent,
         );
-        if (!isCurrent() || choice == null) return;
-        String url;
-        String qualityLabel;
-        if (choice.url != null) {
-          final actualUrl = await nativePlayer.getCurrentUrl();
-          if (!isCurrent() || actualUrl != sourceUrl) {
-            if (isCurrent()) {
-              _showToast(
-                  "\u64ad\u653e\u7ebf\u8def\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u83b7\u53d6\u76f4\u94fe");
-            }
-            return;
-          }
-          url = choice.url!;
-          qualityLabel = playingQuality;
-        } else {
-          final quality = choice.quality;
-          if (quality == null) return;
-          _showToast(
-              "\u6b63\u5728\u83b7\u53d6${quality.quality}\u76f4\u94fe\u2026");
-          final directDouyuSite = DouyuSite()..dyAuth = liveSite.dyAuth;
-          final playUrl = await scope
-              .run(() => directDouyuSite.getCastFlvPlayUrlsByRoomId(
-                    roomId: roomDetail.roomId,
-                    quality: quality,
-                  ))
-              .timeout(const Duration(seconds: 20));
-          if (!isCurrent()) return;
-          if (quality.data is DouyuPlayData &&
-              (quality.data as DouyuPlayData).rate == 0 &&
-              directDouyuSite.lastQualityDowngraded) {
-            final actual = directDouyuSite.lastDowngradeLabel;
-            _showToast(actual.isEmpty
-                ? "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u672a\u590d\u5236\u76f4\u94fe"
-                : "\u6597\u9c7c\u539f\u753b\u6388\u6743\u672a\u751f\u6548\uff0c\u670d\u52a1\u5668\u53ea\u8fd4\u56de$actual\uff0c\u672a\u590d\u5236\u76f4\u94fe");
-            return;
-          }
-          if (playUrl.urls.isEmpty) {
-            _showToast("\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740");
-            return;
-          }
-          url = playUrl.urls.first;
-          qualityLabel = quality.quality;
+        if (!isCurrent() || quality == null) return;
+        _showToast('正在获取${quality.quality}直链…');
+        final playUrl = await scope
+            .run(() => DouyuSite().getProjectionPlayUrlsByRoomId(
+                  roomId: roomDetail.roomId,
+                  quality: quality,
+                  session: session,
+                ))
+            .timeout(const Duration(seconds: 20));
+        if (!isCurrent()) return;
+        if (playUrl.urls.isEmpty) {
+          _showToast('无法读取播放地址');
+          return;
         }
         copying = true;
-        await Clipboard.setData(ClipboardData(text: url));
+        await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
         if (isCurrent()) {
-          _showToast(
-              "\u5df2\u590d\u5236\u6597\u9c7c $qualityLabel \u76f4\u94fe");
+          _showToast('已复制斗鱼 ${quality.quality} FLV 直链，请尽快使用');
         }
         return;
       }
@@ -2858,8 +2807,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     } on CoreError catch (error) {
       if (isCurrent()) {
         final message = error.message;
-        _showToast((message.contains('\u753b\u8d28') ||
-                    message.contains('\u6e05\u6670\u5ea6')) &&
+        _showToast((message.contains('画质') ||
+                    message.contains('清晰度') ||
+                    message.contains('授权')) &&
                 !message.contains('://') &&
                 !message.contains('\n')
             ? message.replaceAll('\u6295\u5c4f', '\u76f4\u94fe')
@@ -2873,6 +2823,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
     } finally {
       scope.cancel();
+      if (identical(_directLinkScope, scope)) _directLinkScope = null;
       _copyingPlayUrl = false;
     }
   }
@@ -2953,7 +2904,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
-    final generation = ++_playbackGeneration;
+    final generation = _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     _cancelUrlRefresh();
     _douyinWebFallbackAttempted = false;

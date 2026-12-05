@@ -211,7 +211,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             "primaryContainerColor", "onPrimaryContainerColor", "errorColor")
         data = values
         if (themeChanged) style = NativePlayerStyle(activity, data)
-        if (changedRoom) { chat.clear(); unreadChat.clear(); positions.clear(); autoScroll = true }
+        if (changedRoom) {
+            if (sheet?.tag in listOf("directLinkQuality", "cast")) clearSheet()
+            chat.clear(); unreadChat.clear(); positions.clear(); autoScroll = true
+        }
         if (themeChanged) {
             setBackgroundColor(style.background); header.setBackgroundColor(style.background); profile.setBackgroundColor(style.surface)
             title.setTextColor(style.foreground); user.setTextColor(style.foreground); popularity.setTextColor(style.foreground)
@@ -615,6 +618,22 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     fun showDialog(kind: String, values: Map<*, *>, result: MethodChannel.Result) {
         when (kind) {
             "playbackInfo" -> { showPlaybackInfo(values); result.success(null) }
+            "directLinkQuality" -> {
+                val labels = (values["items"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                val popup = beginSheet("获取斗鱼播放直链", side = false,
+                    heightPx = (dp(56 + 48 * labels.size.coerceIn(1, 5)) + safeBottom).coerceAtMost((height * .85).toInt()))
+                popup.tag = kind
+                sheetResult = result
+                val options = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                labels.forEachIndexed { index, label ->
+                    options.addView(action("copy", label) { answer(index) }, LinearLayout.LayoutParams(-1, dp(48)))
+                }
+                popup.panel.addView(ScrollView(activity).apply { addView(options) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+            "dismissDirectLinkQuality" -> {
+                if (sheet?.tag == "directLinkQuality") clearSheet()
+                result.success(null)
+            }
             "rooms" -> { showRooms(values["side"]?.toString()); result.success(null) }
             "autoExit" -> showAutoExitPrompt(result)
             "autoExitSettings" -> showAutoExitSettings(values, result)
@@ -822,6 +841,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         val manager = NativePlayerManager.instance
         val controller = manager.casting() ?: return
         val popup = beginSheet("投屏", side = false, heightPx = ((height - safeTop) * .72).toInt())
+        popup.tag = "cast"
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         fun label(text: String) = style.text(text, 14f, style.secondary).apply {
             setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -830,12 +850,14 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         val status = label("正在搜索电视…")
         box.addView(status)
         box.addView(label("电视直接拉取直播流，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
-        var originalStream = false
+        var originalStream = true
+        var originalToggle: NativePlayerSwitch? = null
         if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
-            box.addView(label("默认使用斗鱼移动端 HLS 兼容流，画质由接口决定。勾选原画 FLV 会独立请求最高画质，需有效授权且电视支持；授权未生效时不会回退到低画质。"))
-            val toggle = NativePlayerSwitch(activity, style)
+            box.addView(label("原画使用独立签发的 FLV 直链，需要接收设备支持 FLV。关闭后使用斗鱼提供的兼容画质。"))
+            val toggle = NativePlayerSwitch(activity, style).apply { isChecked = true }
+            originalToggle = toggle
             val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-            row.addView(style.text("使用斗鱼原画 FLV（最高画质，需电视支持）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(style.text("斗鱼原画（需要有效授权）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(toggle)
             toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
             box.addView(row)
@@ -847,7 +869,11 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         var busy = false
         val deviceButtons = ArrayList<View>()
         lateinit var scan: () -> Unit
-        fun updateButtons() { deviceButtons.forEach { it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f } }
+        fun updateButtons() {
+            originalToggle?.isEnabled = !busy
+            originalToggle?.alpha = if (busy) .5f else 1f
+            deviceButtons.forEach { it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f }
+        }
         actions.addView(action("refresh", "重新搜索") { if (!busy) scan() }, LinearLayout.LayoutParams(-1, dp(48)))
         scan = {
             cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
@@ -876,7 +902,8 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                                         if (error != null || urls.isEmpty()) {
                                             busy = false; status.text = error ?: "未取得可用的投屏地址"; updateButtons()
                                         } else {
-                                            status.text = "正在检查直播分片并连接 ${device.name}…"
+                                            status.text = if (prepared["requireHls"] == true)
+                                                "正在检查直播分片并连接 ${device.name}…" else "正在连接 ${device.name}…"
                                             cancelCastRequest = controller.cast(device, source, urls,
                                                 prepared["requireHls"] == true, prepared["platform"]?.toString().orEmpty(),
                                                 { manager.castSource(source.title)?.url == source.url }) { castError ->
@@ -902,7 +929,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                 })
             } catch (_: Exception) { status.text = "无法搜索设备，请检查网络及局域网权限后重试" }
         }
-        box.addView(label("斗鱼和 B站会检查 HLS 清单及实际分片后再投屏。电视仍需支持相应格式，地址到期后请重新投屏。"))
+        box.addView(label("接收设备需要支持所选直播格式，地址到期后请重新投屏。"))
         scan()
     }
 

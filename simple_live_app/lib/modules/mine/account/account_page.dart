@@ -14,12 +14,15 @@ class AccountPage extends GetView<AccountController> {
   String _douyuSubtitle() {
     final service = DouyuAccountService.instance;
     if (!service.hasAuth.value) {
-      return "未登录（只能看低画质、地址 5 分钟过期）";
+      return "未授权，登录后可获取原画独立直链";
+    }
+    if (service.hasProjectionAuthorization.value) {
+      return "已保存原画独立直链授权";
     }
     if (service.authInvalid.value) {
-      return "授权已失效，请重新登录";
+      return "播放票据已失效，请重新授权";
     }
-    return "已授权（可看原画、地址不过期）";
+    return "已保存播放票据，获取原画独立直链需重新授权";
   }
 
   @override

@@ -24,6 +24,7 @@ export 'src/model/live_room_item.dart';
 export 'src/model/live_search_result.dart';
 export 'src/model/live_anchor_item.dart';
 export 'src/model/live_play_url.dart';
+export 'src/model/douyu_projection_session.dart';
 
 export 'src/common/live_stream_expiry.dart';
 export 'src/common/live_request_scope.dart';

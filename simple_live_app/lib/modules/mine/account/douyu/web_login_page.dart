@@ -7,8 +7,8 @@ import 'package:simple_live_app/modules/mine/account/douyu/web_login_controller.
 /// 斗鱼网页登录授权页
 ///
 /// 流程：用户在这个 WebView 里正常登录斗鱼 →
-/// 每次页面加载完成都去原生 cookie store 里捞一次 `dy_auth` →
-/// 捞到就保存并返回。
+/// 每次页面加载完成都读取原生 Cookie store 中的完整授权快照 →
+/// 同一域下的普通播放票据和五项直链授权字段齐全后保存并返回。
 ///
 /// 之所以用网页登录而不是让用户手动粘贴 cookie：
 /// `dy_auth` 是 HttpOnly 的，用户在浏览器 Console 里执行
@@ -29,15 +29,7 @@ class DouyuWebLoginPage extends GetView<DouyuWebLoginController> {
             onPressed: () async {
               final ok = await controller.confirmLogin();
               if (!ok) {
-                // 把扫描结果带出来，便于用户/我们判断是哪一环没成：
-                // 0 条 cookie = WebView 的 cookie 压根没落到原生 store，
-                // 有 cookie 但没有 dy_auth = 登录没真正完成。
-                final count = controller.lastCookieCount.value;
-                SmartDialog.showToast(
-                  count == 0
-                      ? "未读取到任何斗鱼 Cookie，请确认页面已完全加载并登录"
-                      : "已读到 $count 条 Cookie 但无 dy_auth，请确认登录已完成",
-                );
+                SmartDialog.showToast(controller.failureMessage.value);
               }
             },
             icon: const Icon(Icons.check),
@@ -52,7 +44,7 @@ class DouyuWebLoginPage extends GetView<DouyuWebLoginController> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             color: Theme.of(context).colorScheme.surfaceContainerHighest,
             child: const Text(
-              "登录成功后会自动获取授权参数并返回。授权仅保存在本机，可随时在账号管理里清除。",
+              "登录后会自动保存原画直链所需的授权并返回，可在账号管理里清除。",
               style: TextStyle(fontSize: 12),
             ),
           ),
