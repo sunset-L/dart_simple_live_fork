@@ -153,6 +153,7 @@ class NativePlayerSheet(
     private val finished: () -> Unit,
 ) : FrameLayout(context) {
     val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    var onDismissStarted: (() -> Unit)? = null
     private var closing = false
     private var avoidKeyboard = false
     private var keyboardBottom = 0
@@ -249,6 +250,7 @@ class NativePlayerSheet(
     fun dismiss(horizontal: Boolean = false) {
         if (closing) return
         closing = true
+        val onDismiss = onDismissStarted; onDismissStarted = null; onDismiss?.invoke()
         hideKeyboard()
         panel.animate().cancel()
         panel.animate().setDuration(200).setInterpolator(DecelerateInterpolator(1.5f))
@@ -258,6 +260,7 @@ class NativePlayerSheet(
     }
     fun dispose() {
         closing = true; panel.animate().cancel()
+        val onDismiss = onDismissStarted; onDismissStarted = null; onDismiss?.invoke()
         hideKeyboard()
         (parent as? ViewGroup)?.removeView(this)
     }

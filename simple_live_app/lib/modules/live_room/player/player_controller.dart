@@ -360,6 +360,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     _nativeSettingsWorker?.dispose();
     fullScreenTransitioning.value = false;
     if (!_ownsNativePage) return;
+    nativePlayer.cancelCastRequests();
     nativePlayer.onPageAction = null;
     nativePlayer.onResolveCastSources = null;
     try {

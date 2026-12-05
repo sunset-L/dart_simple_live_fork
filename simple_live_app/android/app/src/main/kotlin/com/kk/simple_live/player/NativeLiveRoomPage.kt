@@ -600,9 +600,13 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         }
         addView(popup, LayoutParams(-1, -1)); requestLayout(); popup.enter(); return popup
     }
+    private fun cancelCastOperations() {
+        val discovery = cancelCastDiscovery; cancelCastDiscovery = null
+        val request = cancelCastRequest; cancelCastRequest = null
+        discovery?.invoke(); request?.invoke()
+    }
     private fun clearSheet() {
-        cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
-        cancelCastRequest?.invoke(); cancelCastRequest = null
+        cancelCastOperations()
         durationDialog?.dismiss(); durationDialog = null
         sheetRefresh = null; sheetSelectionRefresh = null; sheetItemsRefresh = null; roomPager?.dispose(); roomPager = null; sheet?.dispose(); sheet = null
         val result = sheetResult; sheetResult = null; result?.success(null)
@@ -840,77 +844,129 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private fun showCast() {
         val manager = NativePlayerManager.instance
         val controller = manager.casting() ?: return
-        val popup = beginSheet("投屏", side = false, heightPx = ((height - safeTop) * .72).toInt())
+        val popup = beginSheet("投屏", side = false, heightPx = ViewGroup.LayoutParams.WRAP_CONTENT)
         popup.tag = "cast"
+        var panelActive = true
+        fun isPanelActive() = panelActive && !disposed && sheet === popup
+        popup.onDismissStarted = { panelActive = false; cancelCastOperations() }
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        fun label(text: String) = style.text(text, 14f, style.secondary).apply {
+        box.addView(style.text("手机与电视连接同一局域网，并开启电视的 DLNA 投屏功能。", 13f, style.secondary).apply {
             setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        box.addView(label("请将手机和电视连接到同一局域网，并开启电视的 DLNA 投屏功能。"))
-        val status = label("正在搜索电视…")
-        box.addView(status)
-        box.addView(label("电视直接拉取直播流，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
+        })
         var originalStream = true
         var originalToggle: NativePlayerSwitch? = null
         if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
-            box.addView(label("最高画质使用独立签发的 FLV 直链，需要接收设备支持 FLV。关闭后使用斗鱼提供的兼容画质。"))
             val toggle = NativePlayerSwitch(activity, style).apply { isChecked = true }
             originalToggle = toggle
-            val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-            row.addView(style.text("斗鱼最高画质（需要有效授权）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            val description = style.text("需要有效授权，接收设备需支持 FLV。", 12f, style.secondary)
+            val labels = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, dp(12), 0)
+                addView(style.text("斗鱼最高画质", 14f).apply { setTypeface(null, Typeface.BOLD) })
+                addView(description, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+            val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(12)) }
+            row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(toggle)
-            toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
+            style.click(row) { if (isPanelActive() && toggle.isEnabled) toggle.toggle() }
+            toggle.setOnCheckedChangeListener { _, checked ->
+                originalStream = checked
+                description.text = if (checked) "需要有效授权，接收设备需支持 FLV。" else "使用 HLS 兼容画质，清晰度由斗鱼提供。"
+            }
             box.addView(row)
         }
+        box.addView(style.line())
+        val heading = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(4), 0) }
+        heading.addView(style.text("选择设备", 15f).apply { setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(heading)
+        val status = style.text("正在搜索电视…", 14f, style.primary).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+        }
+        box.addView(status)
+        fun updateStatus(message: String, failed: Boolean = false) {
+            status.text = message
+            status.setTextColor(if (failed) style.error else style.primary)
+        }
         val devices = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val actions = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(actions); box.addView(style.line()); box.addView(devices)
-        popup.panel.addView(ScrollView(activity).apply { addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        box.addView(devices)
+        box.addView(style.line())
+        val notes = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        notes.addView(style.text("出画后可锁屏或关闭 App", 14f).apply { setTypeface(null, Typeface.BOLD) })
+        notes.addView(style.text("电视直接播放直播，停止播放请在电视端操作。", 13f, style.secondary),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        notes.addView(style.text("接收设备需支持直播格式，地址失效后请重新投屏。", 12f, style.secondary),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        box.addView(notes)
+        val scroll = object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val contentLimit = (((this@NativeLiveRoomPage.measuredHeight - safeTop) * .85).toInt() - dp(49) - safeBottom).coerceAtLeast(0)
+                val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) contentLimit
+                    else minOf(contentLimit, MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
+            }
+        }.apply { isFillViewport = false; addView(box) }
+        popup.panel.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         var busy = false
         val deviceButtons = ArrayList<View>()
         lateinit var scan: () -> Unit
+        val refresh = action("refresh", "重新搜索") { if (!busy) scan() }
+        heading.addView(refresh, LinearLayout.LayoutParams(-2, dp(48)))
         fun updateButtons() {
+            refresh.isEnabled = !busy
+            refresh.alpha = if (busy) .5f else 1f
             originalToggle?.isEnabled = !busy
             originalToggle?.alpha = if (busy) .5f else 1f
             deviceButtons.forEach { it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f }
         }
-        actions.addView(action("refresh", "重新搜索") { if (!busy) scan() }, LinearLayout.LayoutParams(-1, dp(48)))
-        scan = {
+        scan = scan@{
+            if (!isPanelActive()) return@scan
             cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
             devices.removeAllViews(); deviceButtons.clear()
-            status.text = "正在搜索电视…"
+            updateStatus("正在搜索电视…")
             var count = 0
             try {
                 cancelCastDiscovery = controller.discover({ device ->
-                    if (!disposed && sheet === popup) {
+                    if (isPanelActive()) {
                         count++
-                        val button = action("cast", "${device.name} · ${device.address.hostAddress}") {
+                        val button = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10)) }
+                        button.addView(ImageView(activity).apply { setImageDrawable(NativeIcons.drawable("cast", style.primary)) },
+                            LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(12) })
+                        val labels = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                        labels.addView(style.text(device.name, 15f).apply {
+                            setTypeface(null, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                        }, LinearLayout.LayoutParams(-1, -2))
+                        labels.addView(style.text(device.address.hostAddress.orEmpty(), 12f, style.secondary),
+                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+                        button.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+                        style.click(button) {
+                            if (!isPanelActive()) return@click
                             if (controller.isConnecting) {
-                                status.text = "正在向电视发送播放指令，请稍后重试"
+                                updateStatus("正在向电视发送播放指令，请稍后重试")
                             } else if (!busy) {
                                 val source = manager.castSource(data["title"]?.toString() ?: "Simple Live 直播")
                                 if (source == null) {
-                                    status.text = "尚未取得直播地址，请等待直播开始播放后重试"
+                                    updateStatus("尚未取得直播地址，请等待直播开始播放后重试", true)
                                 } else {
-                                    busy = true; status.text = "正在准备并检查投屏地址…"; updateButtons()
+                                    busy = true; updateStatus("正在准备投屏地址…"); updateButtons()
                                     cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
                                     val roomKey = data["roomKey"]?.toString().orEmpty()
-                                    manager.resolveCastSources(source, roomKey, originalStream) { prepared ->
-                                        if (disposed || sheet !== popup) return@resolveCastSources
+                                    cancelCastRequest = manager.resolveCastSources(source, roomKey, originalStream) { prepared ->
+                                        if (!isPanelActive()) return@resolveCastSources
+                                        cancelCastRequest = null
                                         val error = prepared["error"] as? String
                                         val urls = (prepared["urls"] as? List<*>)?.filterIsInstance<String>().orEmpty()
                                         if (error != null || urls.isEmpty()) {
-                                            busy = false; status.text = error ?: "未取得可用的投屏地址"; updateButtons()
+                                            busy = false; updateStatus(error ?: "未取得可用的投屏地址", true); updateButtons()
                                         } else {
-                                            status.text = if (prepared["requireHls"] == true)
-                                                "正在检查直播分片并连接 ${device.name}…" else "正在连接 ${device.name}…"
+                                            updateStatus(if (prepared["requireHls"] == true)
+                                                "正在检查直播分片并连接 ${device.name}…" else "正在连接 ${device.name}…")
                                             cancelCastRequest = controller.cast(device, source, urls,
                                                 prepared["requireHls"] == true, prepared["platform"]?.toString().orEmpty(),
-                                                { manager.castSource(source.title)?.url == source.url }) { castError ->
-                                                if (!disposed && sheet === popup) {
+                                                { isPanelActive() && manager.castSource(source.title)?.url == source.url }) { castError ->
+                                                if (isPanelActive()) {
                                                     cancelCastRequest = null
                                                     busy = false
-                                                    status.text = castError ?: "已向 ${device.name} 发送播放指令，请在电视确认画面。出画后可关闭 App，停止播放请操作电视。"
+                                                    updateStatus(castError ?: "已向 ${device.name} 发送播放指令，请在电视确认画面。", castError != null)
                                                     updateButtons()
                                                 }
                                             }
@@ -919,17 +975,16 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                                 }
                             }
                         }
-                        devices.addView(button, LinearLayout.LayoutParams(-1, dp(52)))
+                        devices.addView(button, LinearLayout.LayoutParams(-1, -2))
                         deviceButtons.add(button); updateButtons()
                     }
                 }, { error ->
-                    if (!disposed && sheet === popup && !busy) {
-                        status.text = error ?: if (count == 0) "未找到电视，请开启电视投屏功能，确认处于同一局域网后重新搜索" else "找到 $count 台设备，请选择电视"
+                    if (isPanelActive() && !busy) {
+                        updateStatus(error ?: if (count == 0) "未找到设备，请检查电视投屏开关后重新搜索。" else "找到 $count 台设备，点击即可投屏", error != null)
                     }
                 })
-            } catch (_: Exception) { status.text = "无法搜索设备，请检查网络及局域网权限后重试" }
+            } catch (_: Exception) { updateStatus("无法搜索设备，请检查网络及局域网权限后重试", true) }
         }
-        box.addView(label("接收设备需要支持所选直播格式，地址到期后请重新投屏。"))
         scan()
     }
 

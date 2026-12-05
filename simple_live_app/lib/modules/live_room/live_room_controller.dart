@@ -207,6 +207,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                 DouyuAccountService.instance.authorizationRevision);
     const changed = {'error': '直播间、画质或线路已变化，请重新打开投屏'};
     final scope = LiveRequestScope();
+    final parentCancellation = LiveRequestScope.currentCancelToken;
+    if (parentCancellation?.isCancelled == true) {
+      scope.cancel();
+    } else if (parentCancellation != null) {
+      unawaited(parentCancellation.whenCancel.then((_) => scope.cancel()));
+    }
     try {
       // 整个 Dart 解析阶段限时，避免串行 CDN 请求超过原生的 25 秒等待。
       return await scope.run(() async {

@@ -7,6 +7,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** 仅在交付地址前检查清单和媒体分片；不代理、不改写清单，也不保持播放连接。 */
 internal class CastSourceProbe(private val network: Network, private val cancelled: () -> Boolean) {
@@ -14,6 +16,13 @@ internal class CastSourceProbe(private val network: Network, private val cancell
     data class Resolved(val url: String, val mime: String)
     private data class Response(val uri: URI, val bytes: ByteArray)
     private val deadline = SystemClock.elapsedRealtime() + 25000
+    private val stopped = AtomicBoolean()
+    private val activeConnection = AtomicReference<HttpURLConnection?>()
+
+    fun cancel() {
+        stopped.set(true)
+        activeConnection.getAndSet(null)?.disconnect()
+    }
 
     fun resolve(urls: List<String>): Resolved {
         var reason = "没有可用的 HLS 直播地址"
@@ -93,7 +102,9 @@ internal class CastSourceProbe(private val network: Network, private val cancell
             require(target.scheme in listOf("http", "https") && target.host != null && target.userInfo == null)
             // 使用电视所在的物理网络，避免手机默认 VPN 路由掩盖电视无法直连的问题。
             val connection = network.openConnection(target.toURL(), Proxy.NO_PROXY) as HttpURLConnection
+            activeConnection.set(connection)
             try {
+                checkActive()
                 val remaining = (deadline - SystemClock.elapsedRealtime()).coerceIn(1, 4000).toInt()
                 connection.connectTimeout = remaining
                 connection.readTimeout = remaining
@@ -118,6 +129,7 @@ internal class CastSourceProbe(private val network: Network, private val cancell
                     return Response(target, output.toByteArray())
                 }
             } finally {
+                activeConnection.compareAndSet(connection, null)
                 connection.disconnect()
             }
         }
@@ -125,7 +137,7 @@ internal class CastSourceProbe(private val network: Network, private val cancell
     }
 
     private fun checkActive() {
-        if (cancelled()) throw Failure("已取消投屏")
+        if (stopped.get() || cancelled()) throw Failure("已取消投屏")
         if (SystemClock.elapsedRealtime() >= deadline) throw Failure("检查直播源超时，请稍后重试")
     }
 }

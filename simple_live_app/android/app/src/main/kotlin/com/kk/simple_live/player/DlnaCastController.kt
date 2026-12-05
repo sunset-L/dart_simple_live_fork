@@ -20,6 +20,7 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** 只发送局域网 DLNA 播放指令；电视直接拉取当前直播地址，不依赖手机中转或保活。 */
 class DlnaCastController(private val context: Context) {
@@ -37,8 +38,12 @@ class DlnaCastController(private val context: Context) {
     fun discover(onDevice: (Device) -> Unit, onDone: (String?) -> Unit): () -> Unit {
         val cancelled = AtomicBoolean()
         val socket = DatagramSocket().apply { soTimeout = 500 }
+        val activeConnection = AtomicReference<HttpURLConnection?>()
+        val multicastLock = AtomicReference<WifiManager.MulticastLock?>()
+        fun releaseMulticastLock() {
+            multicastLock.getAndSet(null)?.let { if (it.isHeld) it.release() }
+        }
         val worker = Thread({
-            var lock: WifiManager.MulticastLock? = null
             var error: String? = null
             try {
                 val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -51,7 +56,8 @@ class DlnaCastController(private val context: Context) {
                 } ?: throw IllegalStateException("请连接与电视相同的 Wi-Fi 或有线局域网")
                 network.bindSocket(socket)
                 val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                lock = wifi?.createMulticastLock("simple-live-dlna")?.apply { setReferenceCounted(false); acquire() }
+                multicastLock.set(wifi?.createMulticastLock("simple-live-dlna")?.apply { setReferenceCounted(false); acquire() })
+                if (cancelled.get()) return@Thread
                 val seen = HashSet<String>()
                 val locations = LinkedHashMap<String, InetAddress>()
                 val deadline = android.os.SystemClock.elapsedRealtime() + 5500
@@ -77,11 +83,12 @@ class DlnaCastController(private val context: Context) {
                         if (locations.size < 32) locations.putIfAbsent(location, packet.address)
                     } catch (_: SocketTimeoutException) { }
                 }
+                releaseMulticastLock()
                 // 先完整接收 SSDP 应答，再读取描述文件，避免慢设备阻塞 UDP 接收。
                 for ((location, address) in locations) {
                     if (cancelled.get()) break
                     try {
-                        val device = describe(URI(location), address, network) ?: continue
+                        val device = describe(URI(location), address, network, cancelled, activeConnection) ?: continue
                         if (seen.add(device.id)) main.post { if (!cancelled.get()) onDevice(device) }
                     } catch (_: Exception) { /* 单台设备描述不兼容不影响其他电视。 */ }
                 }
@@ -89,12 +96,18 @@ class DlnaCastController(private val context: Context) {
                 error = "搜索失败，请检查 Wi-Fi、局域网权限及电视投屏开关后重试"
             } finally {
                 socket.close()
-                if (lock?.isHeld == true) lock.release()
+                releaseMulticastLock()
                 val result = error
                 main.post { if (!cancelled.get()) onDone(result) }
             }
         }, "dlna-discovery").apply { isDaemon = true; start() }
-        return { cancelled.set(true); socket.close(); worker.interrupt() }
+        return {
+            cancelled.set(true)
+            socket.close()
+            activeConnection.getAndSet(null)?.disconnect()
+            releaseMulticastLock()
+            worker.interrupt()
+        }
     }
 
     /** 交付直播 URL 后即完成操作；离房、后台、释放播放器均不向电视发送停止指令。 */
@@ -105,10 +118,13 @@ class DlnaCastController(private val context: Context) {
             return {}
         }
         val cancelled = AtomicBoolean()
+        val dispatchLock = Any()
+        var dispatched = false
+        val probe = if (requireHls) CastSourceProbe(device.network) { cancelled.get() } else null
         commands.execute {
             var error: String? = null
             try {
-                val resolved = if (requireHls) CastSourceProbe(device.network) { cancelled.get() }.resolve(urls)
+                val resolved = if (probe != null) probe.resolve(urls)
                     // FLV 使用为接收端单独准备的新地址，不复用本机已连接的地址，也不预读消耗它。
                     else {
                         val url = urls.firstOrNull()
@@ -124,6 +140,10 @@ class DlnaCastController(private val context: Context) {
                     "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>${escape(source.title)}</dc:title>" +
                     "<upnp:class>object.item.videoItem.videoBroadcast</upnp:class>" +
                     "<res protocolInfo=\"http-get:*:${resolved.mime}:*\">${escape(resolved.url)}</res></item></DIDL-Lite>"
+                val deliver = synchronized(dispatchLock) {
+                    if (cancelled.get()) false else { dispatched = true; true }
+                }
+                if (!deliver) return@execute
                 soap(device, "SetAVTransportURI", "<InstanceID>0</InstanceID><CurrentURI>${escape(resolved.url)}</CurrentURI>" +
                     "<CurrentURIMetaData>${escape(metadata)}</CurrentURIMetaData>")
                 // 已交付 URI 后完成 Play，不因面板关闭再发送 Stop 或把电视留在半完成状态。
@@ -141,18 +161,27 @@ class DlnaCastController(private val context: Context) {
                 }
             }
         }
-        return { cancelled.set(true) }
+        return {
+            val cancelProbe = synchronized(dispatchLock) { cancelled.set(true); !dispatched }
+            if (cancelProbe) probe?.cancel()
+        }
     }
 
-    private fun describe(location: URI, address: InetAddress, network: Network): Device? {
+    private fun describe(location: URI, address: InetAddress, network: Network,
+        cancelled: AtomicBoolean, activeConnection: AtomicReference<HttpURLConnection?>): Device? {
         // 描述与控制只访问应答设备本机，避免跟随外部地址或重定向。
+        if (cancelled.get()) return null
         require(location.scheme == "http" && InetAddress.getByName(location.host) == address)
+        if (cancelled.get()) return null
         val connection = network.openConnection(location.toURL(), Proxy.NO_PROXY) as HttpURLConnection
+        activeConnection.set(connection)
         val xml = try {
+            if (cancelled.get()) return null
             connection.connectTimeout = 2000; connection.readTimeout = 2000; connection.instanceFollowRedirects = false
             require(connection.responseCode == 200)
             connection.inputStream.use { readLimited(it, 256 * 1024) }.toString(Charsets.UTF_8)
-        } finally { connection.disconnect() }
+        } finally { activeConnection.compareAndSet(connection, null); connection.disconnect() }
+        if (cancelled.get()) return null
         val parser = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); setInput(xml.reader()) }
         var name = "电视"
         var id = location.toString()

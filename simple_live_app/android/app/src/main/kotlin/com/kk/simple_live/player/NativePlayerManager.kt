@@ -131,6 +131,7 @@ class NativePlayerManager private constructor() {
     /** 当前播放地址，重复 open 同一个地址时直接忽略 */
     @Volatile private var currentUrl: String? = null
     private var castController: DlnaCastController? = null
+    private var castRequestId = 0L
 
     fun casting(): DlnaCastController? {
         val context = appContext ?: return null
@@ -144,23 +145,32 @@ class NativePlayerManager private constructor() {
 
     /** Dart 只准备投屏专用候选，不修改手机播放器；请求超时或换源后拒绝旧结果。 */
     fun resolveCastSources(source: DlnaCastController.Source, roomKey: String, originalStream: Boolean,
-        onResult: (Map<*, *>) -> Unit) {
+        onResult: (Map<*, *>) -> Unit): () -> Unit {
         val channel = methodChannel
         if (channel == null) {
             onResult(mapOf("error" to "播放器尚未准备完成，请重新打开直播间"))
-            return
+            return {}
         }
+        val requestId = ++castRequestId
         var finished = false
         lateinit var timeout: Runnable
+        fun cancelPreparation() {
+            runCatching { channel.invokeMethod("cancelCastSources", mapOf("requestId" to requestId)) }
+        }
         fun finish(data: Map<*, *>) {
             if (finished) return
             finished = true
             mainHandler.removeCallbacks(timeout)
             onResult(if (currentUrl == source.url) data else mapOf("error" to "播放线路已变化，请重新投屏"))
         }
-        timeout = Runnable { finish(mapOf("error" to "准备投屏地址超时，请稍后重试")) }
+        timeout = Runnable {
+            if (!finished) {
+                cancelPreparation()
+                finish(mapOf("error" to "准备投屏地址超时，请稍后重试"))
+            }
+        }
         mainHandler.postDelayed(timeout, 25000)
-        channel.invokeMethod("resolveCastSources", mapOf("url" to source.url, "roomKey" to roomKey, "originalStream" to originalStream),
+        channel.invokeMethod("resolveCastSources", mapOf("url" to source.url, "roomKey" to roomKey, "originalStream" to originalStream, "requestId" to requestId),
             object : MethodChannel.Result {
                 override fun success(result: Any?) = finish(result as? Map<*, *>
                     ?: mapOf("error" to "未取得可用投屏地址，请稍后重试"))
@@ -168,6 +178,13 @@ class NativePlayerManager private constructor() {
                     finish(mapOf("error" to "准备投屏地址失败，请刷新直播间后重试"))
                 override fun notImplemented() = finish(mapOf("error" to "当前直播间暂不支持准备投屏地址"))
             })
+        return {
+            if (!finished) {
+                finished = true
+                mainHandler.removeCallbacks(timeout)
+                cancelPreparation()
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
