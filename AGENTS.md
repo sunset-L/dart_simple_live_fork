@@ -112,7 +112,7 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 ### 本用户的 Web 便携包交付约定
 - 本用户每次要求打包或交付 Web 便携版时，还须由 Codex 将最新完整 ZIP 复制一份到 `D:\本地分享\workspace`，保留构建脚本生成的原始文件名；交付时报告该副本路径和实际体积。复用已有 release ZIP 时同样执行复制，不重复构建。此操作与下述桌面解压、快捷方式更新一并执行，不修改产品代码或打包脚本。
 - 仅适用于本用户在 Codex 对话中要求打包 `dart_simple_live-dev` 的 Web 端：构建成功后，由 Codex 将最新完整 ZIP 解压到当前用户的 `桌面\工具`，更新桌面 `Simple Live Web.lnk`，目标为新版本的 `Simple Live Web.exe`，使用该 EXE 内置图标并设置正确工作目录。
-- 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具` 的交付目录名去掉末尾 UTC 时间戳，保留版本号及架构，例如 `simple-live-web-0.1.0-windows-x64`；完整 ZIP 文件名保持构建脚本原样。同版本重新打包沿用该固定路径，降低托盘显示设置因 EXE 路径变化而丢失的情况；版本号变化仍会改变路径，不保证 Windows 跨版本保留托盘位置。这只是 Codex 交付操作约定，不修改产品代码或打包脚本。
+- 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具` 的交付目录固定为 `simple-live-web-windows-x64`，不带版本号或 UTC 时间戳；升级版本和同版本重新打包均沿用该路径，桌面 `Simple Live Web.lnk` 的目标及工作目录同步指向该固定目录，减少 EXE 路径变化导致托盘图标收进隐藏区域的情况。完整 ZIP 文件名仍保留构建脚本生成的版本号与时间戳。这只是 Codex 交付操作约定，不修改产品代码或打包脚本；用户仅要求更新规则时，不重新解压或迁移现有目录。
 - 新版本解压和 release 快捷方式更新成功后，只删除 `桌面\工具` 下属于本项目的旧 release 解压目录，保留最新版；清理前必须核对绝对路径与目录身份，不影响其他工具。
 - 严禁删除或修改任何带 `dev` 的开发版快捷方式，尤其是 `Simple Live dev.lnk`；release 只替换 `Simple Live Web.lnk`。
 - 这是 Codex 对话中的交付操作约定，不得为此修改项目打包脚本或产品代码，也不要让其他人构建项目时自动执行这些个人操作。用户指定复用已有 release ZIP 时，不重复构建。
