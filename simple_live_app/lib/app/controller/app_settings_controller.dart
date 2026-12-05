@@ -6,6 +6,7 @@ import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
@@ -23,6 +24,7 @@ class AppSettingsController extends GetxController {
   var hideDouyuReplay = false.obs;
 
   void toggleDouyuReplayFilter() {
+    HapticFeedback.vibrate();
     hideDouyuReplay.value = !hideDouyuReplay.value;
     LocalStorageService.instance.setValue(
       LocalStorageService.kHideDouyuReplay,
