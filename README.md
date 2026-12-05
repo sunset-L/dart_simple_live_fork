@@ -85,6 +85,10 @@ Flutter（FVM）: `3.47.1`
 
 如果本项目存在侵犯您的合法权益的情况，请及时与开发者联系，开发者将会及时删除有关内容。
 
+## 最后再次感谢原作与友链
+[xiaoyaocz/dart_simple_live](https://github.com/xiaoyaocz/dart_simple_live)
+[LinuxDo](https://linux.do/)
+
 ## Star History
 
 <a href="https://www.star-history.com/?type=date&repos=sunset-L%2Fdart_simple_live_fork">
