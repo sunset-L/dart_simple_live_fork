@@ -234,24 +234,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             // 外部取流隔离普通播放的授权诊断状态，不复用本机已连接的 FLV。
             final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
             final originalStream = arguments['originalStream'] == true;
-            LivePlayQuality? castQuality = selectedQuality;
-            if (originalStream) {
-              for (final quality in qualites) {
-                if (quality.data is DouyuPlayData &&
-                    (quality.data as DouyuPlayData).rate == 0) {
-                  castQuality = quality;
-                  break;
-                }
-              }
-              if (castQuality == null ||
-                  castQuality.data is! DouyuPlayData ||
-                  (castQuality.data as DouyuPlayData).rate != 0) {
-                return {
-                  'error':
-                      '\u5f53\u524d\u6388\u6743\u4e0b\u6ca1\u6709\u53ef\u7528\u7684\u6597\u9c7c\u539f\u753b\u6863\uff0c\u8bf7\u91cd\u65b0\u9a8c\u8bc1\u767b\u5f55\u72b6\u6001\u5e76\u5237\u65b0\u753b\u8d28',
-                };
-              }
-            }
+            // 最高档沿用官方列表首项，rate=0 在部分房间仅为 1080P。
+            final castQuality =
+                originalStream ? qualites.first : selectedQuality;
             final account = DouyuAccountService.instance;
             if (originalStream) {
               authorizationRevision = account.authorizationRevision;
@@ -2730,14 +2715,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       final liveSite = selectedSite.liveSite;
       if (liveSite is DouyuSite) {
         final session = account.requireProjectionSession();
-        final qualities = [
-          ...qualites.where((item) =>
-              item.data is DouyuPlayData &&
-              (item.data as DouyuPlayData).rate == 0),
-          ...qualites.where((item) =>
-              item.data is DouyuPlayData &&
-              (item.data as DouyuPlayData).rate != 0),
-        ];
+        final qualities =
+            qualites.where((item) => item.data is DouyuPlayData).toList();
         if (qualities.isEmpty) {
           _showToast('当前没有可用的斗鱼直链画质，请刷新直播间');
           return;

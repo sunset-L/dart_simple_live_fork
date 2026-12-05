@@ -853,11 +853,11 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         var originalStream = true
         var originalToggle: NativePlayerSwitch? = null
         if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
-            box.addView(label("原画使用独立签发的 FLV 直链，需要接收设备支持 FLV。关闭后使用斗鱼提供的兼容画质。"))
+            box.addView(label("最高画质使用独立签发的 FLV 直链，需要接收设备支持 FLV。关闭后使用斗鱼提供的兼容画质。"))
             val toggle = NativePlayerSwitch(activity, style).apply { isChecked = true }
             originalToggle = toggle
             val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
-            row.addView(style.text("斗鱼原画（需要有效授权）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(style.text("斗鱼最高画质（需要有效授权）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(toggle)
             toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
             box.addView(row)

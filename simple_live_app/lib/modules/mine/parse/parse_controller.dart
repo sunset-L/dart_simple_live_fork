@@ -152,27 +152,17 @@ class ParseController extends GetxController {
             "\u8bfb\u53d6\u76f4\u94fe\u5931\u8d25\uff0c\u65e0\u6cd5\u8bfb\u53d6\u6e05\u6670\u5ea6");
         return;
       }
-      final orderedQualities = liveSite is DouyuSite
-          ? [
-              ...qualities.where((item) =>
-                  item.data is DouyuPlayData &&
-                  (item.data as DouyuPlayData).rate == 0),
-              ...qualities.where((item) =>
-                  item.data is! DouyuPlayData ||
-                  (item.data as DouyuPlayData).rate != 0),
-            ]
-          : qualities;
       final quality = await _chooseUrlValue<LivePlayQuality>(
           liveSite is DouyuSite
               ? "\u9009\u62e9\u6597\u9c7c\u76f4\u94fe\u753b\u8d28"
               : "\u9009\u62e9\u6e05\u6670\u5ea6",
-          orderedQualities,
+          qualities,
           (item) => item.quality,
           isCurrent,
-          subtitle: (item) => item.data is DouyuPlayData &&
-                  (item.data as DouyuPlayData).rate == 0
-              ? "\u539f\u753b\uff08\u6700\u9ad8\u6863\uff0c\u9700\u6709\u6548\u6388\u6743\uff09"
-              : null);
+          subtitle: (item) =>
+              liveSite is DouyuSite && identical(item, qualities.first)
+                  ? '最高画质（需有效授权）'
+                  : null);
       if (!isCurrent() || quality == null) return;
       _setUrlLoading(true);
       final LivePlayUrl playUrl = await scope
