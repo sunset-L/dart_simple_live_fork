@@ -36,7 +36,7 @@ class AccountPage extends GetView<AccountController> {
           const Padding(
             padding: AppStyle.edgeInsetsA12,
             child: Text(
-              "哔哩哔哩账号需要登录才能看高清晰度的直播。",
+              "B站与斗鱼登录获取更高画质，抖音登录可用搜索",
               textAlign: TextAlign.center,
             ),
           ),
