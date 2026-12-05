@@ -303,9 +303,26 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   void onNativePageOpenFailed(Object error) {}
 
+  Future<Map<String, dynamic>> resolveCastSources(
+      Map<String, dynamic> arguments) async {
+    if (_systemDisposed || !_ownsNativePage) {
+      return {'error': '直播间已关闭，请重新打开后投屏'};
+    }
+    final url = arguments['url'];
+    if (url is! String || url.isEmpty) {
+      return {'error': '当前没有可投屏的直播地址，请等待直播开始播放'};
+    }
+    return {
+      'urls': [url],
+      'requireHls': false,
+      'platform': '',
+    };
+  }
+
   void initSystem() async {
     _activeSession = _session;
     nativePlayer.onPageAction = onNativePageAction;
+    nativePlayer.onResolveCastSources = resolveCastSources;
     final s = AppSettingsController.instance;
     _nativeSettingsWorker = everAll([
       showDanmakuState,
@@ -344,6 +361,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     fullScreenTransitioning.value = false;
     if (!_ownsNativePage) return;
     nativePlayer.onPageAction = null;
+    nativePlayer.onResolveCastSources = null;
     try {
       _nativePageOpen = false;
       await nativePlayer.closePlayerPage();

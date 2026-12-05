@@ -206,18 +206,12 @@ class RemoteSyncWebDAVController extends BaseController {
       await bilibiliAccountJsonFile
           .writeAsString(jsonEncode(userBiliAccountCookieMap));
 
-      // douyu_account：斗鱼只认 dy_auth 一个值，与本地存储保持一致
-      var userDouyuAccountMap = {
-        'data': {'auth': DouyuAccountService.instance.auth}
-      };
-      final douyuAccountJsonFile =
-          File(join(profile.path, _userDouyuAccountJsonName));
-      await douyuAccountJsonFile.writeAsString(jsonEncode(userDouyuAccountMap));
       // settings
-      // 抖音账号独立存储，取消账号同步时不能被通用设置绕过。
+      // 账号独立同步，通用设置仅保留其他配置。
       var settingList = LocalStorageService.instance.settingsBox.toMap()
-        ..removeWhere(
-            (key, _) => DouyinAccountService.storageKeys.contains(key));
+        ..removeWhere((key, _) =>
+            DouyinAccountService.storageKeys.contains(key) ||
+            DouyuAccountService.storageKeys.contains(key));
       var dataSettingListMap = {'data': settingList};
       final settingJsonFile = File(join(profile.path, _userSettingsJsonName));
       await settingJsonFile.writeAsString(jsonEncode(dataSettingListMap));
@@ -228,11 +222,17 @@ class RemoteSyncWebDAVController extends BaseController {
         userHistoriesJsonFile,
         userBlockedWordJsonFile,
         bilibiliAccountJsonFile,
-        douyuAccountJsonFile,
         settingJsonFile,
       ]) {
         final bytes = await file.readAsBytes();
         archive.addFile(ArchiveFile(basename(file.path), bytes.length, bytes));
+      }
+      if (isSyncDouyuAccount.value) {
+        final bytes = utf8.encode(jsonEncode({
+          'data': DouyuAccountService.instance.exportAccount(),
+        }));
+        archive.addFile(
+            ArchiveFile(_userDouyuAccountJsonName, bytes.length, bytes));
       }
       if (isSyncDouyinAccount.value) {
         // 直接写入归档，不在备份工作目录额外留下完整登录凭据。
@@ -263,16 +263,27 @@ class RemoteSyncWebDAVController extends BaseController {
       });
       ArchiveFile? douyinFile;
       Map<String, dynamic>? legacyDouyin;
+      ArchiveFile? douyuFile;
+      Map<String, dynamic>? legacyDouyu;
       for (final file in archive) {
         if (!file.isFile) continue;
         if (file.name == _userDouyinAccountJsonName) {
           douyinFile = file;
           continue;
         }
-        if (isSyncDouyinAccount.value && file.name == _userSettingsJsonName) {
+        if (file.name == _userDouyuAccountJsonName) {
+          douyuFile = file;
+          continue;
+        }
+        if (file.name == _userSettingsJsonName) {
           final settings = _readArchiveData(file);
           if (settings is Map) {
-            legacyDouyin = DouyinAccountService.accountFromSettings(settings);
+            if (isSyncDouyinAccount.value) {
+              legacyDouyin = DouyinAccountService.accountFromSettings(settings);
+            }
+            if (isSyncDouyuAccount.value) {
+              legacyDouyu = DouyuAccountService.accountFromSettings(settings);
+            }
           }
         }
         await _recovery(file);
@@ -289,6 +300,18 @@ class RemoteSyncWebDAVController extends BaseController {
           disabled.addAll(await DouyinAccountService.instance
               .importAccount(Map<String, dynamic>.from(account)));
           Log.i('已恢复抖音账号');
+        }
+      }
+      if (isSyncDouyuAccount.value) {
+        final account =
+            douyuFile == null ? legacyDouyu : _readArchiveData(douyuFile);
+        if (account != null) {
+          if (account is! Map) {
+            throw const FormatException('斗鱼账号备份格式不正确');
+          }
+          await DouyuAccountService.instance
+              .importAccount(Map<String, dynamic>.from(account));
+          Log.i('已恢复斗鱼账号');
         }
       }
       DateTime recoverTime = DateTime.now();
@@ -317,7 +340,6 @@ class RemoteSyncWebDAVController extends BaseController {
         _userHistoriesJsonName,
         _userBlockedWordJsonName,
         _userBilibiliAccountJsonName,
-        _userDouyuAccountJsonName,
         _userSettingsJsonName,
       }.contains(file.name)) {
         return;
@@ -375,20 +397,14 @@ class RemoteSyncWebDAVController extends BaseController {
         } catch (e) {
           Log.e('同步哔哩哔哩账号失败：$e', StackTrace.current);
         }
-      } else if (file.name == _userDouyuAccountJsonName &&
-          isSyncDouyuAccount.value) {
-        try {
-          var auth = jsonData['auth'] ?? "";
-          DouyuAccountService.instance.setAuth(auth.toString());
-          Log.i('已同步斗鱼账号');
-        } catch (e) {
-          Log.e('同步斗鱼账号失败：$e', StackTrace.current);
-        }
       } else if (file.name == _userSettingsJsonName) {
         try {
           final box = LocalStorageService.instance.settingsBox;
           final settings = Map<dynamic, dynamic>.from(jsonData);
-          for (final key in DouyinAccountService.storageKeys) {
+          for (final key in {
+            ...DouyinAccountService.storageKeys,
+            ...DouyuAccountService.storageKeys,
+          }) {
             settings.remove(key);
             if (box.containsKey(key)) settings[key] = box.get(key);
           }

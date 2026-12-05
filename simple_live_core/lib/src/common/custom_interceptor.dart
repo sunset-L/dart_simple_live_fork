@@ -3,9 +3,15 @@ import 'package:dio/dio.dart';
 import 'core_log.dart';
 
 class CustomInterceptor extends Interceptor {
+  static const sensitiveRequestKey = 'simple_live_core.sensitiveRequest';
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     options.extra["ts"] = DateTime.now().millisecondsSinceEpoch;
+    if (options.extra[sensitiveRequestKey] == true) {
+      super.onRequest(options, handler);
+      return;
+    }
     if (CoreLog.requestLogType == RequestLogType.all) {
       CoreLog.i(
         '''[HTTP Request] [${options.method}]
@@ -23,6 +29,10 @@ Request Headers：${options.headers}''',
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    if (err.requestOptions.extra[sensitiveRequestKey] == true) {
+      super.onError(err, handler);
+      return;
+    }
     var time =
         DateTime.now().millisecondsSinceEpoch - err.requestOptions.extra["ts"];
     if (CoreLog.requestLogType == RequestLogType.all) {
@@ -49,6 +59,10 @@ Response Data：${err.response?.data}''', err.stackTrace);
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
+    if (response.requestOptions.extra[sensitiveRequestKey] == true) {
+      super.onResponse(response, handler);
+      return;
+    }
     var time = DateTime.now().millisecondsSinceEpoch -
         response.requestOptions.extra["ts"];
     if (CoreLog.requestLogType == RequestLogType.all) {

@@ -251,16 +251,16 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
   }
 
   @override
-  Future<LivePlayUrl> getPlayUrls(
-          {required LiveRoomDetail detail, required LivePlayQuality quality}) =>
-      getPlayUrlsByRoomId(roomId: detail.roomId, quality: quality);
+  Future<LivePlayUrl> getPlayUrls({
+    required LiveRoomDetail detail,
+    required LivePlayQuality quality,
+  }) => getPlayUrlsByRoomId(roomId: detail.roomId, quality: quality);
 
   @override
   Future<LivePlayUrl> getPlayUrlsByRoomId({
     required String roomId,
     required LivePlayQuality quality,
   }) async {
-    List<String> urls = [];
     var result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
       queryParameters: {
@@ -274,57 +274,7 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
       header: await getHeader(),
     );
 
-    // 接口在某些情况下不返回 playurl_info（房间未开播、或该清晰度无权播放），
-    // 原来这里直接下标取值，会抛「type 'Null' is not a subtype of type 'Map'」，
-    // 用户看到的就是一个莫名的报错弹窗。这里给出可读的错误。
-    final playUrlInfo = result["data"]?["playurl_info"];
-    if (playUrlInfo is! Map) {
-      throw CoreError("哔哩哔哩取流失败：该清晰度无法播放${_biliErrHint(result)}");
-    }
-    final streamList = playUrlInfo["playurl"]?["stream"];
-    if (streamList is! List) {
-      throw CoreError("哔哩哔哩取流失败：返回数据缺少 stream${_biliErrHint(result)}");
-    }
-
-    for (var streamItem in streamList) {
-      var formatList = streamItem["format"];
-      if (formatList is! List) {
-        continue;
-      }
-      for (var formatItem in formatList) {
-        var codecList = formatItem["codec"];
-        if (codecList is! List) {
-          continue;
-        }
-        for (var codecItem in codecList) {
-          var urlList = codecItem["url_info"];
-          if (urlList is! List) {
-            continue;
-          }
-          var baseUrl = codecItem["base_url"]?.toString() ?? "";
-          for (var urlItem in urlList) {
-            urls.add(
-              "${urlItem["host"]}$baseUrl${urlItem["extra"]}",
-            );
-          }
-        }
-      }
-    }
-
-    // 授权不足时接口会正常返回，但 url_info 是空的。
-    // 这种情况必须报错，否则上层会拿到空列表并当成「无地址」处理，
-    // 表现同样是「登录后反而播不了」。
-    if (urls.isEmpty) {
-      throw CoreError("哔哩哔哩取流失败：无可用地址（清晰度：${quality.quality}）");
-    }
-    // 普通 CDN 优先，组内保留接口原顺序，不改变签名地址或流格式。
-    // 旧比较器对同组地址也返回非零值，会打乱默认线路。
-    final uniqueUrls = urls.toSet();
-    bool isMcdn(String url) => Uri.parse(url).host.contains("mcdn");
-    urls = [
-      ...uniqueUrls.where((url) => !isMcdn(url)),
-      ...uniqueUrls.where(isMcdn),
-    ];
+    final urls = _parsePlayUrls(result, quality: quality);
     // 播放请求头必须带上登录 Cookie（以及设备指纹 buvid3/buvid4）。
     //
     // 这里原来只给了 referer 和 user-agent，没带 cookie，导致：
@@ -337,10 +287,115 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
     // 直接复用 [getHeader]：它已经处理好了两种登录态
     // （未登录带 buvid3/buvid4，登录额外带 SESSDATA），
     // 避免这里再维护一套同样的拼装逻辑而产生漂移。
-    return LivePlayUrl(
-      urls: urls,
-      headers: await getHeader(),
+    return LivePlayUrl(urls: urls, headers: await getHeader());
+  }
+
+  /// 获取供电视直接拉取的 AVC/TS HLS 候选，不改变普通播放的格式或画质。
+  ///
+  /// 这里只请求当前档位；CDN 是否能无请求头持续拉取由投屏接收前校验。
+  /// 不把账号 Cookie 或播放请求头交给电视。
+  Future<LivePlayUrl> getCastPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+  }) async {
+    final result = await HttpClient.instance.getJson(
+      "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
+      queryParameters: {
+        "room_id": roomId,
+        "protocol": "1",
+        "format": "1",
+        "codec": "0",
+        "platform": "web",
+        "qn": quality.data,
+      },
+      header: await getHeader(),
     );
+    return LivePlayUrl(
+      urls: _parsePlayUrls(result, quality: quality, forCast: true),
+    );
+  }
+
+  List<String> _parsePlayUrls(
+    Map result, {
+    required LivePlayQuality quality,
+    bool forCast = false,
+  }) {
+    List<String> urls = [];
+    final playUrlInfo = result["data"]?["playurl_info"];
+    if (playUrlInfo is! Map) {
+      throw CoreError("哔哩哔哩取流失败：该清晰度无法播放${_biliErrHint(result)}");
+    }
+    final playUrl = playUrlInfo["playurl"];
+    final streamList = playUrl?["stream"];
+    if (streamList is! List) {
+      throw CoreError("哔哩哔哩取流失败：返回数据缺少 stream${_biliErrHint(result)}");
+    }
+    final requestedQn = int.tryParse(quality.data.toString());
+    final otherQualities = <int>{};
+    bool qualityUnknown = false;
+    for (var streamItem in streamList) {
+      if (forCast && streamItem["protocol_name"] != "http_hls") continue;
+      var formatList = streamItem["format"];
+      if (formatList is! List) continue;
+      for (var formatItem in formatList) {
+        if (forCast && formatItem["format_name"] != "ts") continue;
+        var codecList = formatItem["codec"];
+        if (codecList is! List) continue;
+        for (var codecItem in codecList) {
+          if (forCast) {
+            if (codecItem["codec_name"] != "avc") continue;
+            final actualQn = int.tryParse(codecItem["current_qn"].toString());
+            if (requestedQn == null || actualQn == null) {
+              qualityUnknown = true;
+              continue;
+            }
+            if (actualQn != requestedQn) {
+              otherQualities.add(actualQn);
+              continue;
+            }
+          }
+          var urlList = codecItem["url_info"];
+          if (urlList is! List) continue;
+          var baseUrl = codecItem["base_url"]?.toString() ?? "";
+          for (var urlItem in urlList) {
+            urls.add("${urlItem["host"]}$baseUrl${urlItem["extra"]}");
+          }
+        }
+      }
+    }
+    if (urls.isEmpty) {
+      if (forCast && otherQualities.isNotEmpty) {
+        final descriptions = <int, String>{};
+        final qnDescriptions = playUrl?["g_qn_desc"];
+        if (qnDescriptions is List) {
+          for (final item in qnDescriptions) {
+            final qn = int.tryParse(item["qn"].toString());
+            if (qn != null) descriptions[qn] = item["desc"].toString();
+          }
+        }
+        final actual = otherQualities
+            .map((qn) => descriptions[qn] ?? "档位 $qn")
+            .join("、");
+        throw CoreError(
+          "当前选择${quality.quality}，哔哩哔哩投屏接口仅返回$actual，未自动更改画质，请手动选择后重试",
+        );
+      }
+      if (forCast && qualityUnknown) {
+        throw CoreError("无法确认哔哩哔哩投屏源的实际画质，请稍后重试");
+      }
+      throw CoreError(
+        forCast
+            ? "哔哩哔哩当前画质没有可用的 AVC/TS HLS 投屏地址，请手动选择画质后重试"
+            : "哔哩哔哩取流失败：无可用地址（清晰度：${quality.quality}）",
+      );
+    }
+    // 普通 CDN 优先，组内保留接口顺序，不改变签名地址。
+    final uniqueUrls = urls.toSet();
+    bool isMcdn(String url) => Uri.parse(url).host.contains("mcdn");
+    return [
+      ...uniqueUrls.where((url) => !isMcdn(url)),
+      ...uniqueUrls.where(isMcdn),
+    ];
   }
 
   @override

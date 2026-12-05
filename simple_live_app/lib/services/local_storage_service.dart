@@ -166,8 +166,9 @@ class LocalStorageService extends GetxService {
   static const String kDouyinSearchAuthEnabled = "DouyinSearchAuthEnabled";
   static const String kDouyinDanmakuAuthEnabled = "DouyinDanmakuAuthEnabled";
 
-  /// 斗鱼 dy_auth（登录票据，用于取原画 + 不过期地址）
+  /// 斗鱼普通播放登录票据 dy_auth。
   static const String kDouyuAuth = "DouyuAuth";
+  static const String kDouyuAuthorization = "DouyuAuthorization";
 
   ///主题色
   static const String kStyleColor = "kStyleColor";

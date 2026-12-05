@@ -363,25 +363,22 @@ class SyncService extends GetxService {
   }
 
   /// 同步斗鱼账号
-  ///
-  /// 只同步 `dy_auth` 一个值：斗鱼取流只认它，
-  /// 保存整串 Cookie 既没必要，也扩大了泄露面。
   Future<shelf.Response> _syncDouyuAccountRequest(shelf.Request request) async {
     try {
-      var body = await request.readAsString();
-      Log.d('_syncDouyuAccountRequest: $body');
-      var jsonBody = json.decode(body);
-      var auth = jsonBody['auth'] ?? "";
-      DouyuAccountService.instance.setAuth(auth.toString());
+      final data = json.decode(await request.readAsString());
+      if (data is! Map<String, dynamic>) {
+        throw const FormatException('斗鱼账号同步数据格式不正确');
+      }
+      await DouyuAccountService.instance.importAccount(data);
       SmartDialog.showToast('已同步斗鱼账号');
       return toJsonResponse({
         'status': true,
         'message': 'success',
       });
-    } catch (e) {
+    } catch (_) {
       return toJsonResponse({
         'status': false,
-        'message': e.toString(),
+        'message': '同步斗鱼账号失败，请检查授权数据',
       });
     }
   }

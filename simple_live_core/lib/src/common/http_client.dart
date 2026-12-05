@@ -126,6 +126,7 @@ class HttpClient {
     Map<String, dynamic>? queryParameters,
     Map<String, dynamic>? header,
     CancelToken? cancel,
+    bool sensitive = false,
   }) async {
     try {
       queryParameters ??= {};
@@ -137,11 +138,18 @@ class HttpClient {
           responseType: ResponseType.json,
           headers: header,
           receiveDataWhenStatusError: true,
+          extra: {CustomInterceptor.sensitiveRequestKey: sensitive},
         ),
         cancelToken: cancel ?? LiveRequestScope.currentCancelToken,
       );
       return result.data;
     } catch (e) {
+      if (sensitive) {
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          throw CoreError('请求已取消');
+        }
+        throw CoreError('取流请求失败，请稍后重试');
+      }
       throw _toCoreError(e, "发送GET请求失败");
     }
   }

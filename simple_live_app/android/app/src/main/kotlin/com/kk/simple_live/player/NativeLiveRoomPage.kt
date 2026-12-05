@@ -89,6 +89,8 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private var roomPager: NativePlayerPager? = null
     private var followRefresh: NativePlayerRefresh? = null
     private val logoBitmaps = mutableMapOf<String, Bitmap>()
+    private var cancelCastDiscovery: (() -> Unit)? = null
+    private var cancelCastRequest: (() -> Unit)? = null
     private var disposed = false
     private var safeLeft = 0; private var safeTop = 0; private var safeRight = 0; private var safeBottom = 0
 
@@ -209,7 +211,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             "primaryContainerColor", "onPrimaryContainerColor", "errorColor")
         data = values
         if (themeChanged) style = NativePlayerStyle(activity, data)
-        if (changedRoom) { chat.clear(); unreadChat.clear(); positions.clear(); autoScroll = true }
+        if (changedRoom) {
+            if (sheet?.tag in listOf("directLinkQuality", "cast")) clearSheet()
+            chat.clear(); unreadChat.clear(); positions.clear(); autoScroll = true
+        }
         if (themeChanged) {
             setBackgroundColor(style.background); header.setBackgroundColor(style.background); profile.setBackgroundColor(style.surface)
             title.setTextColor(style.foreground); user.setTextColor(style.foreground); popularity.setTextColor(style.foreground)
@@ -596,6 +601,8 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         addView(popup, LayoutParams(-1, -1)); requestLayout(); popup.enter(); return popup
     }
     private fun clearSheet() {
+        cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
+        cancelCastRequest?.invoke(); cancelCastRequest = null
         durationDialog?.dismiss(); durationDialog = null
         sheetRefresh = null; sheetSelectionRefresh = null; sheetItemsRefresh = null; roomPager?.dispose(); roomPager = null; sheet?.dispose(); sheet = null
         val result = sheetResult; sheetResult = null; result?.success(null)
@@ -611,6 +618,22 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     fun showDialog(kind: String, values: Map<*, *>, result: MethodChannel.Result) {
         when (kind) {
             "playbackInfo" -> { showPlaybackInfo(values); result.success(null) }
+            "directLinkQuality" -> {
+                val labels = (values["items"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                val popup = beginSheet("获取斗鱼播放直链", side = false,
+                    heightPx = (dp(56 + 48 * labels.size.coerceIn(1, 5)) + safeBottom).coerceAtMost((height * .85).toInt()))
+                popup.tag = kind
+                sheetResult = result
+                val options = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                labels.forEachIndexed { index, label ->
+                    options.addView(action("copy", label) { answer(index) }, LinearLayout.LayoutParams(-1, dp(48)))
+                }
+                popup.panel.addView(ScrollView(activity).apply { addView(options) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+            "dismissDirectLinkQuality" -> {
+                if (sheet?.tag == "directLinkQuality") clearSheet()
+                result.success(null)
+            }
             "rooms" -> { showRooms(values["side"]?.toString()); result.success(null) }
             "autoExit" -> showAutoExitPrompt(result)
             "autoExitSettings" -> showAutoExitSettings(values, result)
@@ -759,7 +782,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         popup.panel.addView(ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     fun showPanel(kind: String) { when (kind) {
-        "rooms" -> showRooms(); "more" -> showMore()
+        "rooms" -> showRooms(); "more" -> showMore(); "cast" -> showCast()
         "quality" -> choose("切换清晰度", (data["qualities"] as? List<*>)?.map { it.toString() } ?: emptyList(), (data["qualityIndex"] as? Number)?.toInt() ?: -1, selectionKey = "qualityIndex") { onAction("quality", it) }
         "line" -> choose("切换线路", lineLabels(), (data["lineIndex"] as? Number)?.toInt() ?: -1, selectionKey = "lineIndex", itemsProvider = ::lineLabels) { onAction("line", it) }
         "metrics" -> video.showMetrics()
@@ -784,10 +807,8 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         field("播放器", "Android native (ExoPlayer)")
         val url = values["url"]?.toString().orEmpty()
         field("播放地址", url.ifEmpty { "暂无（尚未取流）" }, selectable = url.isNotEmpty())
-        if (url.isNotEmpty()) box.addView(action("copy", "复制播放地址") {
-            val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("播放地址", url))
-            android.widget.Toast.makeText(activity, "播放地址已复制", android.widget.Toast.LENGTH_SHORT).show()
+        if (url.isNotEmpty()) box.addView(action("copy", "获取播放直链") {
+            onAction("copyStream", null)
         }, LinearLayout.LayoutParams(-1, dp(48)))
         popup.panel.addView(ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false; addView(box)
@@ -816,9 +837,105 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))
         popup.panel.addView(ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
+    private fun showCast() {
+        val manager = NativePlayerManager.instance
+        val controller = manager.casting() ?: return
+        val popup = beginSheet("投屏", side = false, heightPx = ((height - safeTop) * .72).toInt())
+        popup.tag = "cast"
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        fun label(text: String) = style.text(text, 14f, style.secondary).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        box.addView(label("请将手机和电视连接到同一局域网，并开启电视的 DLNA 投屏功能。"))
+        val status = label("正在搜索电视…")
+        box.addView(status)
+        box.addView(label("电视直接拉取直播流，出画后可锁屏或关闭 App，停止播放请在电视上操作。"))
+        var originalStream = true
+        var originalToggle: NativePlayerSwitch? = null
+        if (data["roomKey"]?.toString()?.startsWith("douyu_") == true) {
+            box.addView(label("最高画质使用独立签发的 FLV 直链，需要接收设备支持 FLV。关闭后使用斗鱼提供的兼容画质。"))
+            val toggle = NativePlayerSwitch(activity, style).apply { isChecked = true }
+            originalToggle = toggle
+            val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+            row.addView(style.text("斗鱼最高画质（需要有效授权）", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(toggle)
+            toggle.setOnCheckedChangeListener { _, checked -> originalStream = checked }
+            box.addView(row)
+        }
+        val devices = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val actions = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(actions); box.addView(style.line()); box.addView(devices)
+        popup.panel.addView(ScrollView(activity).apply { addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        var busy = false
+        val deviceButtons = ArrayList<View>()
+        lateinit var scan: () -> Unit
+        fun updateButtons() {
+            originalToggle?.isEnabled = !busy
+            originalToggle?.alpha = if (busy) .5f else 1f
+            deviceButtons.forEach { it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f }
+        }
+        actions.addView(action("refresh", "重新搜索") { if (!busy) scan() }, LinearLayout.LayoutParams(-1, dp(48)))
+        scan = {
+            cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
+            devices.removeAllViews(); deviceButtons.clear()
+            status.text = "正在搜索电视…"
+            var count = 0
+            try {
+                cancelCastDiscovery = controller.discover({ device ->
+                    if (!disposed && sheet === popup) {
+                        count++
+                        val button = action("cast", "${device.name} · ${device.address.hostAddress}") {
+                            if (controller.isConnecting) {
+                                status.text = "正在向电视发送播放指令，请稍后重试"
+                            } else if (!busy) {
+                                val source = manager.castSource(data["title"]?.toString() ?: "Simple Live 直播")
+                                if (source == null) {
+                                    status.text = "尚未取得直播地址，请等待直播开始播放后重试"
+                                } else {
+                                    busy = true; status.text = "正在准备并检查投屏地址…"; updateButtons()
+                                    cancelCastDiscovery?.invoke(); cancelCastDiscovery = null
+                                    val roomKey = data["roomKey"]?.toString().orEmpty()
+                                    manager.resolveCastSources(source, roomKey, originalStream) { prepared ->
+                                        if (disposed || sheet !== popup) return@resolveCastSources
+                                        val error = prepared["error"] as? String
+                                        val urls = (prepared["urls"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                                        if (error != null || urls.isEmpty()) {
+                                            busy = false; status.text = error ?: "未取得可用的投屏地址"; updateButtons()
+                                        } else {
+                                            status.text = if (prepared["requireHls"] == true)
+                                                "正在检查直播分片并连接 ${device.name}…" else "正在连接 ${device.name}…"
+                                            cancelCastRequest = controller.cast(device, source, urls,
+                                                prepared["requireHls"] == true, prepared["platform"]?.toString().orEmpty(),
+                                                { manager.castSource(source.title)?.url == source.url }) { castError ->
+                                                if (!disposed && sheet === popup) {
+                                                    cancelCastRequest = null
+                                                    busy = false
+                                                    status.text = castError ?: "已向 ${device.name} 发送播放指令，请在电视确认画面。出画后可关闭 App，停止播放请操作电视。"
+                                                    updateButtons()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        devices.addView(button, LinearLayout.LayoutParams(-1, dp(52)))
+                        deviceButtons.add(button); updateButtons()
+                    }
+                }, { error ->
+                    if (!disposed && sheet === popup && !busy) {
+                        status.text = error ?: if (count == 0) "未找到电视，请开启电视投屏功能，确认处于同一局域网后重新搜索" else "找到 $count 台设备，请选择电视"
+                    }
+                })
+            } catch (_: Exception) { status.text = "无法搜索设备，请检查网络及局域网权限后重试" }
+        }
+        box.addView(label("接收设备需要支持所选直播格式，地址到期后请重新投屏。"))
+        scan()
+    }
+
     private fun showMore() {
         val entries = mutableListOf(Triple("quality", "清晰度", "quality"), Triple("aspect", "画面尺寸", "playerSettings"))
-        entries.addAll(listOf(Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "分享直播间", "share"), Triple("link", "复制链接", "copyRoom"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
+        entries.addAll(listOf(Triple("cast", "投屏", "cast"), Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "分享直播间", "share"), Triple("link", "复制链接", "copyRoom"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
         val columns = ((minOf(width, dp(600)) - dp(16)) / dp(76)).coerceAtLeast(2); val rows = (entries.size + columns - 1) / columns
         val popup = beginSheet("更多操作", side = false, heightPx = dp(56 + rows * 84 + 16) + safeBottom)
         val grid = GridLayout(activity).apply { columnCount = columns; setPadding(dp(8), 0, dp(8), dp(8)) }
@@ -826,7 +943,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             val cell = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
             cell.addView(ImageView(activity).apply { setPadding(dp(12), dp(12), dp(12), dp(12)); setImageDrawable(NativeIcons.drawable(icon, style.foreground)); background = NativeIcons.background(0x199E9E9E, dp(12).toFloat()) }, LinearLayout.LayoutParams(dp(42), dp(42)))
             cell.addView(style.text(label, 12f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, dp(28)))
-            style.click(cell) { popup.dismiss(); postDelayed({ if (disposed || sheet != null) return@postDelayed; if (key in listOf("quality", "playerSettings", "metrics")) showPanel(key) else onAction(key, null) }, 210) }
+            style.click(cell) { popup.dismiss(); postDelayed({ if (disposed || sheet != null) return@postDelayed; if (key in listOf("quality", "playerSettings", "metrics", "cast")) showPanel(key) else onAction(key, null) }, 210) }
             grid.addView(cell, GridLayout.LayoutParams().apply { width = 0; height = dp(84); columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) })
         }; popup.panel.addView(grid)
     }

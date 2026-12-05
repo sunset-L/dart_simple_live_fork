@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/core_log.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
+import 'package:simple_live_core/src/common/live_request_scope.dart';
 import 'package:simple_live_core/src/danmaku/douyu_danmaku.dart';
 import 'package:simple_live_core/src/interface/live_danmaku.dart';
 import 'package:simple_live_core/src/interface/live_site.dart';
+import 'package:simple_live_core/src/model/douyu_projection_session.dart';
 import 'package:simple_live_core/src/model/live_anchor_item.dart';
 import 'package:simple_live_core/src/model/live_category.dart';
 import 'package:simple_live_core/src/model/live_message.dart';
@@ -302,6 +305,240 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     }
 
     return LivePlayUrl(urls: urls);
+  }
+
+  /// 获取手机网页提供的原生 HLS，不复用本地播放器的地址或旧签名。
+  ///
+  /// 此接口不接受所选画质；手机网页目前可能固定返回约 2M 的流，
+  /// 不能将其视为用户所选画质，也不据此修改普通播放的降档判断。
+  /// Cookie 仅用于官方 API 请求，返回地址不附带播放器请求头。
+  Future<LivePlayUrl> getHlsPlayUrlsByRoomId({required String roomId}) async {
+    final args = await _getFreshPlaySign(roomId);
+    final headers = <String, dynamic>{
+      ..._playHeaders(roomId),
+      'referer': 'https://m.douyu.com/$roomId',
+      'user-agent':
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36',
+    };
+    dynamic result;
+    try {
+      result = await HttpClient.instance.postJson(
+        'https://m.douyu.com/hgapi/livenc/room/getStreamUrl',
+        data: '$args&ver=Douyu_22011191&rid=$roomId&rate=-1',
+        header: headers,
+        formUrlEncoded: true,
+      );
+    } catch (_) {
+      // 不向调用者传播响应正文、签名参数或登录票据。
+      throw CoreError('斗鱼 HLS 取流失败，请稍后重试');
+    }
+    if (result is! Map || result['error']?.toString() != '0') {
+      throw CoreError('斗鱼 HLS 取流失败，请稍后重试');
+    }
+    final data = result['data'];
+    if (data is! Map || data['pass']?.toString() != '0') {
+      throw CoreError('斗鱼当前直播无法获取可用 HLS 地址');
+    }
+    final value = data['url'];
+    if (value is! String || value.isEmpty) {
+      throw CoreError('斗鱼未返回可用 HLS 地址');
+    }
+    final uri = Uri.tryParse(value);
+    if (RegExp(r'[\x00-\x20\x7f\\]').hasMatch(value) ||
+        uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasFragment ||
+        !uri.path.toLowerCase().endsWith('.m3u8')) {
+      throw CoreError('斗鱼返回的 HLS 地址无效');
+    }
+    return LivePlayUrl(urls: [value]);
+  }
+
+  /// 用完整账号会话向官方投屏接口重新签名取流。
+  ///
+  /// 会话仅参与 API 签名，返回的 CDN 地址可直接交给投屏接收端。
+  /// 请求原画时同时检查响应档位和流名，拒绝静默降档。
+  Future<LivePlayUrl> getProjectionPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+    required DouyuProjectionSession session,
+    LiveRequestScope? scope,
+  }) {
+    if (roomId.isEmpty || RegExp(r'[^0-9]').hasMatch(roomId)) {
+      throw CoreError('斗鱼房间号必须为纯数字');
+    }
+    final qualityData = quality.data;
+    if (qualityData is! DouyuPlayData || qualityData.rate < 0) {
+      throw CoreError('当前画质无法用于斗鱼投屏');
+    }
+    final issue = session.validationIssue;
+    if (issue != null) {
+      throw CoreError(issue);
+    }
+    Future<LivePlayUrl> request() =>
+        _getProjectionPlayUrls(roomId, qualityData.rate, session);
+    return scope == null ? request() : scope.run(request);
+  }
+
+  Future<LivePlayUrl> _getProjectionPlayUrls(
+    String roomId,
+    int rate,
+    DouyuProjectionSession session,
+  ) async {
+    final query = <String, String>{
+      'rid': roomId,
+      'channel': 'projection',
+      'cdn': 'unkown',
+      'rate': '$rate',
+      'net_type': '4G',
+      'iar': '0',
+      'is_dytv': '0',
+      'uid': session.uid,
+      'token': session.token,
+      'phone-model': 'Android',
+      'client_sys': 'android',
+    };
+    final time = '${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
+    const aid = 'android1';
+    final signParameters = <String, String>{...query, 'aid': aid, 'time': time};
+    final keys = signParameters.keys.toList()..sort();
+    final signQuery = keys
+        .map((key) => '$key=${signParameters[key]}')
+        .join('&');
+    final auth = md5
+        .convert(
+          utf8.encode(
+            'lapi/live/projection/stream?${signQuery}vq47Hd9JUgfDCytC',
+          ),
+        )
+        .toString();
+    final result = await HttpClient.instance.getJson(
+      'https://playclient.douyucdn.cn/lapi/live/projection/stream',
+      queryParameters: query,
+      header: {
+        'channel': '94',
+        'User-Agent': 'okhttp/3.14.9',
+        'aid': aid,
+        'time': time,
+        'auth': auth,
+        'User-Device':
+            'MTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE1MTF8djguMi42LjA=',
+      },
+      sensitive: true,
+    );
+    if (result is! Map || result['error']?.toString() != '0') {
+      throw CoreError('斗鱼投屏取流失败，请检查登录授权或稍后重试');
+    }
+    final data = result['data'];
+    if (data is! Map) {
+      throw CoreError('斗鱼未返回可用投屏地址');
+    }
+    if (data['rate']?.toString() != '$rate') {
+      throw CoreError('斗鱼投屏接口未返回所选画质，请重新授权或选择其他画质');
+    }
+    var value = data['mixed_url'];
+    if (value is! String || value.isEmpty) {
+      final baseUrl = data['rtmp_url'];
+      final stream = data['rtmp_live'];
+      if (baseUrl is! String ||
+          baseUrl.isEmpty ||
+          stream is! String ||
+          stream.isEmpty) {
+        throw CoreError('斗鱼未返回可用投屏地址');
+      }
+      value = '$baseUrl/$stream';
+    }
+    final url = HtmlUnescape().convert(value);
+    final uri = Uri.tryParse(url);
+    if (RegExp(r'[\x00-\x20\x7f\\]').hasMatch(url) ||
+        uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasFragment ||
+        !uri.path.toLowerCase().endsWith('.flv')) {
+      throw CoreError('斗鱼返回的投屏地址无效');
+    }
+    String fileName;
+    try {
+      fileName = Uri.decodeComponent(uri.path.split('/').last);
+    } on FormatException {
+      throw CoreError('斗鱼返回的投屏地址无效');
+    }
+    if (rate == 0 &&
+        RegExp(r'_\d+\.flv$', caseSensitive: false).hasMatch(fileName)) {
+      throw CoreError('斗鱼投屏接口下发了较低画质，请重新登录授权');
+    }
+    return LivePlayUrl(urls: [url]);
+  }
+
+  /// 为投屏单独获取一条新鲜 FLV，保留当前画质和 CDN 优先顺序。
+  ///
+  /// 首条非空地址立即返回，不预读媒体，也不等待其余 CDN。
+  /// 调用方应使用隔离实例并检查降档状态；本方法不自动撤掉 Cookie。
+  Future<LivePlayUrl> getCastFlvPlayUrlsByRoomId({
+    required String roomId,
+    required LivePlayQuality quality,
+  }) async {
+    lastAuthRejected = false;
+    lastQualityDowngraded = false;
+    lastDowngradeLabel = '';
+    final data = quality.data;
+    if (data is! DouyuPlayData || data.cdns.isEmpty) {
+      throw CoreError('当前画质没有可用的斗鱼 FLV 线路');
+    }
+    final args = await _getFreshPlaySign(roomId);
+    for (final cdn in data.cdns) {
+      final url = await getPlayUrl(roomId, args, data.rate, cdn);
+      if (url.isNotEmpty) {
+        _checkDowngraded(url, data.rate);
+        return LivePlayUrl(urls: [url]);
+      }
+    }
+    throw CoreError('斗鱼 FLV 取流失败，请稍后重试');
+  }
+
+  /// 独立取流必须重新获取签名脚本，不能沿用 detail.data 的旧签名。
+  Future<String> _getFreshPlaySign(String roomId) async {
+    if (roomId.isEmpty || RegExp(r'[^0-9]').hasMatch(roomId)) {
+      throw CoreError('斗鱼房间号必须为纯数字');
+    }
+    dynamic result;
+    try {
+      final response = await HttpClient.instance.getText(
+        'https://www.douyu.com/swf_api/homeH5Enc',
+        queryParameters: {'rids': roomId},
+        header: _playHeaders(roomId),
+      );
+      result = json.decode(response);
+    } catch (_) {
+      throw CoreError('斗鱼签名脚本获取失败，请稍后重试');
+    }
+    if (result is! Map || result['error']?.toString() != '0') {
+      throw CoreError('斗鱼签名脚本获取失败，请稍后重试');
+    }
+    final data = result['data'];
+    final enc = data is Map ? data['room$roomId'] : null;
+    if (enc is! String || enc.trim().isEmpty) {
+      throw CoreError('斗鱼未返回可用签名脚本');
+    }
+    String args;
+    try {
+      args = DouyuSign.getSign(enc, roomId);
+    } catch (_) {
+      throw CoreError('斗鱼取流签名失败，请稍后重试');
+    }
+    if (args.trim().isEmpty) {
+      throw CoreError('斗鱼未生成可用取流签名');
+    }
+    return args;
   }
 
   Future<List<String>> _fetchUrls(

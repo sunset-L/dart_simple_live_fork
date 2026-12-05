@@ -198,7 +198,7 @@ class AccountController extends GetxController {
               ListTile(
                 leading: const Icon(Icons.refresh),
                 title: const Text("重新授权"),
-                subtitle: const Text("当前授权可能已失效时使用"),
+                subtitle: const Text("补全或更新原画直链授权"),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
                   Get.back();
@@ -207,7 +207,7 @@ class AccountController extends GetxController {
               ),
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
-                title: const Text("手动填写 dy_auth"),
+                title: const Text("手动填写 Cookie"),
                 subtitle: const Text("从浏览器 DevTools 复制"),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
@@ -225,8 +225,12 @@ class AccountController extends GetxController {
                   var result =
                       await Utils.showAlertDialog("确定要退出斗鱼账号吗？", title: "退出登录");
                   if (result) {
-                    DouyuAccountService.instance.clearAuth();
-                    SmartDialog.showToast("已清除斗鱼授权，画质与地址有效期将恢复默认");
+                    try {
+                      await DouyuAccountService.instance.clearAuth();
+                      SmartDialog.showToast("已清除斗鱼授权");
+                    } catch (_) {
+                      SmartDialog.showToast("清除斗鱼授权失败，请重试");
+                    }
                   }
                 },
               ),
@@ -244,7 +248,7 @@ class AccountController extends GetxController {
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: Text(
-                  "登录后可看原画，且播放地址不再 5 分钟过期。授权仅保存在本机。",
+                  "登录授权后，可获取用于投屏的原画独立直链。",
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
               ),
@@ -260,7 +264,7 @@ class AccountController extends GetxController {
               ),
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
-                title: const Text("手动填写 dy_auth"),
+                title: const Text("手动填写 Cookie"),
                 subtitle: const Text("已从浏览器 DevTools 拿到 Cookie 时使用"),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
@@ -279,19 +283,20 @@ class AccountController extends GetxController {
     Get.toNamed(RoutePath.kDouyuWebLogin);
   }
 
-  /// 手动填写 dy_auth
+  /// 手动填写完整 Cookie，也兼容旧版 dy_auth 票据。
   ///
   /// 保留这个入口是因为网页登录在部分机型上可能碰到 WebView 兼容问题，
   /// 手动粘贴是最后的可行路径。
-  /// 输入框允许粘贴整行 Cookie，会自动抽出 `dy_auth` 的值。
+  /// 整行 Cookie 同时保存普通播放票据和独立直链授权字段。
   Future<void> doDouyuAuthInput({String? initialValue}) async {
     final service = DouyuAccountService.instance;
+    final originalInput = initialValue ?? service.manualCookieInput;
     final textController = TextEditingController(
-      text: initialValue ?? service.auth,
+      text: originalInput,
     );
     final input = await Get.dialog<String>(
       AlertDialog(
-        title: const Text("填写 dy_auth"),
+        title: const Text("填写斗鱼 Cookie"),
         content: Padding(
           padding: const EdgeInsets.only(top: 12),
           child: TextField(
@@ -302,7 +307,7 @@ class AccountController extends GetxController {
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               contentPadding: const EdgeInsets.all(12),
-              hintText: "粘贴 dy_auth 的值，或整行 Cookie",
+              hintText: "粘贴完整 Cookie 以获取独立直链，也可填写旧版 dy_auth",
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -313,7 +318,7 @@ class AccountController extends GetxController {
                       await Clipboard.setData(
                         ClipboardData(text: textController.text),
                       );
-                      SmartDialog.showToast("已复制 dy_auth");
+                      SmartDialog.showToast("已复制授权内容");
                     },
                     icon: const Icon(Icons.copy),
                   ),
@@ -343,13 +348,24 @@ class AccountController extends GetxController {
     if (input == null || input.trim().isEmpty) {
       return;
     }
+    if (initialValue == null && input == originalInput) {
+      SmartDialog.showToast("授权内容未更改");
+      return;
+    }
     final value = DouyuAccountService.parseAuth(input);
     if (value.isEmpty) {
       SmartDialog.showToast("未识别到 dy_auth，请检查输入内容");
       return;
     }
-    service.setAuth(value);
-    SmartDialog.showToast("斗鱼授权已保存");
+    try {
+      await service.setAuth(input);
+    } catch (_) {
+      SmartDialog.showToast("斗鱼授权保存失败，请检查 Cookie 后重试");
+      return;
+    }
+    SmartDialog.showToast(service.hasProjectionAuthorization.value
+        ? "斗鱼原画直链授权已保存"
+        : "已保存播放票据，获取独立直链还需完整 Cookie 或重新网页登录");
     // 保存后异步校验一次，结果体现在账号页副标题上（不阻塞操作）
     service.verify().then((verdict) {
       if (verdict == false) {

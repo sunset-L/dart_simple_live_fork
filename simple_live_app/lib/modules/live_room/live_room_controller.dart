@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:share_plus/share_plus.dart';
@@ -172,6 +173,120 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   bool _nativeHistoryRefreshing = false;
   // 即使开始/结束状态被合并、列表内容相同，也必须通知原生控件结束刷新。
   int _nativeRoomRefreshRevision = 0;
+
+  @override
+  Future<Map<String, dynamic>> resolveCastSources(
+      Map<String, dynamic> arguments) async {
+    final fallback = await super.resolveCastSources(arguments);
+    if (fallback.containsKey('error')) return fallback;
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final expectedRoomKey = '${site.id}_$roomId';
+    final expectedUrl = arguments['url'] as String;
+    final selectedQualityIndex = currentQuality;
+    final selectedQuality =
+        selectedQualityIndex >= 0 && selectedQualityIndex < qualites.length
+            ? qualites[selectedQualityIndex]
+            : null;
+    final roomDetail = detail.value;
+    final liveSite = site.liveSite;
+    int? authorizationRevision;
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        !_disposed &&
+        !isPlayerHandedOver &&
+        revision == _sourceRevision &&
+        expectedRoomKey == '${site.id}_$roomId' &&
+        arguments['roomKey'] == expectedRoomKey &&
+        selectedQualityIndex == currentQuality &&
+        (selectedQuality == null ||
+            (selectedQualityIndex < qualites.length &&
+                identical(qualites[selectedQualityIndex], selectedQuality))) &&
+        (authorizationRevision == null ||
+            authorizationRevision ==
+                DouyuAccountService.instance.authorizationRevision);
+    const changed = {'error': '直播间、画质或线路已变化，请重新打开投屏'};
+    final scope = LiveRequestScope();
+    try {
+      // 整个 Dart 解析阶段限时，避免串行 CDN 请求超过原生的 25 秒等待。
+      return await scope.run(() async {
+        if (!isCurrent() ||
+            await nativePlayer.getCurrentUrl() != expectedUrl ||
+            !isCurrent()) {
+          return changed;
+        }
+        Map<String, dynamic> result = fallback;
+        if (liveSite is BiliBiliSite || liveSite is DouyuSite) {
+          if (selectedQuality == null || roomDetail == null) {
+            return {'error': '当前画质尚未确认，请等待播放后重试投屏'};
+          }
+          if (liveSite is BiliBiliSite) {
+            final sources = await liveSite.getCastPlayUrlsByRoomId(
+              roomId: roomDetail.roomId,
+              quality: selectedQuality,
+            );
+            result = {
+              'urls': sources.urls,
+              'requireHls': true,
+              'platform': 'bilibili',
+            };
+          } else if (liveSite is DouyuSite) {
+            // 外部取流隔离普通播放的授权诊断状态，不复用本机已连接的 FLV。
+            final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
+            final originalStream = arguments['originalStream'] == true;
+            // 最高档沿用官方列表首项，rate=0 在部分房间仅为 1080P。
+            final castQuality =
+                originalStream ? qualites.first : selectedQuality;
+            final account = DouyuAccountService.instance;
+            if (originalStream) {
+              authorizationRevision = account.authorizationRevision;
+            }
+            final sources = originalStream
+                ? await castSite.getProjectionPlayUrlsByRoomId(
+                    roomId: roomDetail.roomId,
+                    quality: castQuality,
+                    session: account.requireProjectionSession(),
+                  )
+                : await castSite.getHlsPlayUrlsByRoomId(
+                    roomId: roomDetail.roomId,
+                  );
+            if (originalStream &&
+                authorizationRevision != account.authorizationRevision) {
+              return {'error': '斗鱼账号授权已变化，请重新投屏'};
+            }
+            result = {
+              'urls': sources.urls,
+              'requireHls': !originalStream,
+              'platform': 'douyu',
+            };
+          }
+        }
+        if (!isCurrent() ||
+            await nativePlayer.getCurrentUrl() != expectedUrl ||
+            !isCurrent()) {
+          return changed;
+        }
+        return result;
+      }).timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      return {'error': '获取投屏地址超时，请检查网络后重试'};
+    } on CoreError catch (error) {
+      if (!isCurrent()) return changed;
+      // 只返回明确的业务提示，不把网络异常中的签名地址或请求头带回界面。
+      final message = error.message;
+      return {
+        'error': (message.contains('投屏') || message.contains('授权')) &&
+                !message.contains('://') &&
+                !message.contains('\n')
+            ? message
+            : '${site.name}投屏取流失败，请检查网络、当前画质或授权后重试',
+      };
+    } catch (_) {
+      return isCurrent() ? {'error': '获取投屏地址失败，请稍后重试'} : changed;
+    } finally {
+      scope.cancel();
+    }
+  }
 
   @override
   Map<String, dynamic> get nativePageData => {
@@ -398,7 +513,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void onNativePageOpenFailed(Object error) {
     if (_disposed || _closingLiveRoom) return;
     _backgroundPlaybackSuspended = true;
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _cancelUrlRefresh();
     stopHealthCheck();
     liveDanmaku.stop();
@@ -619,7 +734,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     isPlayerHandedOver = false;
     // 页面仍存活时，旧小窗续流回调也可能正在等待网络结果。
     // 先换代并清掉恢复任务，再判断能否接管，旧结果不能写回新页面。
-    final generation = ++_playbackGeneration;
+    final generation = _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     _resetPlaybackRecovery();
     _cancelUrlRefresh();
@@ -793,7 +908,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
     _closingLiveRoom = true;
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _stablePlaybackTimer?.cancel();
     autoExitTimer?.cancel();
     _retryTimer?.cancel();
@@ -830,7 +945,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _requestedQuality = qualites[currentQuality];
     }
     _rememberCurrentLine();
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     //messages.clear();
     superChats.clear();
@@ -2090,6 +2205,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       {bool forceReload = false, bool preserveFrame = false}) async {
     final generation = _playbackGeneration;
     final revision = ++_sourceRevision;
+    _cancelDirectLinkRequest();
     bool isCurrent() =>
         _isPlaybackCurrent(generation) && revision == _sourceRevision;
     if (!isCurrent() || _recoveryStopped || playUrls.isEmpty) return;
@@ -2147,6 +2263,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void _resetPlaybackRecovery() {
     _sourceRevision++;
+    _cancelDirectLinkRequest();
     _refreshRequestId++;
     _recoveryRevision++;
     _refreshingPlayUrl = false;
@@ -2512,28 +2629,184 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _showToast("已复制直播间链接");
   }
 
-  /// 复制新生成的直播流
-  void copyPlayUrl() async {
-    // 未开播不复制
-    if (!liveStatus.value) {
-      return;
-    }
-    try {
-      var playUrl = await site.liveSite.getPlayUrls(
-          detail: detail.value!, quality: qualites[currentQuality]);
-      if (playUrl.urls.isEmpty) {
-        _showToast("无法读取播放地址");
-        return;
-      }
-      Utils.copyToClipboard(playUrl.urls.first);
-      _showToast("已复制播放直链");
-    } catch (e) {
-      Log.logPrint(e);
-      _showToast("无法读取播放地址");
+  bool _copyingPlayUrl = false;
+  bool _choosingDirectLink = false;
+  LiveRequestScope? _directLinkScope;
+
+  int _invalidatePlaybackGeneration() {
+    _playbackGeneration++;
+    _cancelDirectLinkRequest();
+    return _playbackGeneration;
+  }
+
+  void _cancelDirectLinkRequest() {
+    _directLinkScope?.cancel();
+    if (_choosingDirectLink) {
+      unawaited(nativePlayer
+          .showPlayerDialog('dismissDirectLinkQuality')
+          .then<void>((_) {}, onError: (Object _) {}));
     }
   }
 
-  // 设置弹窗全部由原生页面创建，保存仍沿用现有 Hive/GetX 设置。
+  Future<LivePlayQuality?> _chooseDouyuDirectLinkQuality({
+    required List<LivePlayQuality> qualities,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return null;
+    _choosingDirectLink = true;
+    try {
+      final index = await nativePlayer.showPlayerDialog('directLinkQuality', {
+        'items': [
+          for (final quality in qualities) '复制${quality.quality}直链',
+        ],
+      });
+      if (!isCurrent() || index is! int) return null;
+      if (index < 0 || index >= qualities.length) return null;
+      return qualities[index];
+    } finally {
+      _choosingDirectLink = false;
+    }
+  }
+
+  Future<void> copyPlayUrl() async {
+    if (_copyingPlayUrl) {
+      _showToast(
+          "\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\uff0c\u8bf7\u7a0d\u5019");
+      return;
+    }
+    if (_disposed ||
+        _closingLiveRoom ||
+        !liveStatus.value ||
+        detail.value == null ||
+        isPlayerHandedOver) {
+      _showToast(
+          "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u5730\u5740");
+      return;
+    }
+    _copyingPlayUrl = true;
+    final generation = _playbackGeneration;
+    final revision = _sourceRevision;
+    final selectedSite = site;
+    final selectedRoom = roomId;
+    final roomDetail = detail.value!;
+    final scope = LiveRequestScope();
+    _directLinkScope = scope;
+    final account = DouyuAccountService.instance;
+    final authorizationRevision = account.authorizationRevision;
+    bool isCurrent() =>
+        _isPlaybackCurrent(generation) &&
+        !_disposed &&
+        !_closingLiveRoom &&
+        !isPlayerHandedOver &&
+        revision == _sourceRevision &&
+        identical(site, selectedSite) &&
+        roomId == selectedRoom &&
+        (selectedSite.liveSite is! DouyuSite ||
+            authorizationRevision == account.authorizationRevision);
+    var copying = false;
+    try {
+      final sourceUrl = await nativePlayer.getCurrentUrl();
+      if (!isCurrent()) return;
+      if (sourceUrl == null || sourceUrl.isEmpty) {
+        _showToast(
+            "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u5730\u5740");
+        return;
+      }
+      final liveSite = selectedSite.liveSite;
+      if (liveSite is DouyuSite) {
+        final session = account.requireProjectionSession();
+        final qualities =
+            qualites.where((item) => item.data is DouyuPlayData).toList();
+        if (qualities.isEmpty) {
+          _showToast('当前没有可用的斗鱼直链画质，请刷新直播间');
+          return;
+        }
+        final quality = await _chooseDouyuDirectLinkQuality(
+          qualities: qualities,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent() || quality == null) return;
+        _showToast('正在获取${quality.quality}直链…');
+        final playUrl = await scope
+            .run(() => DouyuSite().getProjectionPlayUrlsByRoomId(
+                  roomId: roomDetail.roomId,
+                  quality: quality,
+                  session: session,
+                ))
+            .timeout(const Duration(seconds: 20));
+        if (!isCurrent()) return;
+        if (playUrl.urls.isEmpty) {
+          _showToast('无法读取播放地址');
+          return;
+        }
+        copying = true;
+        await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
+        if (isCurrent()) {
+          _showToast('已复制斗鱼 ${quality.quality} FLV 直链，请尽快使用');
+        }
+        return;
+      }
+
+      if (currentQuality < 0 || currentQuality >= qualites.length) {
+        _showToast(
+            "\u5f53\u524d\u6ca1\u6709\u53ef\u7528\u7684\u64ad\u653e\u753b\u8d28");
+        return;
+      }
+      final quality = qualites[currentQuality];
+      _showToast("\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u2026");
+      final playUrl = await scope
+          .run(() => liveSite is BiliBiliSite
+              ? liveSite.getCastPlayUrlsByRoomId(
+                  roomId: roomDetail.roomId, quality: quality)
+              : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
+          .timeout(const Duration(seconds: 20));
+      if (!isCurrent()) return;
+      if (playUrl.urls.isEmpty) {
+        _showToast("\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740");
+        return;
+      }
+      final actualUrl = await nativePlayer.getCurrentUrl();
+      if (!isCurrent() || actualUrl != sourceUrl) {
+        if (isCurrent()) {
+          _showToast(
+              "\u64ad\u653e\u7ebf\u8def\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u83b7\u53d6\u76f4\u94fe");
+        }
+        return;
+      }
+      copying = true;
+      await Clipboard.setData(ClipboardData(text: playUrl.urls.first));
+      if (isCurrent()) {
+        _showToast("\u5df2\u590d\u5236\u64ad\u653e\u76f4\u94fe");
+      }
+    } on TimeoutException {
+      if (isCurrent()) {
+        _showToast(
+            "\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+      }
+    } on CoreError catch (error) {
+      if (isCurrent()) {
+        final message = error.message;
+        _showToast((message.contains('画质') ||
+                    message.contains('清晰度') ||
+                    message.contains('授权')) &&
+                !message.contains('://') &&
+                !message.contains('\n')
+            ? message.replaceAll('\u6295\u5c4f', '\u76f4\u94fe')
+            : "\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u6216\u5f53\u524d\u6e05\u6670\u5ea6");
+      }
+    } catch (_) {
+      if (isCurrent()) {
+        _showToast(copying
+            ? "\u590d\u5236\u64ad\u653e\u76f4\u94fe\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5"
+            : "\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+      }
+    } finally {
+      scope.cancel();
+      if (identical(_directLinkScope, scope)) _directLinkScope = null;
+      _copyingPlayUrl = false;
+    }
+  }
+
   void showDanmuSettingsSheet() =>
       unawaited(nativePlayer.showPlayerDialog('settings'));
   void showPlayerSettingsSheet() => showDanmuSettingsSheet();
@@ -2610,7 +2883,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
-    final generation = ++_playbackGeneration;
+    final generation = _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     _cancelUrlRefresh();
     _douyinWebFallbackAttempted = false;
@@ -2698,7 +2971,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     isBackground = true;
     _backgroundPlaybackSuspended = true;
     // 让已经发出的取流请求失效，防止结果在后台重新启动播放器。
-    _playbackGeneration++;
+    _invalidatePlaybackGeneration();
     _resetPlaybackRecovery();
     _cancelUrlRefresh();
     stopHealthCheck();
@@ -2774,6 +3047,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
 
   @override
   void onClose() {
+    _invalidatePlaybackGeneration();
     _disposed = true;
     if (FloatingSession.instance.onRestoreRoomPage ==
         _restoreRoomFromFloating) {
