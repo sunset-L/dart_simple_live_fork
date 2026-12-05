@@ -9,6 +9,7 @@ import {
 } from "../../services/libraryData";
 import { useFollowStatus } from "../../features/follow/useFollowStatus";
 import { LiveCard } from "../../components/LiveCard";
+import { loadLibrary, refreshLibrary } from "../../stores/libraryStorage";
 import {
   scrollLoadTriggerStyle,
   useScrollLoadMore,
@@ -41,6 +42,7 @@ export function FollowPage({
     (left, right) => Date.parse(right.updateTime) - Date.parse(left.updateTime),
   );
   const [historyVisibleCount, setHistoryVisibleCount] = useState(20);
+  const [refreshingHistory, setRefreshingHistory] = useState(false);
   useEffect(() => setHistoryVisibleCount(20), [data.histories.length]);
   const visibleHistory = history.slice(0, historyVisibleCount);
   const followStatus = useFollowStatus(
@@ -100,7 +102,34 @@ export function FollowPage({
         Math.min(value + 20, history.length),
       ),
   });
-  const refreshLabel = isHistory ? "刷新历史开播状态" : "刷新开播状态";
+  const refreshLabel = isHistory
+    ? "刷新历史记录与开播状态"
+    : "刷新开播状态";
+  const refreshItems = () => {
+    const report = ({ total, failed }: { total: number; failed: number }) =>
+      notify(
+        failed === 0
+          ? "刷新成功"
+          : failed === total
+            ? "刷新失败，请稍后重试"
+            : `刷新完成，${failed} 位主播查询失败，请稍后重试`,
+      );
+    if (!isHistory) {
+      refresh(report);
+      return;
+    }
+    setRefreshingHistory(true);
+    void refreshLibrary()
+      .then(() => {
+        const library = loadLibrary();
+        if (library.error) {
+          notify(library.error);
+          return;
+        }
+        refresh(report);
+      })
+      .finally(() => setRefreshingHistory(false));
+  };
   return (
     <div className="follow-content">
       <div className="content-heading">
@@ -117,20 +146,17 @@ export function FollowPage({
             <Button
               aria-label={refreshLabel}
               disabled={
-                loading || !(isHistory ? history.length : data.follows.length)
+                loading ||
+                refreshingHistory ||
+                (!isHistory && !data.follows.length)
               }
-              icon={<RefreshCw size={18} className={loading ? "spin" : ""} />}
-              onClick={() =>
-                refresh(({ total, failed }) =>
-                  notify(
-                    failed === 0
-                      ? "刷新成功"
-                      : failed === total
-                        ? "刷新失败，请稍后重试"
-                        : `刷新完成，${failed} 位主播查询失败，请稍后重试`,
-                  ),
-                )
+              icon={
+                <RefreshCw
+                  size={18}
+                  className={loading || refreshingHistory ? "spin" : ""}
+                />
               }
+              onClick={refreshItems}
             />
           </Tooltip>
           {isHistory ? (

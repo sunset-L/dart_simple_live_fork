@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  initializeLibrary,
   loadLibrary,
   refreshLibrary,
   saveLibrary,
@@ -16,10 +17,22 @@ export function useLibrary() {
     return stop;
   }, []);
   const update = useCallback(async (transform: (data: Library) => Library) => {
-    const current = loadLibrary();
-    if (current.error) throw new Error(current.error);
-    const next = transform(current.data);
-    await saveLibrary(next);
+    await initializeLibrary();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = loadLibrary();
+      if (current.error) throw new Error(current.error);
+      try {
+        await saveLibrary(transform(current.data));
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.startsWith("数据已在其他页面更新") ||
+          attempt === 2
+        )
+          throw error;
+      }
+    }
   }, []);
   return { data, update };
 }

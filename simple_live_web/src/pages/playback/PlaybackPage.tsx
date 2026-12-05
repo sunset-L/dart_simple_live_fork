@@ -276,7 +276,6 @@ export function PlaybackPage({
     });
   useEffect(() => {
     if (
-      !status.startsWith("播放中") ||
       !session.detail ||
       historyWritten.current
     )
@@ -304,7 +303,7 @@ export function PlaybackPage({
         notify(error instanceof Error ? error.message : "历史记录保存失败");
       }
     })();
-  }, [status, session.detail, id, roomId, site, update, notify]);
+  }, [session.detail, id, roomId, site, update, notify]);
   const failed = useCallback(
     (message: string) => {
       notify(message);
