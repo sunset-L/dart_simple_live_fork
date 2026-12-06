@@ -42,7 +42,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * 全局唯一播放器。竖屏与全屏复用同一张原生 PlayerView，小窗使用自己的 TextureView。
+ * 全局唯一播放器。竖屏与全屏复用同一张原生 PlayerView，小窗使用独立视频输出。
  * 视频不进入 Flutter 合成：横竖屏只由 Android 布局改变播放器区域。
  * 输出仅在完整播放页与小窗之间交接，不重建播放器、解码器或网络流。
  */
@@ -99,8 +99,14 @@ class NativePlayerManager private constructor() {
     var onHoldFullscreenFrame: ((android.graphics.Bitmap?) -> Unit)? = null
     private var returningFromFloating = false
     private var floatingReturnFrame: android.graphics.Bitmap? = null
-    fun captureFloatingFrame(): android.graphics.Bitmap? =
-        floatingWindow?.captureFrame() ?: floatingReturnFrame
+    private class FloatingExitRequest(
+        val window: FloatingPlayerWindow,
+        val completions: MutableList<() -> Unit>
+    )
+    private var pendingFloatingExit: FloatingExitRequest? = null
+
+    // 返回页领取已准备好的过渡帧；先挂载的页面由交接回调补齐。
+    fun floatingFrameForReturn(): android.graphics.Bitmap? = floatingReturnFrame
     fun attachFullscreenView(view: NativeVideoView) {
         fullscreenView = view
         applySurface()
@@ -111,7 +117,7 @@ class NativePlayerManager private constructor() {
         if (fullscreenView !== view) return
         view.player = null
         fullscreenView = null
-        returningFromFloating = false
+        returningFromFloating = pendingFloatingExit != null
         boundSurface = null
         applySurface()
     }
@@ -988,8 +994,7 @@ class NativePlayerManager private constructor() {
 
             "exitFloating" -> {
                 val handover = (arguments as? Map<*, *>)?.get("handoverToPage") == true
-                exitFloating(handover)
-                result.success(true)
+                exitFloating(handover) { result.success(true) }
             }
 
             "isFloating" -> result.success(isFloating)
@@ -1204,6 +1209,7 @@ class NativePlayerManager private constructor() {
                 renderTimeMs: Long
             ) {
                 if (!isCurrentVideoSource(eventTime)) return
+                floatingWindow?.onRenderedFirstFrame(output)
                 videoSizeReadyForSource = true
                 // 相同尺寸换源可能不再发尺寸变化事件，首帧时同步当前源的显示尺寸。
                 onVideoSizeChanged(eventTime, exoPlayer.videoSize)
@@ -1244,7 +1250,7 @@ class NativePlayerManager private constructor() {
                 videoHeight = videoSize.height
                 videoAspect = newAspect.toDouble()
 
-                // 小窗直接铺满 TextureView，必须同步窗口比例；首帧回查尺寸时也要执行，
+                // 小窗视频直接铺满输出 View，必须同步窗口比例；首帧回查尺寸时也要执行，
                 // 因为新源尺寸可能已在首帧之前缓存，此时 sizeChanged 已经是 false。
                 if (videoSizeReadyForSource) {
                     floatingWindow?.updateVideoAspectRatio(newAspect)
@@ -1479,6 +1485,7 @@ class NativePlayerManager private constructor() {
 
     private fun resetVideoSizeForSourceChange() {
         videoSourceSequence++
+        floatingReturnFrame = null
         videoWidth = 0
         videoHeight = 0
         videoAspect = 0.0
@@ -1621,6 +1628,7 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        pendingFloatingExit?.let { finishFloatingExit(it, null) }
         surfaceBindingRevision++
         floatingReturnFrame = null
         floatingRoomRevision++
@@ -1709,8 +1717,6 @@ class NativePlayerManager private constructor() {
     // ---------------------------------------------------------------- 悬浮窗
 
     private fun enterFloating(width: Int, height: Int): Boolean {
-        floatingReturnFrame = null
-        returningFromFloating = false
         if (!floatingWindowEnabled || isTvDevice()) {
             return false
         }
@@ -1718,6 +1724,10 @@ class NativePlayerManager private constructor() {
             return false
         }
         val context = appContext ?: return false
+        // 新一轮进入先结束上轮退出，迟到的截图不能再隐藏重新打开的窗口。
+        pendingFloatingExit?.let { finishFloatingExit(it, null) }
+        floatingReturnFrame = null
+        returningFromFloating = false
         if (floatingWindow == null) {
             floatingWindow = FloatingPlayerWindow(context, this)
         }
@@ -1729,24 +1739,57 @@ class NativePlayerManager private constructor() {
         return shown
     }
 
-    private fun exitFloating(handoverToPage: Boolean = false) {
+    private fun exitFloating(handoverToPage: Boolean = false, onCompleted: () -> Unit) {
+        pendingFloatingExit?.let { it.completions.add(onCompleted); return }
         floatingRoomRevision++
-        if (handoverToPage) {
-            floatingWindow?.captureFrame()?.let { frame ->
-                // 新页面可能尚未创建，保留快照直到它挂载，不让窗口存活来等首帧。
-                floatingReturnFrame = frame
-                onHoldFullscreenFrame?.invoke(frame)
-            }
+        val window = floatingWindow
+        if (window == null || !window.isWindowShowing()) {
+            isFloating = false
+            onCompleted()
+            return
+        }
+        val request = FloatingExitRequest(window, mutableListOf(onCompleted))
+        pendingFloatingExit = request
+        returningFromFloating = true
+        if (!handoverToPage) {
+            finishFloatingExit(request, null)
+            return
+        }
+        floatingReturnFrame = null
+        val sourcePlayer = player
+        val sourceSequence = videoSourceSequence
+        window.captureFrame { bitmap ->
+            if (pendingFloatingExit !== request) return@captureFrame
+            val frame = bitmap.takeIf { player === sourcePlayer &&
+                sourceSequence == videoSourceSequence && floatingWindow === window }
+            finishFloatingExit(request, frame)
+        }
+    }
+
+    private fun finishFloatingExit(request: FloatingExitRequest, frame: android.graphics.Bitmap?) {
+        if (pendingFloatingExit !== request) return
+        pendingFloatingExit = null
+        frame?.takeIf { fullscreenView?.player !== player }?.let {
+            // 新页面可能尚未创建，保留快照直到它挂载。
+            floatingReturnFrame = it
+            // 页面已经接管输出时不再保存或盖回旧截图，避免遮住已显示的首帧。
+            runCatching { onHoldFullscreenFrame?.invoke(it) }
+                .onFailure { error -> Log.w(TAG, "Unable to hold floating return frame", error) }
         }
         // 交还输出必须独立于新流是否出帧。缓冲/停流时可能永远没有首帧，
-        // 等首帧再 hide 会让浮窗残留；旧页 detach 还会把输出抢回浮窗。
-        returningFromFloating = true
+        // 截图最多等待 200ms，随后移除窗口并完成 Dart 正在等待的交接。
         try {
-            floatingWindow?.hide()
+            request.window.hide()
         } finally {
             returningFromFloating = false
             isFloating = false
-            applySurface()
+            try {
+                applySurface()
+            } finally {
+                request.completions.forEach { completion ->
+                    runCatching { completion() }.onFailure { Log.w(TAG, "Unable to finish floating exit", it) }
+                }
+            }
         }
     }
 

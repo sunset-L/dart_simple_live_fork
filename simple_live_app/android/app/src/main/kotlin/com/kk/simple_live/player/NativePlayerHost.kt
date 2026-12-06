@@ -216,7 +216,7 @@ class NativePlayerHost(
         page = roomPage
         pageData = data
         roomPage.update(data)
-        roomPage.video.holdFrame(manager.captureFloatingFrame())
+        roomPage.video.holdFrame(manager.floatingFrameForReturn())
         manager.onHoldFullscreenFrame = { bitmap -> roomPage.video.holdFrame(bitmap) }
         // 截图只作返回页的短暂底层，真实原生播放页从右侧进入。
         // 首帧不可用时直接展示页面，不在被隐藏的 Flutter Surface 上露空白。

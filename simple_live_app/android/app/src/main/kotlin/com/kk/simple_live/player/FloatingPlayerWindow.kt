@@ -8,19 +8,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
-import android.graphics.SurfaceTexture
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -32,7 +31,8 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
@@ -44,6 +44,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -242,7 +243,13 @@ class FloatingPlayerWindow(
         get() = context.resources.displayMetrics.density
 
     private var rootView: FrameLayout? = null
+    private var videoView: View? = null
     private var videoSurface: Surface? = null
+    private var renderedVideoSurface: Surface? = null
+    private var heldFrameView: ImageView? = null
+    private var videoOutputRevision = 0L
+    private val frameCapture = NativeSurfaceFrameCapture()
+    private var roundedOutputFailed = false
     private var cornerRadiusDp = 0f
     private var dockEnabled = true
     private var closeButton: ImageView? = null
@@ -375,7 +382,11 @@ class FloatingPlayerWindow(
 
     fun updateSettings(radiusDp: Float, enableDock: Boolean) {
         cornerRadiusDp = if (radiusDp.isFinite()) radiusDp.coerceIn(0f, MAX_CORNER_RADIUS_DP) else 0f
-        rootView?.invalidateOutline()
+        if (cornerRadiusDp == 0f) roundedOutputFailed = false
+        rootView?.let { container ->
+            container.invalidateOutline()
+            updateVideoOutput(container)
+        }
         dockEnabled = enableDock
         if (!enableDock) {
             rememberedDockSide = null
@@ -384,9 +395,145 @@ class FloatingPlayerWindow(
         }
     }
 
-    fun captureFrame(): android.graphics.Bitmap? =
-        rootView?.let { root -> (0 until root.childCount).map { root.getChildAt(it) }
-            .filterIsInstance<TextureView>().firstOrNull()?.bitmap }
+    fun captureFrame(onCaptured: (Bitmap?) -> Unit) {
+        val container = rootView
+        val video = videoView
+        val surface = videoSurface
+        if (container == null || video == null || surface == null || !surface.isValid) {
+            onCaptured(null)
+            return
+        }
+        fun isCurrentOutput(): Boolean = isVideoSurfaceCurrent(container, video, surface)
+        frameCapture.capture(video as? SurfaceView, ::isCurrentOutput, onCaptured)
+    }
+
+    fun onRenderedFirstFrame(output: Any) {
+        // GL 圆角输出的解码首帧仅到输入纹理，等其真正绘制到窗口后才撤掉过渡帧。
+        if (videoView is NativeRoundedVideoView) return
+        onVideoFrameRendered(output)
+    }
+
+    private fun onVideoFrameRendered(output: Any) {
+        val container = rootView ?: return
+        val video = videoView ?: return
+        val surface = videoSurface ?: return
+        if (output !== surface || !isVideoSurfaceCurrent(container, video, surface) ||
+            renderedVideoSurface === surface) return
+        // 先记录首帧，再排队清理；迟到的保帧回调不能重新覆盖已出帧的输出。
+        renderedVideoSurface = surface
+        val heldFrame = heldFrameView ?: return
+        container.post {
+            if (isVideoSurfaceCurrent(container, video, surface) &&
+                renderedVideoSurface === surface && heldFrameView === heldFrame &&
+                heldFrame.parent === container) {
+                heldFrame.visibility = View.GONE
+                heldFrame.setImageDrawable(null)
+            }
+        }
+    }
+
+    private fun isVideoViewCurrent(container: FrameLayout, video: View): Boolean =
+        rootView === container && videoView === video && video.parent === container
+
+    private fun isVideoSurfaceCurrent(container: FrameLayout, video: View, surface: Surface): Boolean =
+        isVideoViewCurrent(container, video) && videoSurface === surface && surface.isValid
+
+    private fun updateVideoOutput(container: FrameLayout) {
+        // 即使新设置恢复为当前输出类型，也要撤销先前尚未完成的切换。
+        val revision = ++videoOutputRevision
+        val video = videoView ?: return
+        val useRounded = cornerRadiusDp > 0f && !roundedOutputFailed
+        if ((video is NativeRoundedVideoView) == useRounded) {
+            (video as? NativeRoundedVideoView)?.setCornerRadius(cornerRadiusDp * density)
+            return
+        }
+        captureFrame { frame ->
+            if (revision == videoOutputRevision && rootView === container && videoView === video) {
+                installVideoOutput(container, useRounded, frame)
+            }
+        }
+    }
+
+    private fun installVideoOutput(container: FrameLayout, useRounded: Boolean, frame: Bitmap? = null) {
+        videoOutputRevision++
+        val oldVideo = videoView
+        videoView = null
+        releaseVideoSurface()
+        (oldVideo as? NativeRoundedVideoView)?.release()
+        if (oldVideo?.parent === container) container.removeView(oldVideo)
+        heldFrameView?.let { heldFrame ->
+            if (frame != null && heldFrame.parent === container) {
+                heldFrame.setImageBitmap(frame)
+                heldFrame.visibility = View.VISIBLE
+            }
+        }
+        // 零圆角直接交给 SurfaceView；圆角通过独立 GL Surface 写透明 alpha，不退回 TextureView。
+        val video: View = if (useRounded) createRoundedVideoOutput(container) else SurfaceView(context)
+        videoView = video
+        when (video) {
+            is NativeRoundedVideoView -> Unit
+            is SurfaceView -> video.holder.addCallback(object : SurfaceHolder.Callback {
+                private var outputSurface: Surface? = null
+
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    if (!isVideoViewCurrent(container, video)) return
+                    val surface = holder.surface
+                    outputSurface = surface
+                    attachVideoSurface(container, video, surface)
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    // 尺寸更新由 SurfaceView 同步，不能每次缩放都切换解码输出。
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    val surface = outputSurface
+                    outputSurface = null
+                    if (isVideoViewCurrent(container, video)) releaseVideoSurface(surface)
+                }
+            })
+        }
+        container.addView(video, 0, FrameLayout.LayoutParams(-1, -1))
+        container.invalidateOutline()
+    }
+
+    private fun createRoundedVideoOutput(container: FrameLayout): NativeRoundedVideoView {
+        lateinit var video: NativeRoundedVideoView
+        video = NativeRoundedVideoView(
+            context,
+            onSurfaceAvailable = { surface ->
+                if (isVideoViewCurrent(container, video)) attachVideoSurface(container, video, surface)
+                else video.release()
+            },
+            onSurfaceDestroyed = { surface -> releaseVideoSurface(surface) },
+            onFrameRendered = { surface ->
+                if (isVideoViewCurrent(container, video)) onVideoFrameRendered(surface)
+            },
+            onOutputError = {
+                if (isVideoViewCurrent(container, video)) {
+                    roundedOutputFailed = true
+                    installVideoOutput(container, useRounded = false)
+                    Toast.makeText(context, "圆角视频输出失败，已切换为直角播放", Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+        video.setCornerRadius(cornerRadiusDp * density)
+        return video
+    }
+
+    private fun attachVideoSurface(container: FrameLayout, video: View, surface: Surface) {
+        if (!isVideoViewCurrent(container, video)) return
+        releaseVideoSurface()
+        videoSurface = surface
+        manager.attachFloatingSurface(surface) { frame ->
+            val heldFrame = heldFrameView
+            if (frame != null && heldFrame != null && isVideoSurfaceCurrent(container, video, surface) &&
+                renderedVideoSurface !== surface && heldFrame.parent === container) {
+                heldFrame.setImageBitmap(frame)
+                heldFrame.visibility = View.VISIBLE
+            }
+        }
+    }
 
     fun show(width: Int, height: Int): Boolean {
         if (isShowing) {
@@ -441,64 +588,18 @@ class FloatingPlayerWindow(
         }
         container.setBackgroundColor(Color.BLACK)
 
-        // TextureView 参与窗口合成，圆角可同时裁剪视频、弹幕和控件。
-        val video = TextureView(context).apply { isOpaque = true }
-        val videoLp = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        container.addView(video, videoLp)
         val heldFrame = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
+            visibility = View.GONE
         }
+        heldFrameView = heldFrame
         container.addView(heldFrame, FrameLayout.LayoutParams(-1, -1))
-
-        video.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            private var outputSurface: Surface? = null
-
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                releaseVideoSurface()
-                val surface = Surface(texture)
-                outputSurface = surface
-                videoSurface = surface
-                manager.attachFloatingSurface(surface) { frame ->
-                    if (outputSurface === surface && heldFrame.parent === container) {
-                        heldFrame.setImageBitmap(frame)
-                    }
-                }
-            }
-
-            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                // 缩放只改变视图尺寸，不重建或重绑解码输出。
-            }
-
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                releaseVideoSurface(outputSurface)
-                outputSurface = null
-                return true
-            }
-
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                // 新输出实际更新后才移除旧帧，不使用固定延迟猜测解码完成时间。
-                // TextureView 更新回调可发生在 dispatchGetDisplayList 遍历子节点期间。
-                // 必须排到消息队列，不在绘制栈里修改 ViewGroup 的 children 数组。
-                if (heldFrame.parent === container) container.post {
-                    if (heldFrame.parent === container) {
-                        container.removeView(heldFrame)
-                        heldFrame.setImageDrawable(null)
-                    }
-                }
-            }
-        }
+        roundedOutputFailed = false
+        installVideoOutput(container, useRounded = cornerRadiusDp > 0f)
 
         // 圆角裁切
         container.clipToOutline = true
         container.outlineProvider = object : ViewOutlineProvider() {
-            private val cornerPath = Path()
-            private var cachedWidth = -1
-            private var cachedHeight = -1
-            private var cachedRadius = -1f
-
             override fun getOutline(view: View, outline: Outline) {
                 val pixelWidth = view.width
                 val pixelHeight = view.height
@@ -506,31 +607,11 @@ class FloatingPlayerWindow(
                     outline.setEmpty()
                     return
                 }
-                val radius = min(cornerRadiusDp * density, min(pixelWidth, pixelHeight) / 2f)
-                // Android 13 起支持路径轮廓裁剪；旧系统仍用普通圆角。
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || radius == 0f) {
-                    outline.setRoundRect(0, 0, pixelWidth, pixelHeight, radius)
-                    return
-                }
-                if (cachedWidth != pixelWidth || cachedHeight != pixelHeight || cachedRadius != radius) {
-                    cachedWidth = pixelWidth
-                    cachedHeight = pixelHeight
-                    cachedRadius = radius
-                    val right = pixelWidth.toFloat()
-                    val bottom = pixelHeight.toFloat()
-                    // 与 Flutter ContinuousRectangleBorder 相同的连续曲线，边界取实际像素尺寸。
-                    cornerPath.rewind()
-                    cornerPath.moveTo(0f, radius)
-                    cornerPath.cubicTo(0f, 0f, 0f, 0f, radius, 0f)
-                    cornerPath.lineTo(right - radius, 0f)
-                    cornerPath.cubicTo(right, 0f, right, 0f, right, radius)
-                    cornerPath.lineTo(right, bottom - radius)
-                    cornerPath.cubicTo(right, bottom, right, bottom, right - radius, bottom)
-                    cornerPath.lineTo(radius, bottom)
-                    cornerPath.cubicTo(0f, bottom, 0f, bottom, 0f, bottom - radius)
-                    cornerPath.close()
-                }
-                outline.setPath(cornerPath)
+                val radius = if (videoView is NativeRoundedVideoView) {
+                    min(cornerRadiusDp * density, min(pixelWidth, pixelHeight) / 2f)
+                } else 0f
+                // 控件、过渡帧与 GL 视频使用同一普通圆角，避免两种轮廓之间露出黑边。
+                outline.setRoundRect(0, 0, pixelWidth, pixelHeight, radius)
             }
         }
 
@@ -997,8 +1078,8 @@ class FloatingPlayerWindow(
         }
 
         return try {
-            windowManager.addView(container, lp)
             rootView = container
+            windowManager.addView(container, lp)
             params = lp
             isShowing = true
             // 挂载后 WindowContext 可能刚收到显示区域配置，再校正一次首次位置。
@@ -1018,7 +1099,13 @@ class FloatingPlayerWindow(
         } catch (e: Exception) {
             Log.e(TAG, "addView failed: $e")
             manager.onFloatingDockStateChanged(false, animate = false)
+            videoOutputRevision++
+            val oldVideo = videoView
+            videoView = null
             releaseVideoSurface()
+            (oldVideo as? NativeRoundedVideoView)?.release()
+            heldFrameView?.setImageDrawable(null)
+            heldFrameView = null
             rootView = null
             closeButton = null
             dockHandle = null
@@ -2117,9 +2204,9 @@ class FloatingPlayerWindow(
     private fun releaseVideoSurface(surface: Surface? = videoSurface) {
         if (surface == null || videoSurface !== surface) return
         videoSurface = null
-        // 先切回页内输出，再释放窗口拥有的 Surface；纹理由 TextureView 释放。
+        renderedVideoSurface = null
+        // Holder 归系统管理，圆角输出的输入 Surface 归对应 View 管理。
         manager.detachFloatingSurface(surface)
-        surface.release()
     }
 
     fun hide(rememberPos: Boolean = true) {
@@ -2146,12 +2233,18 @@ class FloatingPlayerWindow(
         // 提示条是独立窗口，必须跟着一起移除，否则会在屏幕边缘留一条红边
         removeEdgeHint()
         val view = rootView ?: return
+        videoOutputRevision++
+        val oldVideo = videoView
+        videoView = null
         try {
             releaseVideoSurface()
+            (oldVideo as? NativeRoundedVideoView)?.release()
             windowManager.removeView(view)
         } catch (e: Exception) {
             Log.w(TAG, "removeView failed: $e")
         }
+        heldFrameView?.setImageDrawable(null)
+        heldFrameView = null
         rootView = null
         closeButton = null
         loadingView = null
