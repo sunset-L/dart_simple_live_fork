@@ -34,7 +34,6 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.ui.PlayerView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -94,24 +93,21 @@ class NativePlayerManager private constructor() {
     private var pendingFloatingTap = false
 
     private var player: ExoPlayer? = null
-    private var fullscreenView: PlayerView? = null
+    private var fullscreenView: NativeVideoView? = null
+    private var surfaceBindingRevision = 0L
     var onPrepareFloatingReturn: (() -> Unit)? = null
     var onHoldFullscreenFrame: ((android.graphics.Bitmap?) -> Unit)? = null
     private var returningFromFloating = false
     private var floatingReturnFrame: android.graphics.Bitmap? = null
     fun captureFloatingFrame(): android.graphics.Bitmap? =
         floatingWindow?.captureFrame() ?: floatingReturnFrame
-    fun captureFullscreenFrame(): android.graphics.Bitmap? =
-        (fullscreenView?.videoSurfaceView as? android.view.TextureView)?.bitmap
-
-
-    fun attachFullscreenView(view: PlayerView) {
+    fun attachFullscreenView(view: NativeVideoView) {
         fullscreenView = view
         applySurface()
         floatingReturnFrame = null
     }
 
-    fun detachFullscreenView(view: PlayerView) {
+    fun detachFullscreenView(view: NativeVideoView) {
         if (fullscreenView !== view) return
         view.player = null
         fullscreenView = null
@@ -1625,6 +1621,7 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        surfaceBindingRevision++
         floatingReturnFrame = null
         floatingRoomRevision++
         floatingWindow?.setLoading(false)
@@ -1657,9 +1654,9 @@ class NativePlayerManager private constructor() {
 
     // ---------------------------------------------------------------- Surface 调度
 
-    fun attachFloatingSurface(surface: Surface, preservedFrame: android.graphics.Bitmap? = null) {
+    fun attachFloatingSurface(surface: Surface, onFrameCaptured: (android.graphics.Bitmap?) -> Unit) {
         floatingSurface = surface
-        applySurface(preservedFrame)
+        applySurface(onFrameCaptured)
     }
 
     fun detachFloatingSurface(surface: Surface) {
@@ -1675,7 +1672,8 @@ class NativePlayerManager private constructor() {
      * 优先级：悬浮窗 > 原生播放页。
      * 这样「页面销毁」或「小窗关闭」任一事件发生时，输出都会自动落到另一方。
      */
-    private fun applySurface(preservedFrame: android.graphics.Bitmap? = null) {
+    private fun applySurface(onFrameCaptured: ((android.graphics.Bitmap?) -> Unit)? = null) {
+        val revision = ++surfaceBindingRevision
         val exoPlayer = player ?: return
         val fullscreen = fullscreenView
         if (fullscreen != null && (floatingSurface == null || returningFromFloating)) {
@@ -1683,19 +1681,28 @@ class NativePlayerManager private constructor() {
             if (fullscreen.player !== exoPlayer) fullscreen.player = exoPlayer
             return
         }
-        if (fullscreen?.player != null) {
-            onHoldFullscreenFrame?.invoke(preservedFrame ?: captureFullscreenFrame())
-            fullscreen.player = null
-        }
         val target = floatingSurface
-        if (target === boundSurface) {
-            return
+        fun bindOutput() {
+            if (target === boundSurface) return
+            boundSurface = target
+            if (target == null) exoPlayer.clearVideoSurface()
+            else exoPlayer.setVideoSurface(target)
         }
-        boundSurface = target
-        if (target == null) {
-            exoPlayer.clearVideoSurface()
+        if (fullscreen?.player != null) {
+            val sourceSequence = videoSourceSequence
+            fullscreen.captureFrame { bitmap ->
+                // 截图等待期间可能已返回、换页或释放，旧回调不能再抢输出。
+                if (revision == surfaceBindingRevision && player === exoPlayer &&
+                    fullscreenView === fullscreen && floatingSurface === target) {
+                    val frame = bitmap.takeIf { sourceSequence == videoSourceSequence }
+                    onHoldFullscreenFrame?.invoke(frame)
+                    onFrameCaptured?.invoke(frame)
+                    fullscreen.player = null
+                    bindOutput()
+                }
+            }
         } else {
-            exoPlayer.setVideoSurface(target)
+            bindOutput()
         }
     }
 

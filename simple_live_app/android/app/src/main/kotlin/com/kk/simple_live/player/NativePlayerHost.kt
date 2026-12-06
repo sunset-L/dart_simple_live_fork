@@ -37,6 +37,8 @@ class NativePlayerHost(
     private var navigationBitmap: android.graphics.Bitmap? = null
     private var exitAnimationFinished = false
     private var exitFlutterReady = false
+    private var closing = false
+    private var closeRequest: MethodChannel.Result? = null
     private val closeWaiters = mutableListOf<MethodChannel.Result>()
     private var pageData: Map<*, *> = emptyMap<Any, Any>()
     private var pendingPageData: Map<*, *>? = null
@@ -59,7 +61,7 @@ class NativePlayerHost(
         clearEntryCover()
         val pending = pendingPageData
         pendingPageData = null
-        if (exitListener == null && pending != null) page?.update(pending)
+        if (!closing && pending != null) page?.update(pending)
     }
 
     private fun finishExitIfReady() {
@@ -117,7 +119,7 @@ class NativePlayerHost(
     fun prepareEntry(onReady: (() -> Unit)? = null) {
         val roomPage = page
         if (roomPage != null) {
-            if (exitListener == null && manager.isFloating) {
+            if (!closing && manager.isFloating) {
                 // 小窗可直接交还旧页；同步后消费标记，避免紧接着 onForeground 重读。
                 roomPage.video.resetBrightnessFromSystem()
                 brightnessNeedsReset = false
@@ -196,7 +198,7 @@ class NativePlayerHost(
     val fullscreen: Boolean get() = page?.fullscreen == true
 
     fun open(data: Map<*, *>, result: MethodChannel.Result) {
-        if (exitListener != null) dispose()
+        if (closing) dispose()
         if (page != null) { update(data); result.success(null); return }
         val flutterView = (0 until content.childCount).map { content.getChildAt(it) }
             .filterIsInstance<FlutterView>().singleOrNull()
@@ -222,7 +224,7 @@ class NativePlayerHost(
         content.addView(roomPage, FrameLayout.LayoutParams(-1, -1))
         manager.attachFullscreenView(roomPage.video.video)
         // 播放期间隔离 Flutter Surface，只在真正离房时恢复。
-        // 视频 TextureView 与原生 UI 在同一次 View 合成中布局。
+        // 视频由独立 Surface 输出，原生控件覆盖在视频上方。
         flutterView.visibility = View.GONE
         onBars(false)
         roomPage.requestFocus()
@@ -234,7 +236,7 @@ class NativePlayerHost(
     fun setFullscreen(value: Boolean, landscape: Boolean, result: MethodChannel.Result) {
         val roomPage = page
         if (roomPage == null) { result.error("PLAYER_UNAVAILABLE", "播放页已关闭", null); return }
-        if (exitListener != null) { result.success(null); return }
+        if (closing) { result.success(null); return }
         finishNavigation()
         val targetLandscape = value && landscape
         val currentLandscape = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -257,11 +259,25 @@ class NativePlayerHost(
         val flutterView = flutter
         val roomPage = page
         if (roomPage == null || flutterView == null || background) { dispose(); result.success(null); return }
-        if (exitListener != null) { result.success(null); return }
+        if (closing) { result.success(null); return }
         finishNavigation()
-        // 小窗交接已保留最后一帧，captureFrame 会复用它，避免重复读回纹理。
-        roomPage.video.holdFrame(roomPage.video.captureFrame())
+        closing = true
+        closeRequest = result
         roomPage.video.suspendPlaybackUi()
+        // 先完成异步保帧再移动页面；小窗交接已有快照时直接复用。
+        roomPage.video.captureFrame { frame ->
+            if (page === roomPage && flutter === flutterView && closing) {
+                roomPage.video.freezeForExit(frame)
+                beginExit(roomPage, flutterView)
+                // Dart 收到确认后才强制提交返回页；此时 Flutter 必须已恢复可见。
+                val request = closeRequest
+                closeRequest = null
+                request?.success(null)
+            }
+        }
+    }
+
+    private fun beginExit(roomPage: NativeLiveRoomPage, flutterView: FlutterView) {
         exitAnimationFinished = false
         exitFlutterReady = false
         showNavigationCover()
@@ -288,10 +304,9 @@ class NativePlayerHost(
         flutterView.visibility = View.VISIBLE
         flutterView.requestLayout()
         if (entryCover != null && !background) animateNavigation(roomPage, entering = false)
-        result.success(null)
     }
     fun waitUntilClosed(result: MethodChannel.Result) {
-        if (exitListener == null) result.success(null) else closeWaiters.add(result)
+        if (!closing) result.success(null) else closeWaiters.add(result)
     }
 
     fun onBackground() {
@@ -300,7 +315,7 @@ class NativePlayerHost(
         brightnessNeedsReset = true
         // 退出中退到后台时 Flutter 不一定再出帧；即使已经交接小窗，也要
         // 结束原生页与关闭等待，不能把释放流程挂到下次回前台。
-        if (exitListener != null) { dispose(); return }
+        if (closing) { dispose(); return }
         if (background || manager.isFloating) return
         background = true
         finishNavigation()
@@ -322,7 +337,7 @@ class NativePlayerHost(
     fun dismissOverlay(): Boolean = page?.dismissOverlay() == true
 
     fun update(data: Map<*, *>) {
-        if (page == null || exitListener != null) return
+        if (page == null || closing) return
         // Dart 仅发送变化字段，在这里合并为页面组件使用的完整状态。
         val merged = HashMap<Any?, Any?>(pageData).apply { putAll(data) }
         if (merged == pageData) return
@@ -341,6 +356,7 @@ class NativePlayerHost(
     }
 
     fun dispose() {
+        closing = false
         pageData = emptyMap<Any, Any>()
         pendingPageData = null
         finishNavigation()
@@ -369,5 +385,8 @@ class NativePlayerHost(
         val waiters = closeWaiters.toList()
         closeWaiters.clear()
         waiters.forEach { it.success(null) }
+        val request = closeRequest
+        closeRequest = null
+        request?.success(null)
     }
 }

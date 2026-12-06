@@ -450,7 +450,6 @@ class FloatingPlayerWindow(
         container.addView(video, videoLp)
         val heldFrame = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
-            setImageBitmap(manager.captureFullscreenFrame())
         }
         container.addView(heldFrame, FrameLayout.LayoutParams(-1, -1))
 
@@ -462,8 +461,11 @@ class FloatingPlayerWindow(
                 val surface = Surface(texture)
                 outputSurface = surface
                 videoSurface = surface
-                manager.attachFloatingSurface(surface,
-                    (heldFrame.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
+                manager.attachFloatingSurface(surface) { frame ->
+                    if (outputSurface === surface && heldFrame.parent === container) {
+                        heldFrame.setImageBitmap(frame)
+                    }
+                }
             }
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {

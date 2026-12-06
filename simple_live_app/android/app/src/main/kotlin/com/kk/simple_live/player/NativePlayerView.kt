@@ -37,13 +37,22 @@ class NativePlayerView(
         visibility = GONE
     }
     private var heldBitmap: android.graphics.Bitmap? = null
+    private var exiting = false
     fun holdFrame(bitmap: android.graphics.Bitmap?) {
         heldBitmap = bitmap
         heldFrame.setImageBitmap(bitmap)
         heldFrame.visibility = if (bitmap == null) GONE else VISIBLE
     }
-    fun captureFrame(): android.graphics.Bitmap? =
-        heldBitmap ?: (video.videoSurfaceView as? android.view.TextureView)?.bitmap
+    fun captureFrame(onCaptured: (android.graphics.Bitmap?) -> Unit) {
+        val frame = heldBitmap
+        if (frame != null) onCaptured(frame) else video.captureFrame(onCaptured)
+    }
+    fun freezeForExit(bitmap: android.graphics.Bitmap?) {
+        exiting = true
+        holdFrame(bitmap)
+        // 退出时只移动保帧图，避免独立 Surface 在返回页上留下透明洞。
+        video.visibility = INVISIBLE
+    }
     private val loading = NativePlayerLoading(activity).apply { visibility = GONE }
     private val danmaku = DanmakuOverlayView(activity)
     private val topBar = LinearLayout(activity).apply { visibility = GONE }
@@ -108,7 +117,7 @@ class NativePlayerView(
         override fun onRenderedFirstFrame() {
             postOnAnimation {
                 // 小窗的首帧不能清掉仍遮住完整播放页的交接帧。
-                if (video.player === player) holdFrame(null)
+                if (!exiting && video.player === player) holdFrame(null)
             }
         }
         override fun onEvents(player: Player, events: Player.Events) {
