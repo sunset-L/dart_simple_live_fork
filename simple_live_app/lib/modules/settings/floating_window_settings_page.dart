@@ -143,7 +143,6 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                 Obx(
                   () => SettingsNumber(
                     title: "小窗圆角",
-                    subtitle: "0 为视频直出；大于 0 使用 GPU 绘制透明圆角",
                     value: settings.floatingWindowCornerRadius.value,
                     min: 0,
                     max: 16,

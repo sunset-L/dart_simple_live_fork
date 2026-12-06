@@ -1209,7 +1209,6 @@ class NativePlayerManager private constructor() {
                 renderTimeMs: Long
             ) {
                 if (!isCurrentVideoSource(eventTime)) return
-                floatingWindow?.onRenderedFirstFrame(output)
                 videoSizeReadyForSource = true
                 // 相同尺寸换源可能不再发尺寸变化事件，首帧时同步当前源的显示尺寸。
                 onVideoSizeChanged(eventTime, exoPlayer.videoSize)
@@ -1535,7 +1534,7 @@ class NativePlayerManager private constructor() {
         }
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory, NativeColorExtractorsFactory())
             .createMediaSource(MediaItem.Builder().setUri(Uri.parse(url))
                 .setMediaId(videoSourceSequence.toString()).build())
 
@@ -1582,7 +1581,7 @@ class NativePlayerManager private constructor() {
         }
 
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory, NativeColorExtractorsFactory())
             .createMediaSource(MediaItem.Builder().setUri(Uri.parse(url))
                 .setMediaId(videoSourceSequence.toString()).build())
 
@@ -1777,7 +1776,7 @@ class NativePlayerManager private constructor() {
                 .onFailure { error -> Log.w(TAG, "Unable to hold floating return frame", error) }
         }
         // 交还输出必须独立于新流是否出帧。缓冲/停流时可能永远没有首帧，
-        // 截图最多等待 200ms，随后移除窗口并完成 Dart 正在等待的交接。
+        // 读取当前 Texture 快照后就移除窗口，完成 Dart 正在等待的交接，不等待新流首帧。
         try {
             request.window.hide()
         } finally {
