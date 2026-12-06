@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import android.media.AudioManager
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ImageButton
+import android.widget.ScrollView
 import android.text.TextUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -66,7 +68,13 @@ class NativePlayerView(
     private val status = TextView(activity)
     private var metricsText: TextView? = null
     private val superChat = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val superChatScroll = ScrollView(activity).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        addView(superChat, LayoutParams(-1, -2))
+    }
     private val seenSC = linkedSetOf<String>()
+    private val dismissedSC = linkedSetOf<String>()
     private val scTimers = mutableMapOf<String, Runnable>()
     private val lock = icon("unlock", "锁定控件") { setLocked(!locked) }.apply { visibility = GONE }
     private val danmakuButton = icon("danmaku", "弹幕开关") {
@@ -114,8 +122,8 @@ class NativePlayerView(
         addView(heldFrame, LayoutParams(-1, -1))
         addView(danmaku, LayoutParams(-1, -1))
         addView(loading, LayoutParams(dp(36), dp(36), Gravity.CENTER))
-        addView(superChat, LayoutParams(dp(240), -2, Gravity.START or Gravity.BOTTOM).apply {
-            leftMargin = dp(24); bottomMargin = dp(64)
+        addView(superChatScroll, LayoutParams(dp(280), -2, Gravity.START or Gravity.BOTTOM).apply {
+            leftMargin = dp(24); topMargin = dp(64); bottomMargin = dp(64)
         })
         status.setTextColor(Color.WHITE)
         status.textSize = 16f
@@ -177,6 +185,7 @@ class NativePlayerView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w != oldw || h != oldh) cancelGesture()
+        updateSuperChatLayout(w)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -211,6 +220,17 @@ class NativePlayerView(
             if (fullscreen) right + dp(12) else dp(4), if (fullscreen) bottom else 0)
         bottomBar.layoutParams = LayoutParams(-1, dp(48) + if (fullscreen) bottom else 0, Gravity.BOTTOM)
         lock.layoutParams = LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = right + dp(12) }
+        updateSuperChatLayout()
+    }
+
+    private fun updateSuperChatLayout(viewWidth: Int = width) {
+        val left = safeInsets[0] + dp(24)
+        val right = safeInsets[2] + dp(24)
+        val available = if (viewWidth > 0) (viewWidth - left - right).coerceAtLeast(0) else dp(280)
+        superChatScroll.layoutParams = LayoutParams(minOf(dp(280), available), -2, Gravity.START or Gravity.BOTTOM).apply {
+            leftMargin = left; rightMargin = right
+            topMargin = safeInsets[1] + dp(64); bottomMargin = safeInsets[3] + dp(64)
+        }
     }
 
     fun showQuality() = onShowPanel("quality")
@@ -279,6 +299,10 @@ class NativePlayerView(
         fun changed(vararg keys: String) = previous.isEmpty() || keys.any { previous[it] != values[it] }
         val optionsChanged = changed("fontSize", "fontWeight", "strokeWidth", "opacity", "area", "duration", "topMargin", "bottomMargin")
         data = values
+        if (changed("roomId", "siteId")) {
+            clearSuperChat()
+            dismissedSC.clear()
+        }
         if (changed("title", "userName")) title.text = "${values["title"] ?: "直播间"} - ${values["userName"] ?: ""}"
         if (changed("popularity")) subtitle.text = values["popularity"]?.toString() ?: "0"
         if (changed("durationText")) durationText.text = values["durationText"]?.toString() ?: "00:00:00"
@@ -303,7 +327,7 @@ class NativePlayerView(
             if (danmaku.visibility == GONE) danmaku.clearAll()
         }
         if (changed("scaleMode")) video.setScaleMode((values["scaleMode"] as? Number)?.toInt() ?: 0)
-        if (changed("superChats", "superChatEnabled", "playbackSuspended")) updateSuperChat(values)
+        if (changed("superChats", "superChatEnabled", "playbackSuspended", "roomId", "siteId")) updateSuperChat(values)
         if (optionsChanged) danmaku.applyOptions(
             number("fontSize", 16f), number("fontWeight", 4f).toInt(),
             number("opacity", 1f), number("area", .8f), number("duration", 10f).toInt(),
@@ -330,26 +354,29 @@ class NativePlayerView(
         for (raw in entries) {
             val item = raw as? Map<*, *> ?: continue
             val key = item["key"]?.toString() ?: continue
-            if (key in seenSC) continue
+            if (key in seenSC || key in dismissedSC) continue
             val remain = (item["endTime"] as? Number)?.toLong()?.minus(System.currentTimeMillis()) ?: 0L
             if (remain <= 0) continue
             seenSC.add(key)
             if (seenSC.size > 128) seenSC.remove(seenSC.first())
             if (superChat.childCount >= 4) removeSuperChat(scTimers.keys.first())
-            val card = TextView(activity).apply {
-                tag = key
-                text = item["text"]?.toString() ?: ""
-                textSize = 14f
-                maxLines = 4
-                setTextColor(Color.WHITE)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                setBackgroundColor(runCatching { Color.parseColor(item["color"]?.toString()) }
-                    .getOrDefault(0xCC37566B.toInt()))
+            val card = NativeSuperChatCard(activity, item) { dismissSuperChat(key) }.apply { tag = key }
+            superChat.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            val duration = remain.coerceAtMost(15000L)
+            val deadline = SystemClock.elapsedRealtime() + duration
+            val tick = object : Runnable {
+                override fun run() {
+                    // 移除、切房或替换后，旧的回调不能再改动当前卡片。
+                    if (scTimers[key] !== this) return
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    if (remaining <= 0L) { removeSuperChat(key); return }
+                    card.updateRemaining(remaining, duration)
+                    postDelayed(this, minOf(1000L, remaining))
+                }
             }
-            superChat.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-            val expire = Runnable { removeSuperChat(key) }
-            scTimers[key] = expire
-            postDelayed(expire, remain.coerceAtMost(15000L))
+            scTimers[key] = tick
+            tick.run()
+            superChatScroll.post { superChatScroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
     }
 
@@ -358,6 +385,12 @@ class NativePlayerView(
         for (i in superChat.childCount - 1 downTo 0) {
             if (superChat.getChildAt(i).tag == key) superChat.removeViewAt(i)
         }
+    }
+
+    private fun dismissSuperChat(key: String) {
+        dismissedSC.add(key)
+        if (dismissedSC.size > 128) dismissedSC.remove(dismissedSC.first())
+        removeSuperChat(key)
     }
 
     private fun clearSuperChat() {
@@ -581,6 +614,7 @@ class NativePlayerView(
         holdFrame(null)
         stopMetrics()
         clearSuperChat()
+        dismissedSC.clear()
         removeCallbacks(hideControls)
         for (view in listOf(topBar, bottomBar, lock)) view.animate().cancel()
         player.removeListener(playerListener)

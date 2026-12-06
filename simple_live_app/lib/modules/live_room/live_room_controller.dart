@@ -365,6 +365,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                   'color': sc.backgroundColor,
                   'message': sc.message,
                   'userName': sc.userName,
+                  'price': sc.price,
+                  'face': sc.face,
                   'endTime': sc.endTime.millisecondsSinceEpoch,
                 })
             .toList(),
