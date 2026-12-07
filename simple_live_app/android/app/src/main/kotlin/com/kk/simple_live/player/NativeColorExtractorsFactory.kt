@@ -21,11 +21,16 @@ import androidx.media3.extractor.text.SubtitleParser
 
 /**
  * 补齐 FLV AVC 提取器未传递的 SPS VUI 范围和传递函数字段。
- * 仅填缺失值；未知值保持未知，不改变媒体数据、色彩标准或输出 Surface。
+ * 在设备已启用 170M-as-sRGB 策略时，对已明确标记 BT709 的 AVC 初始化数据同步兼容。
+ * 仅包装 FLV；不处理 HLS/TS/MP4、帧内 SPS 或后续参数集变更，不改变输出 Surface。
  */
 class NativeColorExtractorsFactory(
     delegate: ExtractorsFactory = DefaultExtractorsFactory()
 ) : ForwardingExtractorsFactory(delegate) {
+    init {
+        AvcSrgbDevicePolicy.preload()
+    }
+
     override fun createExtractors(): Array<Extractor> = wrap(super.createExtractors())
 
     override fun createExtractors(
@@ -86,10 +91,12 @@ private class ColorFlvExtractor(delegate: FlvExtractor) : ForwardingExtractor(de
 
 private class ColorAvcTrackOutput(delegate: TrackOutput) : ForwardingTrackOutput(delegate) {
     private var loggedColorFill = false
+    private var loggedSrgbCompatibility = false
 
     override fun format(format: Format) {
         val filled = fillMissingAvcColorInfo(format)
-        super.format(filled)
+        val compatible = applyDeviceAvcSrgbCompatibility(filled)
+        super.format(compatible)
         if (filled !== format && !loggedColorFill) {
             loggedColorFill = true
             val before = format.colorInfo
@@ -99,7 +106,29 @@ private class ColorAvcTrackOutput(delegate: TrackOutput) : ForwardingTrackOutput
                 "range=${before?.colorRange ?: Format.NO_VALUE}->${after.colorRange}, " +
                 "transfer=${before?.colorTransfer ?: Format.NO_VALUE}->${after.colorTransfer}")
         }
+        if (compatible !== filled && !loggedSrgbCompatibility) {
+            loggedSrgbCompatibility = true
+            Log.i("NativeColorExtractors", "按设备 170M-as-sRGB 策略同步 FLV AVC 初始化颜色标记")
+        }
     }
+}
+
+private fun applyDeviceAvcSrgbCompatibility(format: Format): Format {
+    if (format.sampleMimeType != MimeTypes.VIDEO_H264 || format.drmInitData != null) return format
+    val color = format.colorInfo ?: return format
+    if (color.hdrStaticInfo != null || color.colorTransfer != C.COLOR_TRANSFER_SDR ||
+        (color.colorSpace != Format.NO_VALUE && color.colorSpace != C.COLOR_SPACE_BT709) ||
+        (color.lumaBitdepth != Format.NO_VALUE && color.lumaBitdepth != 8) ||
+        (color.chromaBitdepth != Format.NO_VALUE && color.chromaBitdepth != 8)) return format
+    if (!AvcSrgbDevicePolicy.isEnabled()) return format
+
+    val initializationData = AvcSrgbCompatibility.rewriteInitializationData(format.initializationData)
+    if (initializationData === format.initializationData) return format
+    return format.buildUpon()
+        .setInitializationData(initializationData)
+        // 仅同步 transfer；保留原有 range、primaries/matrix、位深与其他字段。
+        .setColorInfo(color.buildUpon().setColorTransfer(C.COLOR_TRANSFER_SRGB).build())
+        .build()
 }
 
 private fun fillMissingAvcColorInfo(format: Format): Format {
