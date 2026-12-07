@@ -58,21 +58,6 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                     },
                   ),
                 ),
-                AppStyle.divider,
-                Obx(
-                  () => SettingsSwitch(
-                    title: "离开前台自动暂停",
-                    // 说清边界。这条最容易误解成「拉通知栏也停」，
-                    // 而通知栏根本不会让 Activity 离开前台，天然不受影响；
-                    // 小窗播放是唯一被刻意排除的情况。
-                    subtitle: "按 Home 键、来电、锁屏离开时暂停，回到 App 自动续播；"
-                        "拉通知栏与小窗播放不受影响",
-                    value: controller.playerPauseOnHome.value,
-                    onChanged: (e) {
-                      controller.setPlayerPauseOnHome(e);
-                    },
-                  ),
-                ),
               ],
             ),
           ),

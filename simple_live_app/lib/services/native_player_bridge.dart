@@ -13,6 +13,8 @@ enum NativePlayerEventType {
   videoSize,
   floatingTap,
   floatingClosed,
+  playbackNotificationTap,
+  playbackStopped,
 
   /// 小窗还在、Dart 侧刚重新订阅：说明是「退到桌面再回来」的场景，
   /// 需要把 FloatingSession 的状态补回来。
@@ -154,6 +156,8 @@ class NativePlayerEvent {
   final String? stringValue;
   final int? width;
   final int? height;
+  final String? siteId;
+  final String? roomId;
 
   /// 原生侧按 SAR 修正后的真实显示宽高比（仅 [NativePlayerEventType.videoSize] 有值）。
   ///
@@ -170,6 +174,8 @@ class NativePlayerEvent {
     this.stringValue,
     this.width,
     this.height,
+    this.siteId,
+    this.roomId,
     this.aspectRatio,
     this.metrics,
   });
@@ -207,6 +213,15 @@ class NativePlayerEvent {
         );
       case "floatingTap":
         return const NativePlayerEvent(type: NativePlayerEventType.floatingTap);
+      case "playbackNotificationTap":
+        return const NativePlayerEvent(
+            type: NativePlayerEventType.playbackNotificationTap);
+      case "playbackStopped":
+        return NativePlayerEvent(
+          type: NativePlayerEventType.playbackStopped,
+          siteId: raw['siteId']?.toString(),
+          roomId: raw['roomId']?.toString(),
+        );
       case "floatingClosed":
         return const NativePlayerEvent(
           type: NativePlayerEventType.floatingClosed,
@@ -465,7 +480,10 @@ class NativePlayerBridge {
   }
 
   Future<void> open(String url,
-      {Map<String, String>? headers, bool forceReload = false}) async {
+      {required String siteId,
+      required String roomId,
+      Map<String, String>? headers,
+      bool forceReload = false}) async {
     _ensureListening();
     videoWidth = null;
     videoHeight = null;
@@ -473,6 +491,8 @@ class NativePlayerBridge {
       "url": url,
       "headers": headers,
       "forceReload": forceReload,
+      "siteId": siteId,
+      "roomId": roomId,
     });
   }
 
@@ -485,7 +505,10 @@ class NativePlayerBridge {
   /// 与 [open] 的区别：open 会重置首帧标记，Dart 侧随之盖上 loading 遮罩，
   /// 表现为黑屏转圈。switchSource 不做这个重置，画面上上一帧还在，
   /// 用于直播地址签名过期后的续播。
-  Future<void> switchSource(String url, {Map<String, String>? headers}) async {
+  Future<void> switchSource(String url,
+      {required String siteId,
+      required String roomId,
+      Map<String, String>? headers}) async {
     _ensureListening();
     // 换源失败必须上报，不能让界面误以为已经成功切换。
     videoWidth = null;
@@ -493,13 +516,24 @@ class NativePlayerBridge {
     await _method.invokeMethod("switchSource", {
       "url": url,
       "headers": headers,
+      "siteId": siteId,
+      "roomId": roomId,
     });
   }
 
-  /// 原生播放器里是否还有一条活着的流
-  ///
-  /// 从悬浮小窗/同一主播回到播放页时，用它判断能否直接接管画面，
-  /// 避免重新取流导致的一次 loading。交还页面时用 [requireReady] 排除卡住的缓冲流。
+  /// 当前媒体源所属的直播间，不受尚未播放的新页面元数据影响。
+  Future<Map<String, String>?> getPlaybackRoom() async {
+    final room =
+        await _method.invokeMapMethod<String, dynamic>("getPlaybackRoom");
+    final siteId = room?["siteId"]?.toString();
+    final roomId = room?["roomId"]?.toString();
+    if (siteId == null || roomId == null || siteId.isEmpty || roomId.isEmpty) {
+      return null;
+    }
+    return {"siteId": siteId, "roomId": roomId};
+  }
+
+  /// 原生播放器里是否还有活着的流；交还页面时用 [requireReady] 排除缓冲流。
   Future<bool> hasActiveStream({bool requireReady = false}) async {
     try {
       final result = await _method.invokeMethod<bool>(
@@ -516,18 +550,20 @@ class NativePlayerBridge {
     await _method.invokeMethod("pause");
   }
 
-  /// 「按 Home 键自动暂停」开关
-  ///
-  /// 判断发生在原生侧（onUserLeaveHint），所以这个开关必须下发到原生，
-  /// Dart 侧的 didChangeAppLifecycleState 做不到「区分 Home 与来电」。
-  /// 原生侧还会自行排除小窗播放的情况（见 NativePlayerManager.onUserLeaveHint）。
-  Future<void> setPauseOnHome(bool enabled) async {
-    try {
-      await _method.invokeMethod("setPauseOnHome", enabled);
-    } catch (_) {
-      // 旧原生实现没有这个方法时静默忽略
-    }
-  }
+  /// 本次主动退到桌面听播，原生先请求媒体前台服务，再隐藏页面。
+  Future<bool> startBackgroundPlayback({
+    required String siteId,
+    required String roomId,
+    required String title,
+    required String artist,
+  }) async =>
+      await _method.invokeMethod<bool>('startBackgroundPlayback', {
+        'siteId': siteId,
+        'roomId': roomId,
+        'title': title,
+        'artist': artist,
+      }) ??
+      false;
 
   Future<void> stop() async {
     await _method.invokeMethod("stop");

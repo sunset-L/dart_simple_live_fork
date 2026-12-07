@@ -217,7 +217,10 @@ class FloatingSession {
       if (!scheduled || url != actual || !await native.isPlaying()) {
         if (!isCurrent()) return;
         Log.d("小窗${scheduled ? '地址续期' : '自动切线'}：线路${index + 1}");
-        await native.switchSource(url, headers: playUrl.headers);
+        await native.switchSource(url,
+            siteId: targetSite.id,
+            roomId: targetRoomId,
+            headers: playUrl.headers);
         if (!isCurrent()) return;
       }
       updatePlaybackMetadata(
@@ -577,6 +580,9 @@ class FloatingSession {
           break;
         case NativePlayerEventType.floatingTap:
           _onTap();
+          break;
+        case NativePlayerEventType.playbackNotificationTap:
+          unawaited(_onPlaybackNotificationTap());
           break;
         case NativePlayerEventType.floatingClosed:
           _onClosed();
@@ -1170,7 +1176,20 @@ class FloatingSession {
   /// 3. **已经停在直播页**
   ///    如果当前路由就是直播页，绝不能再 push 一层，
   ///    否则同样会出现「返回还在直播页」。
-  Future<void> _openRoomPage(Site site, String roomId) async {
+  Future<void> _onPlaybackNotificationTap() async {
+    try {
+      final room = await NativePlayerBridge.instance.getPlaybackRoom();
+      if (room == null) return;
+      final site = Sites.allSites[room['siteId']];
+      if (site == null) return;
+      await _openRoomPage(site, room['roomId']!, requireFloatingReturn: false);
+    } catch (e) {
+      Log.logPrint(e);
+    }
+  }
+
+  Future<void> _openRoomPage(Site site, String roomId,
+      {bool requireFloatingReturn = true}) async {
     if (_openingRoomPage) {
       Log.d("正在打开直播页，忽略重复点击");
       return;
@@ -1191,9 +1210,14 @@ class FloatingSession {
         return;
       }
       // 等待期间用户可能已经放弃（关掉小窗），不必再开页面
-      if (!restoredFromFloating) {
+      if (requireFloatingReturn && !restoredFromFloating) {
         return;
       }
+      if (!requireFloatingReturn) {
+        final room = await NativePlayerBridge.instance.getPlaybackRoom();
+        if (room?['siteId'] != site.id || room?['roomId'] != roomId) return;
+      }
+      if (Get.currentRoute == RoutePath.kLiveRoomDetail) return;
       await NativePlayerBridge.instance.preparePlayerEntry();
       await Get.toNamed(
         RoutePath.kLiveRoomDetail,

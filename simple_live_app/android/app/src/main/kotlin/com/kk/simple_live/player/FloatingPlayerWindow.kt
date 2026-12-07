@@ -327,7 +327,7 @@ class FloatingPlayerWindow(
      * `NativePlayerManager.floatingWindow` 只在第一次进小窗时创建、
      * 之后**不会再置空**（它是个可复用对象）。所以判断「现在是不是小窗播放」
      * 只看 `floatingWindow != null` 是错的——用户进过一次小窗之后，
-     * 那个判断永远为真，导致「离开前台自动暂停」从那一刻起彻底失效。
+     * 那个判断永远为真，导致普通播放页之后错误跳过默认后台停流。
      * 必须问窗口自己：现在到底显示着没有。
      *
      * 【为什么叫 isWindowShowing 而不是 isShowing】

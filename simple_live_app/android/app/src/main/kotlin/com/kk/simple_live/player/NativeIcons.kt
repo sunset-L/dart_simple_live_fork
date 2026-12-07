@@ -34,6 +34,7 @@ object NativeIcons {
     fun drawable(icon: String, color: Int = Color.WHITE): Drawable {
         val vector = when (icon) {
             "cast" -> com.kk.simple_live.R.drawable.player_cast_tv
+            "backgroundAudio" -> com.kk.simple_live.R.drawable.ic_stat_playback
             "danmaku" -> com.kk.simple_live.R.drawable.player_danmaku_on
             "danmakuOff" -> com.kk.simple_live.R.drawable.player_danmaku_off
             "danmakuSettings" -> com.kk.simple_live.R.drawable.player_danmaku_settings

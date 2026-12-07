@@ -153,11 +153,6 @@ class AppSettingsController extends GetxController {
     playerForceHttps.value = LocalStorageService.instance
         .getValue(LocalStorageService.kPlayerForceHttps, false);
 
-    // 「按 Home 键自动暂停」默认关闭：直播场景多数人希望退出去还能听到声音，
-    // 或者干脆让它进小窗继续播。想省电/省流的用户自己打开。
-    playerPauseOnHome.value = LocalStorageService.instance
-        .getValue(LocalStorageService.kPlayerPauseOnHome, false);
-
     autoFullScreen.value = LocalStorageService.instance
         .getValue(LocalStorageService.kAutoFullScreen, false);
 
@@ -732,26 +727,5 @@ class AppSettingsController extends GetxController {
     playerForceHttps.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kPlayerForceHttps, e);
-  }
-
-  /// 按 Home 键自动暂停
-  ///
-  /// 【语义边界（用户明确要求）】
-  /// 只在「用户主动离开 App」时暂停，也就是按 Home 键 / 最近任务键。
-  /// - 来电、锁屏、拉通知栏、跳授权页 → **不暂停**
-  /// - 小窗正在播放 → **不暂停**（那正是小窗存在的意义）
-  /// - 按返回键进小窗 → 不暂停
-  ///
-  /// 实现放在原生 `onUserLeaveHint`：那是系统唯一「用户主动离开」的信号，
-  /// Dart 侧的 `AppLifecycleState` 分不出 Home 和来电，做到 Flutter 层
-  /// 就必然误伤。设 false 时原生侧连判断都跳过。
-  var playerPauseOnHome = false.obs;
-  void setPlayerPauseOnHome(bool e) {
-    playerPauseOnHome.value = e;
-    LocalStorageService.instance
-        .setValue(LocalStorageService.kPlayerPauseOnHome, e);
-    // 立即下发给原生，用户改完开关后不用退回直播间再进一次才生效。
-    // 失败静默：原生不支持时只是这次不生效，不影响已存下的配置。
-    NativePlayerBridge.instance.setPauseOnHome(e);
   }
 }

@@ -150,6 +150,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 是否处于后台
   var isBackground = false;
   bool _backgroundPlaybackSuspended = false;
+  bool _backgroundPlaybackExplicitlyStopped = false;
+  bool _backgroundAudioEnabled = false;
+  Future<void>? _backgroundDanmakuStop;
+
+  @override
+  bool get canSyncNativePage => !isBackground;
 
   /// 直播间加载失败
   var loadError = false.obs;
@@ -576,16 +582,17 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         removeFollowUser();
         return;
       case 'share':
-        share();
+      case 'copyRoom':
+        unawaited(share());
+        return;
+      case 'backgroundAudio':
+        unawaited(_startBackgroundAudio());
         return;
       case 'playbackInfo':
         unawaited(showDebugInfo());
         return;
       case 'copyMessage':
         if (value is String) Utils.copyToClipboard(value);
-        return;
-      case 'copyRoom':
-        copyUrl();
         return;
       case 'copyError':
         copyErrorDetail();
@@ -738,6 +745,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (_disposed || _closingLiveRoom) return false;
     isBackground = false;
     _backgroundPlaybackSuspended = false;
+    _backgroundPlaybackExplicitlyStopped = false;
+    _backgroundAudioEnabled = false;
     isFloating.value = false;
     isPlayerHandedOver = false;
     // 页面仍存活时，旧小窗续流回调也可能正在等待网络结果。
@@ -784,7 +793,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (!isCurrent()) return;
 
     final session = FloatingSession.instance;
-    final sameRoom = session.hasSession && session.isSameRoom(site, roomId);
+    final playbackRoom = await nativePlayer.getPlaybackRoom();
+    if (!isCurrent()) return;
+    final sameRoom = (session.hasSession && session.isSameRoom(site, roomId)) ||
+        (playbackRoom?['siteId'] == site.id &&
+            playbackRoom?['roomId'] == roomId);
     // BUFFERING 只代表播放器尝试过加载，不保证旧流仍可播放。
     // 加载中返回必须重新取流，不能跳过加载后继续守着失效地址。
     if (sameRoom) {
@@ -858,6 +871,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         _backgroundPlaybackSuspended) {
       return;
     }
+    if (isBackground) {
+      // 后台只保留一次到点唤醒，不逐秒刷新不可见倒计时。
+      final delay = _autoExitDeadline!.difference(DateTime.now());
+      autoExitTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
+        if (_disposed || !isBackground || !autoExitEnable.value) return;
+        _autoExitDeadline = null;
+        unawaited(showAutoExitPrompt());
+      });
+      return;
+    }
     void tick() {
       final remaining =
           _autoExitDeadline!.difference(DateTime.now()).inMilliseconds;
@@ -880,6 +903,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   Future<void> showAutoExitPrompt() async {
     if (_disposed || _closingLiveRoom || _autoExitPromptShowing) {
+      return;
+    }
+    if (isBackground) {
+      // 后台没有用户可以确认倒计时弹窗；到点直接停播，不创建隐藏的界面。
+      _stopBackgroundPlaybackStream(explicitStop: true);
       return;
     }
     _autoExitPromptShowing = true;
@@ -949,6 +977,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void refreshRoom() {
     if (_disposed || _closingLiveRoom) return;
+    if (!isBackground) {
+      _backgroundPlaybackSuspended = false;
+      _backgroundPlaybackExplicitlyStopped = false;
+    }
     if (currentQuality >= 0 && currentQuality < qualites.length) {
       _requestedQuality = qualites[currentQuality];
     }
@@ -986,7 +1018,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 接收到WebSocket信息
   void onWSMessage(LiveMessage msg) {
-    if (_backgroundPlaybackSuspended) return;
+    if (_backgroundPlaybackSuspended || isBackground) return;
     if (msg.type == LiveMessageType.chat) {
       if (messages.length >= 200) {
         messages.removeAt(0);
@@ -1117,10 +1149,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (detail.value!.isRecord) {
         addSysMsg("当前主播未开播，正在轮播录像");
       }
-      addSysMsg("开始连接弹幕服务器");
-      initDanmau();
-      liveDanmaku.start(detail.value?.danmakuData);
-      startLiveDurationTimer(); // 启动开播时长定时器
+      if (!isBackground) {
+        addSysMsg("开始连接弹幕服务器");
+        initDanmau();
+        liveDanmaku.start(detail.value?.danmakuData);
+        startLiveDurationTimer();
+      }
     } catch (e) {
       if (!_isPlaybackCurrent(generation)) return;
       Log.logPrint(e);
@@ -1744,7 +1778,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   @override
-  bool get allowPlaybackWakelock => !_backgroundPlaybackSuspended;
+  bool get allowPlaybackWakelock =>
+      !isBackground && !_backgroundPlaybackSuspended;
 
   @override
   void onVideoSizeChanged(int width, int height) {
@@ -1879,6 +1914,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void _scheduleDouyinResolutionCheck() {
+    if (isBackground) return;
     if (site.id != Constant.kDouyin ||
         detail.value?.isRecord == true ||
         currentQuality != 0 ||
@@ -1910,6 +1946,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     String expectedUrl,
   ) async {
     bool isCurrent() =>
+        !isBackground &&
         _isPlaybackCurrent(generation) &&
         revision == _sourceRevision &&
         index == currentLineIndex &&
@@ -2226,7 +2263,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (isPlayerHandedOver) {
         if (!isCurrent()) return;
         currentPlayUrl.value = url;
-        await nativePlayer.switchSource(url, headers: playHeaders);
+        await nativePlayer.switchSource(url,
+            siteId: site.id, roomId: roomId, headers: playHeaders);
         if (!isCurrent()) return;
         _syncFloatingLine();
       } else {
@@ -2236,10 +2274,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         if (!isCurrent()) return;
         currentPlayUrl.value = url;
         if (alive) {
-          await nativePlayer.switchSource(url, headers: playHeaders);
+          await nativePlayer.switchSource(url,
+              siteId: site.id, roomId: roomId, headers: playHeaders);
         } else {
           await nativePlayer.open(url,
-              headers: playHeaders, forceReload: forceReload);
+              siteId: site.id,
+              roomId: roomId,
+              headers: playHeaders,
+              forceReload: forceReload);
         }
       }
       if (!isCurrent()) return;
@@ -2551,11 +2593,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 读取SC
   void getSuperChatMessage() async {
+    if (isBackground || _disposed) return;
     final generation = _playbackGeneration;
     try {
       var sc =
           await site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId);
-      if (!_isPlaybackCurrent(generation)) return;
+      if (!_isPlaybackCurrent(generation) || isBackground) return;
       superChats.addAll(sc);
     } catch (e) {
       if (!_isPlaybackCurrent(generation)) return;
@@ -2622,19 +2665,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     EventBus.instance.emit(Constant.kUpdateFollow, id);
   }
 
-  void share() {
-    if (detail.value == null) {
+  Future<void> share() async {
+    final url = detail.value?.url;
+    if (url == null || url.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: url));
+      _showToast("已复制直播间链接");
+    } catch (e) {
+      Log.logPrint(e);
+      _showToast("复制链接失败");
       return;
     }
-    SharePlus.instance.share(ShareParams(uri: Uri.parse(detail.value!.url)));
+    if (_disposed) return;
+    try {
+      await SharePlus.instance.share(ShareParams(uri: Uri.parse(url)));
+    } catch (e) {
+      Log.logPrint(e);
+      _showToast("链接已复制，暂时无法打开分享");
+    }
   }
 
   void copyUrl() {
-    if (detail.value == null) {
-      return;
-    }
-    Utils.copyToClipboard(detail.value!.url);
-    _showToast("已复制直播间链接");
+    unawaited(share());
   }
 
   bool _copyingPlayUrl = false;
@@ -2891,6 +2943,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
+    _backgroundPlaybackSuspended = false;
+    _backgroundPlaybackExplicitlyStopped = false;
+    _backgroundAudioEnabled = false;
     final generation = _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     _cancelUrlRefresh();
@@ -2968,31 +3023,57 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     _showToast("已复制错误信息");
   }
 
+  Future<void> _startBackgroundAudio() async {
+    if (_disposed ||
+        _closingLiveRoom ||
+        isBackground ||
+        _backgroundAudioEnabled) {
+      return;
+    }
+    _backgroundAudioEnabled = true;
+    try {
+      final started = await nativePlayer.startBackgroundPlayback(
+        siteId: site.id,
+        roomId: roomId,
+        title: detail.value?.title ?? '直播间',
+        artist: '$displayUserName · ${site.name}',
+      );
+      if (!started) {
+        _backgroundAudioEnabled = false;
+        if (!_disposed) _showToast('暂时无法后台播放，请等待直播开始后重试');
+      }
+    } catch (e) {
+      _backgroundAudioEnabled = false;
+      Log.logPrint(e);
+      if (!_disposed) _showToast('无法开启后台播放，请重试');
+    }
+  }
+
   void _suspendBackgroundPlayback() {
     if (_disposed ||
-        _backgroundPlaybackSuspended ||
+        isBackground ||
         isPlayerHandedOver ||
         isFloating.value ||
         FloatingSession.instance.isFloating.value) {
       return;
     }
     isBackground = true;
-    _backgroundPlaybackSuspended = true;
-    // 让已经发出的取流请求失效，防止结果在后台重新启动播放器。
-    _invalidatePlaybackGeneration();
-    _resetPlaybackRecovery();
-    _cancelUrlRefresh();
-    stopHealthCheck();
-    liveDanmaku.stop();
+    if (!_backgroundAudioEnabled) {
+      _stopBackgroundPlaybackStream();
+    }
+    _resumeAutoExitCountdown();
+    // 后台听播保留续流、断流恢复和关闭倒计时，只暂停画面相关业务。
+    _cancelDouyinResolutionCheck();
+    _douyinWebConfirmationTimer?.cancel();
+    _douyinWebConfirmationTimer = null;
+    _backgroundDanmakuStop = liveDanmaku.stop().catchError((Object e) {
+      Log.logPrint(e);
+    });
     _liveDurationTimer?.cancel();
     _nativeMessageTimer?.cancel();
     _nativeMessageTimer = null;
     _pendingNativeMessages.clear();
     superChats.clear();
-    autoExitTimer?.cancel();
-    unawaited(nativePlayer.stop().catchError((e) {
-      Log.logPrint(e);
-    }));
     unawaited(nativePlayer.clearFullscreenDanmaku().catchError((e) {
       Log.logPrint(e);
     }));
@@ -3001,14 +3082,73 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
   }
 
   void _resumeBackgroundPlayback() {
-    if (_disposed || !_backgroundPlaybackSuspended || _closingLiveRoom) return;
+    if (_disposed || !isBackground || _closingLiveRoom) return;
+    // 回到播放页结束本次听播；下一次直接按 Home 仍按默认策略停播。
+    _backgroundAudioEnabled = false;
+    if (_backgroundPlaybackExplicitlyStopped) {
+      isBackground = false;
+      syncNativePage();
+      return;
+    }
+    final streamStopped = _backgroundPlaybackSuspended;
     _backgroundPlaybackSuspended = false;
     isBackground = false;
-    _shouldAdoptStream = false;
     _resumeAutoExitCountdown();
-    // 停流后旧 URL 可能已失效，重新获取详情、取流并重新连接弹幕。
-    refreshRoom();
+    if (streamStopped) {
+      _shouldAdoptStream = false;
+      refreshRoom();
+    } else {
+      unawaited(_resumeForegroundChat());
+      startLiveDurationTimer();
+      unawaited(_restorePlaybackWakelock());
+      _scheduleDouyinResolutionCheck();
+    }
     syncNativePage();
+  }
+
+  void _stopBackgroundPlaybackStream({bool explicitStop = false}) {
+    _backgroundAudioEnabled = false;
+    if (explicitStop) _backgroundPlaybackExplicitlyStopped = true;
+    _backgroundPlaybackSuspended = true;
+    _invalidatePlaybackGeneration();
+    _resetPlaybackRecovery();
+    _cancelUrlRefresh();
+    stopHealthCheck();
+    autoExitTimer?.cancel();
+    unawaited(nativePlayer.stop().catchError((e) {
+      Log.logPrint(e);
+    }));
+  }
+
+  @override
+  void onPlaybackStopped(NativePlayerEvent event) {
+    if (_disposed ||
+        isPlayerHandedOver ||
+        isFloating.value ||
+        event.siteId != site.id ||
+        event.roomId != roomId) {
+      return;
+    }
+    _stopBackgroundPlaybackStream(explicitStop: true);
+    buffering.value = false;
+    unawaited(WakelockPlus.disable());
+    syncNativePage();
+  }
+
+  Future<void> _resumeForegroundChat() async {
+    try {
+      final generation = _playbackGeneration;
+      await _backgroundDanmakuStop;
+      if (!_isPlaybackCurrent(generation) ||
+          isBackground ||
+          !detailLoaded.value) {
+        return;
+      }
+      initDanmau();
+      await liveDanmaku.start(detail.value?.danmakuData);
+    } catch (e) {
+      Log.logPrint(e);
+    }
   }
 
   @override
@@ -3024,6 +3164,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
 
   // 用于启动开播时长计算和更新的函数
   void startLiveDurationTimer() {
+    if (isBackground) return;
     // 如果不是直播状态或者 showTime 为空，则不启动定时器
     if (!(detail.value?.status ?? false) || detail.value?.showTime == null) {
       liveDuration.value = "00:00:00"; // 未开播时显示 00:00:00

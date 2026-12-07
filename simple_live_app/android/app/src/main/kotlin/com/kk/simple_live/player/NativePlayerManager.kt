@@ -22,6 +22,7 @@ import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.media3.common.C
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -263,26 +264,15 @@ class NativePlayerManager private constructor() {
     /** 是否处于错误状态 */
     private var hasError = false
 
-    /**
-     * 「离开前台自动暂停」是否启用。
-     *
-     * 由 Dart 侧设置项同步过来。原生侧需要自己存，
-     * 是因为判断时机在 Activity 离开前台的瞬间，那时 Dart 侧可能已经不在前台。
-     */
-    private var pauseOnHome = false
-
-    /**
-     * 是否已被「离开前台」自动暂停过（用于回来时自动续播）。
-     *
-     * 【为什么需要这个标记】
-     * 只恢复「自己暂停的那一次」。用户手动暂停的播放，回到前台不该被拉起来。
-     *
-     * 判断「是否小窗播放」**必须问窗口自己**（`floatingWindow?.isWindowShowing()`），
-     * 不能用 `floatingWindow != null`：那个对象只在第一次进小窗时创建，
-     * 之后不会置空。用它判断会让「离开自动暂停」在用户进过一次小窗后永久失效。
-     */
-    private var pausedByHome = false
+    /** 本次页面是否已在后台停流，避免重复清理媒体源。 */
     private var stoppedPageInBackground = false
+    private var backgroundPlaybackRequested = false
+    private var backgroundAudioOnly = false
+    private var playbackTitle = "直播间"
+    private var playbackArtist = "Simple Live"
+    private var playbackSiteId: String? = null
+    private var playbackRoomId: String? = null
+    private var pendingPlaybackNotificationTap = false
 
     /** 最近一次已知的**显示**视频尺寸（只由 VideoSize 回调写入） */
     private var videoWidth = 0
@@ -424,6 +414,10 @@ class NativePlayerManager private constructor() {
                             pendingFloatingTap = false
                             emit("floatingTap")
                         }
+                        if (pendingPlaybackNotificationTap) {
+                            pendingPlaybackNotificationTap = false
+                            emit("playbackNotificationTap")
+                        }
                     }
 
                     override fun onCancel(arguments: Any?) {
@@ -466,11 +460,105 @@ class NativePlayerManager private constructor() {
         stopLandscapeOrientationChanges()
         activity = null
         activityVisible = false
+        updateBackgroundVideoMode()
     }
 
     fun onActivityVisibilityChanged(visible: Boolean) {
         // 多窗口下失去焦点 / onPause 不代表不可见，使用 onStart / onStop 判断。
         activityVisible = visible
+        updateBackgroundVideoMode()
+        syncPlaybackService()
+    }
+
+    /** 没有可见页面或小窗时停用视频轨道，避免向离屏 Surface 持续解码送帧。 */
+    private fun updateBackgroundVideoMode() {
+        val audioOnly = !activityVisible && !isFloating && !isFloatingVisible()
+        if (backgroundAudioOnly == audioOnly) return
+        backgroundAudioOnly = audioOnly
+        val p = player ?: return
+        // 回前台先重绑有效输出，再恢复视频；进后台不走截图和过渡动画。
+        applySurface()
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+    }
+
+    /** 房间身份随媒体源绑定，不能被尚未开始播放的新页面元数据覆盖。 */
+    private fun bindPlaybackRoom(data: Map<*, *>): Boolean {
+        val siteId = data["siteId"]?.toString()?.takeIf { it.isNotBlank() } ?: return false
+        val roomId = data["roomId"]?.toString()?.takeIf { it.isNotBlank() } ?: return false
+        if (playbackSiteId != siteId || playbackRoomId != roomId) {
+            backgroundPlaybackRequested = false
+            playbackTitle = "直播间"
+            playbackArtist = "Simple Live"
+        }
+        playbackSiteId = siteId
+        playbackRoomId = roomId
+        return true
+    }
+
+    private fun startBackgroundPlayback(data: Map<*, *>): Boolean {
+        val act = activity ?: return false
+        val p = player ?: return false
+        if (!activityVisible || fullscreenView == null || isFloating || isFloatingVisible() ||
+            !hasActiveStream() || data["siteId"] != playbackSiteId ||
+            data["roomId"] != playbackRoomId) return false
+        playbackTitle = data["title"]?.toString()?.takeIf { it.isNotBlank() } ?: "直播间"
+        playbackArtist = data["artist"]?.toString()?.takeIf { it.isNotBlank() } ?: "Simple Live"
+        backgroundPlaybackRequested = true
+        stoppedPageInBackground = false
+        // 必须在可见页面中请求媒体前台服务，再退到桌面。
+        if (!NativePlaybackService.sync(act.applicationContext)) {
+            backgroundPlaybackRequested = false
+            return false
+        }
+        val wasPlaying = p.playWhenReady
+        p.playWhenReady = true
+        val moved = try { act.moveTaskToBack(true) } catch (error: RuntimeException) {
+            Log.w(TAG, "Unable to enter background playback", error)
+            false
+        }
+        if (moved) return true
+        backgroundPlaybackRequested = false
+        p.playWhenReady = wasPlaying
+        syncPlaybackService()
+        return false
+    }
+
+    fun playbackServicePlayer(): ExoPlayer? = player
+    fun playbackNotificationTitle(): String = playbackTitle
+    fun playbackNotificationArtist(): String = playbackArtist
+    fun isBackgroundAudioOnly(): Boolean = backgroundAudioOnly
+
+    fun needsPlaybackService(): Boolean {
+        // 仅由“更多 → 后台播放”开启；缓冲或断流恢复期间也保留停止入口。
+        return backgroundPlaybackRequested && player != null && !currentUrl.isNullOrEmpty() &&
+            !stoppedPageInBackground && !isFloating && !isFloatingVisible()
+    }
+
+    private fun syncPlaybackService() {
+        val context = appContext ?: return
+        NativePlaybackService.sync(context)
+    }
+
+    fun setPlaybackFromNotification(playing: Boolean) {
+        if (!needsPlaybackService()) return
+        player?.playWhenReady = playing
+    }
+
+    fun stopPlaybackFromNotification() {
+        if (!needsPlaybackService()) return
+        val room = mapOf("siteId" to playbackSiteId, "roomId" to playbackRoomId)
+        stop()
+        emit("playbackStopped", room)
+    }
+
+    fun onPlaybackNotificationTap() {
+        if (isFloating || isFloatingVisible()) {
+            onFloatingTap(allowSystemWindow = false)
+            return
+        }
+        if (eventSink == null) pendingPlaybackNotificationTap = true
+        else emit("playbackNotificationTap")
     }
 
     /**
@@ -479,30 +567,14 @@ class NativePlayerManager private constructor() {
      * 【绝不能写成 `floatingWindow != null`】
      * 那个字段只是个可复用的窗口对象，用户第一次进小窗时创建，
      * 之后**永远不会被置空**。用它判断「现在是不是小窗播放」，
-     * 会让「离开前台自动暂停」在用户进过一次小窗之后永远失效——
-     * 这正是「开了开关却不生效」的根因。
+     * 会把已关闭的小窗也当成正在播放，错误跳过默认后台停流。
      * 必须问窗口自己当前是否可见。
      */
     private fun isFloatingVisible(): Boolean = floatingWindow?.isWindowShowing() == true
 
-    /**
-     * Activity 离开前台时调用（由 MainActivity 的 onPause / onUserLeaveHint 转发）。
-     *
-     * 【触发条件：只有例外，没有白名单】
-     * 需求是「进入后台就暂停」，只有这一种情况**不暂停**：
-     * - **小窗正在显示**：小窗存在的意义就是退到后台继续看，
-     *   暂停了用户点回来还得手动点一下，比不暂停更糟。
-     *
-     * 拉下通知栏不暂停，但这不是靠「识别通知栏」做到的：
-     * 通知栏展开**不会**让 Activity 离开前台，系统根本不回调 onPause，
-     * 所以天然不受影响，不需要额外判断，也不会被这里误伤。
-     *
-     * 来电、锁屏、按 Home 键、按最近任务键都会走到这里，一律暂停。
-     *
-     * 后台暂停不清原生视频输出，回前台后直接恢复。
-     */
+    /** 普通播放页离开时停流；仅显式后台听播与可见小窗保留播放。 */
     fun onBackground() {
-        // 完整播放页退到后台必须停网络/解码，不受旧的“按 Home 暂停”选项影响。
+        if (backgroundPlaybackRequested) return
         if (fullscreenView != null && !isFloatingVisible() && !isFloating) {
             if (!stoppedPageInBackground) {
                 stoppedPageInBackground = true
@@ -511,47 +583,13 @@ class NativePlayerManager private constructor() {
             }
             return
         }
-        if (!pauseOnHome) {
-            return
-        }
-        // 小窗在播时无论什么原因都不暂停
-        if (isFloatingVisible() || isFloating) {
-            return
-        }
-        val p = player ?: return
-        // 已经暂停就不要再改标记：那可能是用户自己停的
-        if (!p.playWhenReady) {
-            return
-        }
-        p.playWhenReady = false
-        pausedByHome = true
-        Log.d(TAG, "app went background, paused playback")
     }
 
-    /**
-     * App 回到前台时调用（由 MainActivity.onResume 转发）。
-     *
-     * 只为「自动暂停」这一种情况恢复播放：
-     * 用 [pausedByHome] 标记，就不会把用户自己手动暂停的播放重新拉起来。
-     * 恢复放在这里而不是靠 Dart 侧，是因为此时页面可能还没构建完，
-     * 早点让播放器重新拉流，画面能更早回来。
-     */
+    /** 回到前台结束本次听播；停流后的有效 URL 由 Dart 页面重新获取。 */
     fun onUserReturn() {
-        if (stoppedPageInBackground) {
-            // Dart 重新读取房间及最新地址；不能直接重播可能过期的旧地址。
-            stoppedPageInBackground = false
-            return
-        }
-        if (!pausedByHome) {
-            return
-        }
-        pausedByHome = false
-        // 小窗期间被打开的话不要抢：小窗自己有播放状态
-        if (isFloating || isFloatingVisible()) {
-            return
-        }
-        player?.playWhenReady = true
-        Log.d(TAG, "app returned to foreground, resumed playback")
+        backgroundPlaybackRequested = false
+        syncPlaybackService()
+        stoppedPageInBackground = false
     }
 
     private fun windowOrientation(act: Activity): Int {
@@ -689,6 +727,10 @@ class NativePlayerManager private constructor() {
                 }
                 val headers = (args["headers"] as? Map<*, *>)?.entries
                     ?.associate { it.key.toString() to it.value.toString() }
+                if (!bindPlaybackRoom(args)) {
+                    result.error("bad_args", "直播间信息为空", null)
+                    return
+                }
                 open(url, headers, args["forceReload"] == true)
                 result.success(true)
             }
@@ -711,6 +753,10 @@ class NativePlayerManager private constructor() {
                     ?.associate { it.key.toString() to it.value.toString() }
                 if (player == null) {
                     result.error("no_player", "播放器已关闭", null)
+                    return
+                }
+                if (!bindPlaybackRoom(args)) {
+                    result.error("bad_args", "直播间信息为空", null)
                     return
                 }
                 switchSource(url, headers)
@@ -870,13 +916,14 @@ class NativePlayerManager private constructor() {
                 result.success(true)
             }
 
-            // 「按 Home 键自动暂停」开关。
-            //
-            // 只有 Dart 侧把这个开关打开、且当前**不是小窗播放**时才生效，
-            // 具体判断在 onUserLeaveHint()。
-            "setPauseOnHome" -> {
-                pauseOnHome = arguments as? Boolean ?: false
-                result.success(true)
+            "startBackgroundPlayback" -> {
+                result.success(startBackgroundPlayback(arguments as? Map<*, *> ?: emptyMap<Any, Any>()))
+            }
+
+            "getPlaybackRoom" -> {
+                result.success(if (currentUrl.isNullOrEmpty()) null else mapOf(
+                    "siteId" to playbackSiteId, "roomId" to playbackRoomId,
+                ))
             }
 
             // 初始方向由点击决定，后续翻向由稳定的物理姿态决定。
@@ -1096,9 +1143,17 @@ class NativePlayerManager private constructor() {
 
         val exoPlayer = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                syncPlaybackService()
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
@@ -1272,6 +1327,8 @@ class NativePlayerManager private constructor() {
         })
 
         player = exoPlayer
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, backgroundAudioOnly).build()
         applyPlaybackVolume()
         boundSurface = null
         applySurface()
@@ -1506,12 +1563,13 @@ class NativePlayerManager private constructor() {
     @SuppressLint("UnsafeOptInUsageError")
     fun open(url: String, headers: Map<String, String>?, forceReload: Boolean = false) {
         val exoPlayer = ensurePlayer() ?: return
+        updateBackgroundVideoMode()
 
         // ENDED 必须重新 prepare；停滞恢复也必须能强制重载同一个地址。
         if (!forceReload && url == currentUrl && !hasError &&
             (exoPlayer.playbackState == Player.STATE_READY ||
                 exoPlayer.playbackState == Player.STATE_BUFFERING)) {
-            exoPlayer.playWhenReady = true
+            if (!backgroundPlaybackRequested) exoPlayer.playWhenReady = true
             return
         }
 
@@ -1540,7 +1598,8 @@ class NativePlayerManager private constructor() {
 
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        if (!backgroundPlaybackRequested) exoPlayer.playWhenReady = true
+        syncPlaybackService()
     }
 
     fun reload(url: String, headers: Map<String, String>?) {
@@ -1588,7 +1647,7 @@ class NativePlayerManager private constructor() {
         // 换源：setMediaSource + prepare 会重新缓冲，但不释放解码器与 Surface。
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        if (!backgroundPlaybackRequested) exoPlayer.playWhenReady = true
 
         // Surface 可能因为在换源期间被重建过，重新确认一次绑定
         boundSurface = null
@@ -1615,6 +1674,9 @@ class NativePlayerManager private constructor() {
     }
 
     private fun stop() {
+        backgroundPlaybackRequested = false
+        playbackSiteId = null
+        playbackRoomId = null
         floatingWindow?.setLoading(false)
         // 明确停止/换房才清旧画面，普通切线仍保留当前帧。
         fullscreenView?.setKeepContentOnPlayerReset(false)
@@ -1624,6 +1686,7 @@ class NativePlayerManager private constructor() {
         currentUrl = null
         hasError = false
         resetVideoSizeForSourceChange()
+        syncPlaybackService()
     }
 
     fun release() {
@@ -1643,15 +1706,14 @@ class NativePlayerManager private constructor() {
         // 播放器都释放了，小窗房间信息也没有意义了
         floatingSiteId = null
         floatingRoomId = null
-        // 【必须重置这个标记】
-        // 它表示「当前这一路播放是被自动暂停的」。播放器都销毁了，
-        // 这个语义就不存在了。不重置的话：在暂停状态下换房间 / 关小窗，
-        // 下一次回到前台会误把刚打开的播放当成「自己暂停的那次」拉起来，
-        // 表现为「明明手动暂停了，切个房间回来自己播了」。
-        pausedByHome = false
         stoppedPageInBackground = false
+        backgroundPlaybackRequested = false
+        playbackSiteId = null
+        playbackRoomId = null
+        pendingPlaybackNotificationTap = false
         player?.release()
         player = null
+        syncPlaybackService()
     }
 
     /** 关闭小窗时结束播放。 */
@@ -1683,6 +1745,12 @@ class NativePlayerManager private constructor() {
         val revision = ++surfaceBindingRevision
         val exoPlayer = player ?: return
         val fullscreen = fullscreenView
+        if (backgroundAudioOnly) {
+            fullscreen?.player = null
+            exoPlayer.clearVideoSurface()
+            boundSurface = null
+            return
+        }
         if (fullscreen != null && (floatingSurface == null || returningFromFloating)) {
             boundSurface = null
             if (fullscreen.player !== exoPlayer) fullscreen.player = exoPlayer
@@ -1734,6 +1802,9 @@ class NativePlayerManager private constructor() {
         val shown = floatingWindow?.show(width, height) ?: false
         if (shown) {
             isFloating = true
+            backgroundPlaybackRequested = false
+            updateBackgroundVideoMode()
+            syncPlaybackService()
         }
         return shown
     }
@@ -1782,6 +1853,8 @@ class NativePlayerManager private constructor() {
         } finally {
             returningFromFloating = false
             isFloating = false
+            updateBackgroundVideoMode()
+            syncPlaybackService()
             try {
                 applySurface()
             } finally {

@@ -990,7 +990,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
 
     private fun showMore() {
         val entries = mutableListOf(Triple("quality", "清晰度", "quality"), Triple("aspect", "画面尺寸", "playerSettings"))
-        entries.addAll(listOf(Triple("cast", "投屏", "cast"), Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "分享直播间", "share"), Triple("link", "复制链接", "copyRoom"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
+        entries.addAll(listOf(Triple("cast", "投屏", "cast"), Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "复制链接", "copyRoom"), Triple("backgroundAudio", "后台播放", "backgroundAudio"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
         val columns = ((minOf(width, dp(600)) - dp(16)) / dp(76)).coerceAtLeast(2); val rows = (entries.size + columns - 1) / columns
         val popup = beginSheet("更多操作", side = false, heightPx = dp(56 + rows * 84 + 16) + safeBottom)
         val grid = GridLayout(activity).apply { columnCount = columns; setPadding(dp(8), 0, dp(8), dp(8)) }

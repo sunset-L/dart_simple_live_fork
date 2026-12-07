@@ -60,18 +60,12 @@ mixin PlayerMixin {
   /// 是否已获得悬浮窗权限
   RxBool hasOverlayPermission = false.obs;
 
-  /// 同步播放器的音量、后台策略及视频尺寸。
+  /// 同步播放器的音量及视频尺寸。
   Future<void> initializePlayer() async {
     try {
       final volume = AppSettingsController.instance.playerVolume.value;
       // playerVolume 是 0-100，原生侧是 0-1
       await nativePlayer.setVolume(volume / 100);
-      // 「按 Home 键自动暂停」的判定在原生 onUserLeaveHint 里，
-      // 必须把开关值下发给原生，否则原生侧永远停在默认 false，开关等于无效。
-      // 每次进房都同步一次，避免「改了设置但没重启播放器」导致的不一致。
-      await nativePlayer.setPauseOnHome(
-        AppSettingsController.instance.playerPauseOnHome.value,
-      );
     } catch (e) {
       Log.logPrint(e);
     }
@@ -208,8 +202,15 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     };
   }
 
+  bool get canSyncNativePage => true;
+
   void syncNativePage() {
-    if (_systemDisposed || !_nativePageOpen || !_ownsNativePage) return;
+    if (_systemDisposed ||
+        !_nativePageOpen ||
+        !_ownsNativePage ||
+        !canSyncNativePage) {
+      return;
+    }
     _nativePageDirty = true;
     if (_nativePageSyncing || _nativePageSyncTimer != null) return;
     // 原生页展示时 Flutter Surface 已隐藏，用定时器合并同批状态更新。
@@ -220,7 +221,12 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   }
 
   Future<void> _flushNativePage() async {
-    if (_systemDisposed || !_nativePageOpen || !_ownsNativePage) return;
+    if (_systemDisposed ||
+        !_nativePageOpen ||
+        !_ownsNativePage ||
+        !canSyncNativePage) {
+      return;
+    }
     _nativePageDirty = false;
     final values = nativePageData;
     final changes = <String, dynamic>{
@@ -492,6 +498,12 @@ class PlayerController extends BaseController
         case NativePlayerEventType.metrics:
           // 原生全屏面板直接读取指标，Flutter 不再保留第二套面板状态。
           break;
+        case NativePlayerEventType.playbackNotificationTap:
+          // 全局会话负责通知返回；已有页面通过正常前台生命周期恢复。
+          break;
+        case NativePlayerEventType.playbackStopped:
+          onPlaybackStopped(event);
+          break;
       }
     });
   }
@@ -501,6 +513,8 @@ class PlayerController extends BaseController
 
   /// 悬浮窗被关闭时的回调
   void onFloatingClosed() {}
+
+  void onPlaybackStopped(NativePlayerEvent event) {}
 
   void disposeStream() {
     _playerEventSubscription?.cancel();

@@ -139,12 +139,6 @@ class LocalStorageService extends GetxService {
   /// 播放器强制使用HTTPS
   static const String kPlayerForceHttps = "PlayerForceHttps";
 
-  /// 按 Home 键自动暂停
-  ///
-  /// 只对「用户主动离开」生效（Home / 最近任务键），
-  /// 来电、锁屏、小窗播放都不受影响。实现见原生的 onUserLeaveHint。
-  static const String kPlayerPauseOnHome = "PlayerPauseOnHome";
-
   /// 自动全屏
   static const String kAutoFullScreen = "AutoFullScreen";
 
