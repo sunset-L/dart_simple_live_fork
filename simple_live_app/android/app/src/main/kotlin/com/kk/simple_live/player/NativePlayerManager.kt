@@ -270,6 +270,7 @@ class NativePlayerManager private constructor() {
     private var backgroundAudioOnly = false
     private var playbackTitle = "直播间"
     private var playbackArtist = "Simple Live"
+    private var playbackAvatarUrl = ""
     private var playbackSiteId: String? = null
     private var playbackRoomId: String? = null
     private var pendingPlaybackNotificationTap = false
@@ -490,6 +491,7 @@ class NativePlayerManager private constructor() {
             backgroundPlaybackRequested = false
             playbackTitle = "直播间"
             playbackArtist = "Simple Live"
+            playbackAvatarUrl = ""
         }
         playbackSiteId = siteId
         playbackRoomId = roomId
@@ -504,6 +506,7 @@ class NativePlayerManager private constructor() {
             data["roomId"] != playbackRoomId) return false
         playbackTitle = data["title"]?.toString()?.takeIf { it.isNotBlank() } ?: "直播间"
         playbackArtist = data["artist"]?.toString()?.takeIf { it.isNotBlank() } ?: "Simple Live"
+        playbackAvatarUrl = data["avatarUrl"]?.toString()?.trim().orEmpty()
         backgroundPlaybackRequested = true
         stoppedPageInBackground = false
         // 必须在可见页面中请求媒体前台服务，再退到桌面。
@@ -527,6 +530,7 @@ class NativePlayerManager private constructor() {
     fun playbackServicePlayer(): ExoPlayer? = player
     fun playbackNotificationTitle(): String = playbackTitle
     fun playbackNotificationArtist(): String = playbackArtist
+    fun playbackNotificationAvatarUrl(): String = playbackAvatarUrl
     fun isBackgroundAudioOnly(): Boolean = backgroundAudioOnly
 
     fun needsPlaybackService(): Boolean {
@@ -1675,6 +1679,7 @@ class NativePlayerManager private constructor() {
 
     private fun stop() {
         backgroundPlaybackRequested = false
+        playbackAvatarUrl = ""
         playbackSiteId = null
         playbackRoomId = null
         floatingWindow?.setLoading(false)
@@ -1708,6 +1713,7 @@ class NativePlayerManager private constructor() {
         floatingRoomId = null
         stoppedPageInBackground = false
         backgroundPlaybackRequested = false
+        playbackAvatarUrl = ""
         playbackSiteId = null
         playbackRoomId = null
         pendingPlaybackNotificationTap = false

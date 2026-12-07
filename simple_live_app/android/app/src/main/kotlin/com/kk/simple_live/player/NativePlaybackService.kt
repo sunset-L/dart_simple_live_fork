@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -58,10 +59,14 @@ class NativePlaybackService : Service() {
     private lateinit var mediaSession: MediaSession
     private var stopping = false
     private var lastState: State? = null
+    private var artworkSource: String? = null
+    private var artwork: Bitmap? = null
+    private var artworkRequest: NativeAvatar.Request? = null
 
     private data class State(
         val title: String,
         val artist: String,
+        val avatarUrl: String,
         val playing: Boolean,
         val playerState: Int,
         val suppressed: Boolean,
@@ -128,9 +133,11 @@ class NativePlaybackService : Service() {
     )
 
     private fun refreshNotification(force: Boolean = false) {
+        if (stopping) return
         val player = manager.playbackServicePlayer() ?: return
         val state = State(
             manager.playbackNotificationTitle(), manager.playbackNotificationArtist(),
+            manager.playbackNotificationAvatarUrl(),
             player.playWhenReady, player.playbackState,
             player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
             player.playerError != null,
@@ -138,9 +145,25 @@ class NativePlaybackService : Service() {
         )
         if (!force && state == lastState) return
         lastState = state
+        if (artworkSource != state.avatarUrl) {
+            artworkRequest?.cancel()
+            artworkSource = state.avatarUrl
+            artwork = NativeAvatar.placeholder(this)
+            artworkRequest = NativeAvatar.loadBitmap(state.avatarUrl) { bitmap ->
+                if (!stopping && artworkSource == state.avatarUrl &&
+                    manager.playbackNotificationAvatarUrl() == state.avatarUrl &&
+                    manager.needsPlaybackService()) {
+                    artwork = bitmap
+                    refreshNotification(force = true)
+                }
+            }
+        }
         mediaSession.setMetadata(MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist).build())
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist)
+            .putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
+            .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, artwork).build())
         val playbackState = when {
             !state.playing || state.suppressed -> PlaybackState.STATE_PAUSED
             state.failed -> PlaybackState.STATE_ERROR
@@ -159,6 +182,7 @@ class NativePlaybackService : Service() {
             else Notification.Builder(this)
         val notification = builder
             .setSmallIcon(R.drawable.ic_stat_playback)
+            .setLargeIcon(artwork)
             .setContentTitle(state.title)
             .setContentText(if (state.audioOnly) "后台仅播放声音 · " + state.artist else state.artist)
             .setContentIntent(returnIntent())
@@ -183,6 +207,9 @@ class NativePlaybackService : Service() {
     private fun finishPlaybackService() {
         if (stopping) return
         stopping = true
+        artworkRequest?.cancel()
+        artworkRequest = null
+        artworkSource = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
         stopSelf()
@@ -199,6 +226,10 @@ class NativePlaybackService : Service() {
         startRequested = false
         // 服务异常销毁时不能留下没有通知的后台声音；主动返回播放页则不受影响。
         if (!stopping && manager.needsPlaybackService()) manager.stopPlaybackFromNotification()
+        stopping = true
+        artworkRequest?.cancel()
+        artworkRequest = null
+        artwork = null
         mediaSession.isActive = false
         mediaSession.release()
         super.onDestroy()

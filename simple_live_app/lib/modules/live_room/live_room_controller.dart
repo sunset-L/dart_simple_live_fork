@@ -3037,6 +3037,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
         roomId: roomId,
         title: detail.value?.title ?? '直播间',
         artist: '$displayUserName · ${site.name}',
+        avatarUrl: detail.value?.userAvatar ?? '',
       );
       if (!started) {
         _backgroundAudioEnabled = false;

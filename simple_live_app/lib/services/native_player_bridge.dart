@@ -556,12 +556,14 @@ class NativePlayerBridge {
     required String roomId,
     required String title,
     required String artist,
+    required String avatarUrl,
   }) async =>
       await _method.invokeMethod<bool>('startBackgroundPlayback', {
         'siteId': siteId,
         'roomId': roomId,
         'title': title,
         'artist': artist,
+        'avatarUrl': avatarUrl,
       }) ??
       false;
 
