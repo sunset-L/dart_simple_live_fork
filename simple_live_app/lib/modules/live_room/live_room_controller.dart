@@ -2641,19 +2641,21 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   ///   视频实例由原生播放器持有，画面继续在小窗里播，不中断。
   /// - TV 端：不启用悬浮窗，直接返回
   Future<void> handleBackPressed() async {
-    if (_disposed || _closingLiveRoom || fullScreenTransitioning.value) return;
+    if (_disposed ||
+        _closingLiveRoom ||
+        _enteringFloating ||
+        fullScreenTransitioning.value) {
+      return;
+    }
     if (await nativePlayer.dismissPlayerOverlay()) return;
-    if (_disposed) return;
+    if (_disposed || _closingLiveRoom || _enteringFloating) return;
     if (fullScreenState.value) {
       exitFull();
       return;
     }
     if (floatingEnabled && liveStatus.value) {
-      final ok = await enterFloatingWindow();
-      if (ok) {
-        Get.back();
-        return;
-      }
+      await enterFloatingWindow();
+      if (_disposed || _closingLiveRoom) return;
     }
     Get.back();
   }

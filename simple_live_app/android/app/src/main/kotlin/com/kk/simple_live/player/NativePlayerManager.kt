@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -131,6 +132,7 @@ class NativePlayerManager private constructor() {
         val onFrameCaptured: (android.graphics.Bitmap?) -> Unit
     )
     private var floatingVideoOutput: FloatingVideoOutput? = null
+    private var floatingEntryFrame: Bitmap? = null
 
     /** 当前实际绑定到播放器的 Surface，用于去重 */
     private var boundSurface: Surface? = null
@@ -1063,7 +1065,7 @@ class NativePlayerManager private constructor() {
                 val args = arguments as? Map<*, *>
                 val width = (args?.get("width") as? Number)?.toInt() ?: 480
                 val height = (args?.get("height") as? Number)?.toInt() ?: 270
-                result.success(enterFloating(width, height))
+                enterFloatingFromPage(width, height) { result.success(it) }
             }
 
             "exitFloating" -> {
@@ -1568,6 +1570,7 @@ class NativePlayerManager private constructor() {
 
     private fun resetVideoSizeForSourceChange() {
         videoSourceSequence++
+        floatingEntryFrame = null
         floatingReturnFrame = null
         videoWidth = 0
         videoHeight = 0
@@ -1706,6 +1709,7 @@ class NativePlayerManager private constructor() {
         playbackSiteId = null
         playbackRoomId = null
         floatingWindow?.setLoading(false)
+        floatingWindow?.clearHeldFrame()
         // 明确停止/换房才清旧画面，普通切线仍保留当前帧。
         fullscreenView?.setKeepContentOnPlayerReset(false)
         player?.stop()
@@ -1723,6 +1727,7 @@ class NativePlayerManager private constructor() {
         floatingReturnFrame = null
         floatingRoomRevision++
         floatingWindow?.setLoading(false)
+        floatingWindow?.clearHeldFrame()
         onFloatingDockStateChanged(false, animate = false)
         playbackVolume = 1f
         returningFromFloating = false
@@ -1787,6 +1792,8 @@ class NativePlayerManager private constructor() {
             return
         }
         val target = floatingOutput?.surface
+        val entryFrame = floatingEntryFrame
+        floatingEntryFrame = null
         fun bindOutput() {
             if (target === boundSurface) return
             boundSurface = target
@@ -1794,16 +1801,22 @@ class NativePlayerManager private constructor() {
             else exoPlayer.setVideoSurface(target)
         }
         if (fullscreen?.player != null) {
+            fun handOver(frame: Bitmap?) {
+                onHoldFullscreenFrame?.invoke(frame)
+                floatingOutput?.onFrameCaptured?.invoke(frame)
+                fullscreen.player = null
+                bindOutput()
+            }
+            if (entryFrame != null) {
+                handOver(entryFrame)
+                return
+            }
             val sourceSequence = videoSourceSequence
             fullscreen.captureFrame { bitmap ->
                 // 截图等待期间可能已返回、换页或释放，旧回调不能再抢输出。
                 if (revision == surfaceBindingRevision && player === exoPlayer &&
                     fullscreenView === fullscreen && floatingVideoOutput === floatingOutput) {
-                    val frame = bitmap.takeIf { sourceSequence == videoSourceSequence }
-                    onHoldFullscreenFrame?.invoke(frame)
-                    floatingOutput?.onFrameCaptured?.invoke(frame)
-                    fullscreen.player = null
-                    bindOutput()
+                    handOver(bitmap.takeIf { sourceSequence == videoSourceSequence })
                 }
             }
         } else {
@@ -1813,7 +1826,35 @@ class NativePlayerManager private constructor() {
 
     // ---------------------------------------------------------------- 悬浮窗
 
-    private fun enterFloating(width: Int, height: Int): Boolean {
+    private fun enterFloatingFromPage(width: Int, height: Int, onCompleted: (Boolean) -> Unit) {
+        val fullscreen = fullscreenView
+        val sourcePlayer = player
+        if (isFloatingVisible() || !floatingWindowEnabled || isTvDevice() || !hasOverlayPermission() ||
+            fullscreen == null || sourcePlayer == null || fullscreen.player !== sourcePlayer ||
+            currentUrl == null) {
+            onCompleted(enterFloating(width, height))
+            return
+        }
+        val roomRevision = floatingRoomRevision
+        val siteId = playbackSiteId
+        val roomId = playbackRoomId
+        val sourceSequence = videoSourceSequence
+        // 小窗挂载前备好首张画面，Dart 收到成功后就可以关闭播放页。
+        fullscreen.captureFrame { bitmap ->
+            if (fullscreenView !== fullscreen || player !== sourcePlayer ||
+                floatingRoomRevision != roomRevision || playbackSiteId != siteId ||
+                playbackRoomId != roomId || currentUrl == null) {
+                onCompleted(false)
+            } else {
+                val frame = bitmap.takeIf { sourceSequence == videoSourceSequence }
+                onCompleted(enterFloating(width, height, frame, fromPlaybackPage = true))
+            }
+        }
+    }
+
+    private fun enterFloating(
+        width: Int, height: Int, initialFrame: Bitmap? = null, fromPlaybackPage: Boolean = false
+    ): Boolean {
         if (!floatingWindowEnabled || isTvDevice()) {
             return false
         }
@@ -1825,11 +1866,11 @@ class NativePlayerManager private constructor() {
         pendingFloatingExit?.let { finishFloatingExit(it, null) }
         floatingReturnFrame = null
         returningFromFloating = false
-        if (floatingWindow == null) {
-            floatingWindow = FloatingPlayerWindow(context, this)
-        }
-        floatingWindow?.updateSettings(floatingWindowCornerRadius, floatingWindowDockEnabled)
-        val shown = floatingWindow?.show(width, height) ?: false
+        val window = floatingWindow ?: FloatingPlayerWindow(context, this).also { floatingWindow = it }
+        window.updateSettings(floatingWindowCornerRadius, floatingWindowDockEnabled)
+        if (!window.isWindowShowing()) floatingEntryFrame = initialFrame
+        val shown = window.show(width, height, initialFrame, fromPlaybackPage)
+        if (!shown) floatingEntryFrame = null
         if (shown) {
             isFloating = true
             backgroundPlaybackRequested = false
@@ -1841,6 +1882,7 @@ class NativePlayerManager private constructor() {
 
     private fun exitFloating(handoverToPage: Boolean = false, onCompleted: () -> Unit) {
         pendingFloatingExit?.let { it.completions.add(onCompleted); return }
+        floatingEntryFrame = null
         floatingRoomRevision++
         val window = floatingWindow
         if (window == null || !window.isWindowShowing()) {

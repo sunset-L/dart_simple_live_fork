@@ -22,6 +22,7 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -93,6 +94,7 @@ class FloatingPlayerWindow(
 
         /** 关闭图标的自动隐藏延时 */
         private const val CLOSE_BUTTON_HIDE_DELAY = 2000L
+        private const val INITIAL_FRAME_WAIT_MS = 300L
 
         /**
          * 按下后延迟多久才显示关闭图标。
@@ -393,6 +395,11 @@ class FloatingPlayerWindow(
         val container = rootView
         val video = videoView
         val surface = videoSurface
+        val heldBitmap = (heldFrameView?.drawable as? BitmapDrawable)?.bitmap
+        if (heldBitmap != null) {
+            onCaptured(heldBitmap)
+            return
+        }
         if (container == null || video == null || surface == null || !surface.isValid ||
             !video.isAvailable || video.width <= 0 || video.height <= 0) {
             onCaptured(null)
@@ -408,22 +415,10 @@ class FloatingPlayerWindow(
         else { frame?.recycle(); onCaptured(null) }
     }
 
-    private fun onVideoFrameRendered(output: Any) {
-        val container = rootView ?: return
-        val video = videoView ?: return
-        val surface = videoSurface ?: return
-        if (output !== surface || !isVideoSurfaceCurrent(container, video, surface) ||
-            renderedVideoSurface === surface) return
-        // 先记录首帧，再排队清理；迟到的保帧回调不能重新覆盖已出帧的输出。
-        renderedVideoSurface = surface
-        val heldFrame = heldFrameView ?: return
-        container.post {
-            if (isVideoSurfaceCurrent(container, video, surface) &&
-                renderedVideoSurface === surface && heldFrameView === heldFrame &&
-                heldFrame.parent === container) {
-                heldFrame.visibility = View.GONE
-                heldFrame.setImageDrawable(null)
-            }
+    fun clearHeldFrame() {
+        heldFrameView?.apply {
+            visibility = View.GONE
+            setImageDrawable(null)
         }
     }
 
@@ -433,15 +428,22 @@ class FloatingPlayerWindow(
     private fun isVideoSurfaceCurrent(container: FrameLayout, video: View, surface: Surface): Boolean =
         isVideoViewCurrent(container, video) && videoSurface === surface && surface.isValid
 
-    private fun installVideoOutput(container: FrameLayout) {
+    private fun installVideoOutput(container: FrameLayout, waitForFrame: Boolean) {
         // 恢复原小窗：TextureView 随容器统一裁圆角，缩放不切换解码器 Surface。
-        val video = TextureView(context).apply { isOpaque = true }
+        val video = TextureView(context).apply { isOpaque = !waitForFrame }
         videoView = video
+        fun showVideoBackground() {
+            if (video.isOpaque) return
+            video.isOpaque = true
+            container.setBackgroundColor(Color.BLACK)
+        }
         video.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             private var outputSurface: Surface? = null
+            private var initialTimestamp = 0L
 
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                 if (!isVideoViewCurrent(container, video)) return
+                initialTimestamp = texture.timestamp
                 val surface = Surface(texture)
                 outputSurface = surface
                 attachVideoSurface(container, video, surface)
@@ -458,11 +460,27 @@ class FloatingPlayerWindow(
             }
 
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                // 解码首帧不等于 Texture 已更新；以实际更新撤保帧，继续防迟到截图盖住新视频。
-                if (video.surfaceTexture === texture) outputSurface?.let { onVideoFrameRendered(it) }
+                val surface = outputSurface ?: return
+                if (renderedVideoSurface === surface) return
+                // 布局更新也会触发回调，等渲染线程实际消费首个视频缓冲后再撤保帧。
+                video.postOnAnimation {
+                    if (video.surfaceTexture === texture &&
+                        isVideoSurfaceCurrent(container, video, surface) &&
+                        renderedVideoSurface !== surface && texture.timestamp != initialTimestamp) {
+                        renderedVideoSurface = surface
+                        showVideoBackground()
+                        clearHeldFrame()
+                    }
+                }
             }
         }
         container.addView(video, 0, FrameLayout.LayoutParams(-1, -1))
+        if (waitForFrame) {
+            // 截图不可用时先保持透明，让正在播放的流有机会直接出帧。长时间缓冲仍显示小窗。
+            mainHandler.postDelayed({
+                if (isVideoViewCurrent(container, video)) showVideoBackground()
+            }, INITIAL_FRAME_WAIT_MS)
+        }
     }
 
     private fun attachVideoSurface(container: FrameLayout, video: View, surface: Surface) {
@@ -479,7 +497,7 @@ class FloatingPlayerWindow(
         }
     }
 
-    fun show(width: Int, height: Int): Boolean {
+    fun show(width: Int, height: Int, initialFrame: Bitmap?, fromPlaybackPage: Boolean): Boolean {
         if (isShowing) {
             manager.onFloatingDockStateChanged(dockedSide != null)
             return true
@@ -530,15 +548,17 @@ class FloatingPlayerWindow(
                 mainHandler.post(screenChangeRunnable)
             }
         }
-        container.setBackgroundColor(Color.BLACK)
+        val waitForFrame = fromPlaybackPage && initialFrame == null
+        if (!waitForFrame) container.setBackgroundColor(Color.BLACK)
 
         val heldFrame = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
-            visibility = View.GONE
+            setImageBitmap(initialFrame)
+            visibility = if (initialFrame == null) View.GONE else View.VISIBLE
         }
         heldFrameView = heldFrame
         container.addView(heldFrame, FrameLayout.LayoutParams(-1, -1))
-        installVideoOutput(container)
+        installVideoOutput(container, waitForFrame)
 
         // 圆角裁切
         container.clipToOutline = true
@@ -1067,7 +1087,7 @@ class FloatingPlayerWindow(
             manager.onFloatingDockStateChanged(false, animate = false)
             videoView = null
             releaseVideoSurface()
-            heldFrameView?.setImageDrawable(null)
+            clearHeldFrame()
             heldFrameView = null
             rootView = null
             closeButton = null
@@ -2203,7 +2223,7 @@ class FloatingPlayerWindow(
         } catch (e: Exception) {
             Log.w(TAG, "removeView failed: $e")
         }
-        heldFrameView?.setImageDrawable(null)
+        clearHeldFrame()
         heldFrameView = null
         rootView = null
         closeButton = null
