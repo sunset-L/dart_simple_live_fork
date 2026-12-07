@@ -262,6 +262,7 @@ class NativePlayerHost(
         if (closing) { result.success(null); return }
         finishNavigation()
         closing = true
+        roomPage.setMenuActionsEnabled(false)
         closeRequest = result
         roomPage.video.suspendPlaybackUi()
         // 先完成异步保帧再移动页面；小窗交接已有快照时直接复用。
@@ -311,6 +312,7 @@ class NativePlayerHost(
 
     fun onBackground() {
         if (page == null) return
+        page?.setMenuActionsEnabled(false)
         // 小窗交接时也记住待同步状态，不改变原有暂停和后台事件行为。
         brightnessNeedsReset = true
         // 退出中退到后台时 Flutter 不一定再出帧；即使已经交接小窗，也要
@@ -329,6 +331,7 @@ class NativePlayerHost(
             roomPage.video.resetBrightnessFromSystem()
             brightnessNeedsReset = false
         }
+        roomPage.setMenuActionsEnabled(!closing)
         if (!background) return
         background = false
         onAction("foreground", null)

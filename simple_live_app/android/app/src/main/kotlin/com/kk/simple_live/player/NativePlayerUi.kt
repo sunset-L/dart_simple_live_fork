@@ -265,6 +265,7 @@ class NativePlayerSheet(
                 action?.invoke()
             }.start()
     }
+    fun cancelPendingDismissAction() { dismissAction = null }
     fun dispose() {
         // 被新面板替换或离房时丢弃后续操作，不能让旧菜单再弹出下一级。
         dismissAction = null

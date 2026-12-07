@@ -92,6 +92,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private var cancelCastDiscovery: (() -> Unit)? = null
     private var cancelCastRequest: (() -> Unit)? = null
     private var disposed = false
+    private var menuActionsEnabled = true
     private var safeLeft = 0; private var safeTop = 0; private var safeRight = 0; private var safeBottom = 0
 
     init {
@@ -988,6 +989,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         scan()
     }
 
+    fun setMenuActionsEnabled(enabled: Boolean) {
+        menuActionsEnabled = enabled && !disposed
+        if (!menuActionsEnabled) sheet?.cancelPendingDismissAction()
+    }
     private fun showMore() {
         val entries = mutableListOf(Triple("quality", "清晰度", "quality"), Triple("aspect", "画面尺寸", "playerSettings"))
         entries.addAll(listOf(Triple("cast", "投屏", "cast"), Triple("timer", "定时关闭", "autoExitSettings"), Triple("share", "复制链接", "copyRoom"), Triple("backgroundAudio", "后台播放", "backgroundAudio"), Triple("openApp", "APP中打开", "openApp"), Triple("info", "播放信息", "playbackInfo")))
@@ -999,9 +1004,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             cell.addView(ImageView(activity).apply { setPadding(dp(12), dp(12), dp(12), dp(12)); setImageDrawable(NativeIcons.drawable(icon, style.foreground)); background = NativeIcons.background(0x199E9E9E, dp(12).toFloat()) }, LinearLayout.LayoutParams(dp(42), dp(42)))
             cell.addView(style.text(label, 12f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, dp(28)))
             style.click(cell) {
+                if (!menuActionsEnabled || disposed) return@click
                 // 等旧面板真正关闭并清理状态，不按固定延时猜测动画是否完成。
                 popup.dismiss {
-                    if (disposed || !isAttachedToWindow || sheet != null) return@dismiss
+                    if (!menuActionsEnabled || disposed || !isAttachedToWindow || sheet != null) return@dismiss
                     if (key in listOf("quality", "playerSettings", "metrics", "cast")) showPanel(key)
                     else onAction(key, null)
                 }
