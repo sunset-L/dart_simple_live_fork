@@ -998,7 +998,14 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             val cell = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
             cell.addView(ImageView(activity).apply { setPadding(dp(12), dp(12), dp(12), dp(12)); setImageDrawable(NativeIcons.drawable(icon, style.foreground)); background = NativeIcons.background(0x199E9E9E, dp(12).toFloat()) }, LinearLayout.LayoutParams(dp(42), dp(42)))
             cell.addView(style.text(label, 12f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, dp(28)))
-            style.click(cell) { popup.dismiss(); postDelayed({ if (disposed || sheet != null) return@postDelayed; if (key in listOf("quality", "playerSettings", "metrics", "cast")) showPanel(key) else onAction(key, null) }, 210) }
+            style.click(cell) {
+                // 等旧面板真正关闭并清理状态，不按固定延时猜测动画是否完成。
+                popup.dismiss {
+                    if (disposed || !isAttachedToWindow || sheet != null) return@dismiss
+                    if (key in listOf("quality", "playerSettings", "metrics", "cast")) showPanel(key)
+                    else onAction(key, null)
+                }
+            }
             grid.addView(cell, GridLayout.LayoutParams().apply { width = 0; height = dp(84); columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) })
         }; popup.panel.addView(grid)
     }

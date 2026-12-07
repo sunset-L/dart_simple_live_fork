@@ -155,6 +155,7 @@ class NativePlayerSheet(
     val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     var onDismissStarted: (() -> Unit)? = null
     private var closing = false
+    private var dismissAction: (() -> Unit)? = null
     private var avoidKeyboard = false
     private var keyboardBottom = 0
     private var keyboardSafeTop = 0
@@ -247,18 +248,26 @@ class NativePlayerSheet(
         if (value > panel.width / 2 || swipedOutward) dismiss(true)
         else panel.animate().translationX(0f).setDuration(200).setInterpolator(DecelerateInterpolator(1.5f)).start()
     }
-    fun dismiss(horizontal: Boolean = false) {
+    fun dismiss(horizontal: Boolean = false, onDismissed: (() -> Unit)? = null) {
         if (closing) return
         closing = true
+        dismissAction = onDismissed
         val onDismiss = onDismissStarted; onDismissStarted = null; onDismiss?.invoke()
         hideKeyboard()
         panel.animate().cancel()
         panel.animate().setDuration(200).setInterpolator(DecelerateInterpolator(1.5f))
             .translationX(if (side || horizontal) panel.width * if (leftSide) -1f else 1f else 0f)
             .translationY(if (!side && !horizontal) (panel.height + keyboardBottom).toFloat() else 0f)
-            .withEndAction { dispose(); finished() }.start()
+            .withEndAction {
+                val action = dismissAction
+                dispose()
+                finished()
+                action?.invoke()
+            }.start()
     }
     fun dispose() {
+        // 被新面板替换或离房时丢弃后续操作，不能让旧菜单再弹出下一级。
+        dismissAction = null
         closing = true; panel.animate().cancel()
         val onDismiss = onDismissStarted; onDismissStarted = null; onDismiss?.invoke()
         hideKeyboard()
