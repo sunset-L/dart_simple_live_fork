@@ -9,7 +9,7 @@
 -dontwarn io.flutter.embedding.**
 
 # Media3 / ExoPlayer
--keep class androidx.media3.** { *; }
+# 使用各 Media3 AAR 自带的 consumer rules 保留反射入口，让 R8 裁剪未使用代码。
 -dontwarn androidx.media3.**
 
 # 原生播放器通道
