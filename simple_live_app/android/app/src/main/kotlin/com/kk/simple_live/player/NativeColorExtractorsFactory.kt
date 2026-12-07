@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
@@ -22,7 +23,8 @@ import androidx.media3.extractor.text.SubtitleParser
 /**
  * 补齐 FLV AVC 提取器未传递的 SPS VUI 范围和传递函数字段。
  * 在设备已启用 170M-as-sRGB 策略时，对已明确标记 BT709 的 AVC 初始化数据同步兼容。
- * 仅包装 FLV；不处理 HLS/TS/MP4、帧内 SPS 或后续参数集变更，不改变输出 Surface。
+ * 仅包装 FLV，并同步替换与初始化数据完全相同的重复 SPS；不处理其他容器或未知参数集。
+ * 不改变输出 Surface，不缓存整帧或重写图像 slice。
  */
 class NativeColorExtractorsFactory(
     delegate: ExtractorsFactory = DefaultExtractorsFactory()
@@ -76,10 +78,11 @@ class NativeColorExtractorsFactory(
 }
 
 private class ColorFlvExtractor(delegate: FlvExtractor) : ForwardingExtractor(delegate) {
-    override fun init(output: ExtractorOutput) {
-        super.init(object : ForwardingExtractorOutput(output) {
-            private val videoTracks = mutableMapOf<Int, TrackOutput>()
+    private val videoTracks = mutableMapOf<Int, ColorAvcTrackOutput>()
 
+    override fun init(output: ExtractorOutput) {
+        videoTracks.clear()
+        super.init(object : ForwardingExtractorOutput(output) {
             override fun track(id: Int, type: Int): TrackOutput {
                 val track = super.track(id, type)
                 if (type != C.TRACK_TYPE_VIDEO) return track
@@ -87,15 +90,30 @@ private class ColorFlvExtractor(delegate: FlvExtractor) : ForwardingExtractor(de
             }
         })
     }
+
+    override fun seek(position: Long, timeUs: Long) {
+        videoTracks.values.forEach { it.resetSampleDataState() }
+        super.seek(position, timeUs)
+    }
 }
 
 private class ColorAvcTrackOutput(delegate: TrackOutput) : ForwardingTrackOutput(delegate) {
     private var loggedColorFill = false
     private var loggedSrgbCompatibility = false
+    private var loggedRepeatedSpsCompatibility = false
+    private var spsReplacements: List<AvcSpsReplacement> = emptyList()
+    private var expectingNalPayload = false
+    private var sampleSizeDelta = 0
 
     override fun format(format: Format) {
         val filled = fillMissingAvcColorInfo(format)
-        val compatible = applyDeviceAvcSrgbCompatibility(filled)
+        var compatible = applyDeviceAvcSrgbCompatibility(filled)
+        spsReplacements = if (compatible !== filled) {
+            repeatedAvcSpsReplacements(filled.initializationData, compatible.initializationData)
+        } else emptyList()
+        // 无法建立精确的参数集映射时，也不只改初始化数据，以免产生两套标记。
+        if (compatible !== filled && spsReplacements.isEmpty()) compatible = filled
+        resetSampleDataState()
         super.format(compatible)
         if (filled !== format && !loggedColorFill) {
             loggedColorFill = true
@@ -111,6 +129,100 @@ private class ColorAvcTrackOutput(delegate: TrackOutput) : ForwardingTrackOutput
             Log.i("NativeColorExtractors", "按设备 170M-as-sRGB 策略同步 FLV AVC 初始化颜色标记")
         }
     }
+
+    override fun sampleData(data: ParsableByteArray, length: Int) {
+        // FLV reader 使用两参重载；ForwardingTrackOutput 不会自动转调本类三参重载。
+        sampleData(data, length, TrackOutput.SAMPLE_DATA_PART_MAIN)
+    }
+
+    override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
+        if (spsReplacements.isEmpty() || sampleDataPart != TrackOutput.SAMPLE_DATA_PART_MAIN) {
+            expectingNalPayload = false
+            super.sampleData(data, length, sampleDataPart)
+            return
+        }
+        val start = data.position
+        val bytes = data.data
+        // Media3 1.11.1 FLV AVC 每个 NAL 先写四字节起始码，再一次写完整 payload。
+        val isPayload = expectingNalPayload
+        expectingNalPayload = false
+        if (isPayload && length > 0 && length <= data.bytesLeft() &&
+            bytes[start].toInt() and 0x1f == NalUnitUtil.H264_NAL_UNIT_TYPE_SPS) {
+            val replacement = spsReplacements.firstOrNull { candidate ->
+                candidate.original.size == length && candidate.original.indices.all { index ->
+                    candidate.original[index] == bytes[start + index]
+                }
+            }
+            if (replacement != null) {
+                data.skipBytes(length)
+                super.sampleData(
+                    ParsableByteArray(replacement.compatible),
+                    replacement.compatible.size,
+                    sampleDataPart
+                )
+                sampleSizeDelta += replacement.compatible.size - length
+                if (!loggedRepeatedSpsCompatibility) {
+                    loggedRepeatedSpsCompatibility = true
+                    Log.i("NativeColorExtractors", "同步 FLV AVC 重复 SPS 颜色标记")
+                }
+                return
+            }
+        }
+        if (!isPayload && length == 4 && data.bytesLeft() >= 4 &&
+            bytes[start].toInt() == 0 && bytes[start + 1].toInt() == 0 &&
+            bytes[start + 2].toInt() == 0 && bytes[start + 3].toInt() == 1) {
+            expectingNalPayload = true
+        }
+        // 非 SPS、未知/变化的 SPS 及任何不符合 FLV 分块契约的内容原样转发。
+        super.sampleData(data, length, sampleDataPart)
+    }
+
+    override fun sampleMetadata(
+        timeUs: Long,
+        flags: Int,
+        size: Int,
+        offset: Int,
+        cryptoData: TrackOutput.CryptoData?
+    ) {
+        // 转义字节数量可能因 transfer 的八个位变化而改变；同步实际样本长度。
+        val adjustedSize = size + sampleSizeDelta
+        resetSampleDataState()
+        super.sampleMetadata(timeUs, flags, adjustedSize, offset, cryptoData)
+    }
+
+    fun resetSampleDataState() {
+        sampleSizeDelta = 0
+        expectingNalPayload = false
+    }
+}
+
+private data class AvcSpsReplacement(val original: ByteArray, val compatible: ByteArray)
+
+private fun repeatedAvcSpsReplacements(
+    original: List<ByteArray>,
+    compatible: List<ByteArray>
+): List<AvcSpsReplacement> {
+    if (original.size != compatible.size) return emptyList()
+    val replacements = mutableListOf<AvcSpsReplacement>()
+    for (index in original.indices) {
+        if (original[index] === compatible[index]) continue
+        // AvcConfig 的每个 CSD 条目是一个带 Annex-B 起始码的 SPS 或 PPS。
+        // 其他形态保守跳过整组，不扩大到未知/动态参数集的改写。
+        val before = singleAvcSpsPayload(original[index]) ?: return emptyList()
+        val after = singleAvcSpsPayload(compatible[index]) ?: return emptyList()
+        replacements.add(AvcSpsReplacement(before, after))
+    }
+    return replacements
+}
+
+private fun singleAvcSpsPayload(data: ByteArray): ByteArray? {
+    val start = NalUnitUtil.findNalUnit(data, 0, data.size, BooleanArray(3))
+    if (start >= data.size || start + 3 >= data.size) return null
+    if (NalUnitUtil.getNalUnitType(data, start) != NalUnitUtil.H264_NAL_UNIT_TYPE_SPS) return null
+    val payload = start + 3
+    val end = NalUnitUtil.findNalUnit(data, payload + 1, data.size, BooleanArray(3))
+    if (end != data.size) return null
+    return data.copyOfRange(payload, end)
 }
 
 private fun applyDeviceAvcSrgbCompatibility(format: Format): Format {
