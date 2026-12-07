@@ -456,7 +456,14 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
                 text.background = NativeIcons.background((item["color"] as? Number)?.toInt() ?: style.surface, dp(8).toFloat())
             } else {
                 val name = item["userName"]?.toString() ?: ""; val prefix = if (name.isEmpty() || name == "LiveSysMessage") "" else "$name："
-                text.text = SpannableStringBuilder(prefix + (item["message"] ?: "")).apply { if (prefix.isNotEmpty()) setSpan(ForegroundColorSpan(Color.GRAY), 0, prefix.length, 0) }
+                val content = item["message"]?.toString() ?: ""
+                val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
+                val rendered = if (name == "LiveSysMessage") content else
+                    PlatformEmotes.chatText(activity, siteId, content, text.textSize * 1.4f)
+                text.text = SpannableStringBuilder(prefix).apply {
+                    append(rendered)
+                    if (prefix.isNotEmpty()) setSpan(ForegroundColorSpan(Color.GRAY), 0, prefix.length, 0)
+                }
                 if (name == "LiveSysMessage") text.setTextColor(Color.GRAY)
                 if (data["chatBubble"] == true && name != "LiveSysMessage") text.background = NativeIcons.background(0x1960788B, dp(12).toFloat())
             }; return text

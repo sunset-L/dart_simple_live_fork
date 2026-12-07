@@ -2296,12 +2296,12 @@ class FloatingPlayerWindow(
      * 关闭小窗弹幕时直接丢弃——这里再挡一次，
      * 避免 Dart 侧与原生侧的开关状态因为时序问题出现短暂不一致时白跑测量。
      */
-    fun addDanmaku(text: String, color: Int) {
+    fun addDanmaku(text: String, color: Int, siteId: String = "") {
         val view = danmakuView ?: return
         if (view.visibility != View.VISIBLE) {
             return
         }
-        view.addDanmaku(text, color)
+        view.addDanmaku(text, color, siteId)
     }
 
     /** 清空当前所有弹幕（切换房间、拖出边缘前等场景） */

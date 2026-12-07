@@ -243,7 +243,7 @@ class NativePlayerEvent {
 
 /// 小窗弹幕条目
 ///
-/// 只保留原生渲染必需的两项：文本与颜色。字号、不透明度、字重、
+/// 只保留原生渲染必需的文本、颜色及平台标识。字号、不透明度、字重、
 /// 显示区域、滚动速度等属于**全局样式**，通过
 /// [NativePlayerBridge.setFloatingDanmakuOptions] 一次性同步，
 /// 不跟每条弹幕重复传输。
@@ -251,6 +251,7 @@ class FloatingDanmakuItem {
   const FloatingDanmakuItem({
     required this.text,
     required this.color,
+    this.siteId = '',
   });
 
   /// 弹幕文本
@@ -258,6 +259,9 @@ class FloatingDanmakuItem {
 
   /// 文字颜色，ARGB 整数（与 `Color.value` 一致）
   final int color;
+
+  /// 表情名称按来源平台解析，避免同名表情跨平台替换。
+  final String siteId;
 }
 
 /// 设备媒体音量的真实档位，不是播放器内部增益。
@@ -402,8 +406,12 @@ class NativePlayerBridge {
       _activity.invokeMethod<void>('clearPlayerFullscreenDanmaku');
 
   Future<void> addFullscreenDanmaku(List<FloatingDanmakuItem> items) =>
-      _activity.invokeMethod<void>('addPlayerFullscreenDanmaku',
-          items.map((e) => {'text': e.text, 'color': e.color}).toList());
+      _activity.invokeMethod<void>(
+          'addPlayerFullscreenDanmaku',
+          items
+              .map(
+                  (e) => {'text': e.text, 'color': e.color, 'siteId': e.siteId})
+              .toList());
 
   static final NativePlayerBridge instance = NativePlayerBridge._();
 
@@ -855,7 +863,7 @@ class NativePlayerBridge {
     try {
       await _method.invokeMethod("addFloatingDanmaku", {
         "items": items
-            .map((e) => {"text": e.text, "color": e.color})
+            .map((e) => {"text": e.text, "color": e.color, "siteId": e.siteId})
             .toList(growable: false),
       });
     } catch (_) {}

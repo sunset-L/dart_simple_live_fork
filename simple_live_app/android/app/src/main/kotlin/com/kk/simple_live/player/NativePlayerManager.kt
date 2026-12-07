@@ -921,14 +921,14 @@ class NativePlayerManager private constructor() {
                             if (text.isEmpty()) continue
                             val color = (item["color"] as? Number)?.toInt()
                                 ?: android.graphics.Color.WHITE
-                            window.addDanmaku(text, color)
+                            window.addDanmaku(text, color, item["siteId"]?.toString() ?: floatingSiteId.orEmpty())
                         }
                     } else {
                         val text = args?.get("text") as? String
                         if (!text.isNullOrEmpty()) {
                             val color = (args?.get("color") as? Number)?.toInt()
                                 ?: android.graphics.Color.WHITE
-                            window.addDanmaku(text, color)
+                            window.addDanmaku(text, color, args?.get("siteId")?.toString() ?: floatingSiteId.orEmpty())
                         }
                     }
                 }

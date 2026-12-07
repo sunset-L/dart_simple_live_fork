@@ -53,6 +53,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
     private class Item(
         val text: String,
         val color: Int,
+        val parts: List<PlatformEmotes.Part>,
+        val layout: PlatformEmotes.Layout,
         /** 文本宽度（含描边余量），入队时算好，绘制期不再测量 */
         val width: Float,
     ) {
@@ -74,6 +76,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
         color = Color.rgb(66, 66, 66)
     }
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     // ------------------------------------------------------------------ 样式参数
 
@@ -208,8 +211,9 @@ class DanmakuOverlayView(context: Context) : View(context) {
      *
      * @param text 文本
      * @param color 文字颜色（ARGB）
+     * @param siteId 消息来源平台，用于选择独立的表情词表
      */
-    fun addDanmaku(text: String, color: Int) {
+    fun addDanmaku(text: String, color: Int, siteId: String = "") {
         // 窗口还没测量出宽高时入队会让轨道计算全错，直接丢掉
         if (text.isEmpty() || width == 0) {
             return
@@ -223,11 +227,15 @@ class DanmakuOverlayView(context: Context) : View(context) {
         while (pending.size >= limit) {
             pending.pollFirst()
         }
+        val parts = PlatformEmotes.parse(context, siteId, text)
+        val layout = PlatformEmotes.Layout.measure(parts, paint)
         pending.addLast(
             Item(
                 text = text,
                 color = color,
-                width = paint.measureText(text) + strokePaint.strokeWidth * 2,
+                parts = parts,
+                layout = layout,
+                width = layout.width + strokePaint.strokeWidth * 2,
             )
         )
         invalidate()
@@ -259,11 +267,14 @@ class DanmakuOverlayView(context: Context) : View(context) {
         }
         val rebuilt = ArrayDeque<Item>(pending.size)
         for (item in pending) {
+            val layout = PlatformEmotes.Layout.measure(item.parts, paint)
             rebuilt.addLast(
                 Item(
                     text = item.text,
                     color = item.color,
-                    width = paint.measureText(item.text) + strokePaint.strokeWidth * 2,
+                    parts = item.parts,
+                    layout = layout,
+                    width = layout.width + strokePaint.strokeWidth * 2,
                 )
             )
         }
@@ -390,6 +401,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         // 3) 绘制
         val alpha = (opacity * 255).toInt().coerceIn(0, 255)
         strokePaint.alpha = alpha
+        imagePaint.alpha = alpha
         for (item in running) {
             if (item.x > width || item.x + item.width < 0) {
                 continue
@@ -402,9 +414,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
             // View 级 alpha 会触发整层重新合成，代价高得多
             paint.color = item.color
             paint.alpha = alpha
-            // Android 的零宽描边仍会画发丝线，关闭时必须跳过绘制。
-            if (strokePaint.strokeWidth > 0f) canvas.drawText(item.text, item.x, y, strokePaint)
-            canvas.drawText(item.text, item.x, y, paint)
+            // 测量及图片解码已在入队时完成，逐帧只平移并绘制文字和图片。
+            item.layout.draw(canvas, item.x, y, paint, strokePaint, imagePaint)
         }
 
         // 4) 还有内容就继续请求下一帧，否则停下来（零开销）

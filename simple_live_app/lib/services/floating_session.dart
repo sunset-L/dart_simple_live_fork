@@ -516,6 +516,7 @@ class FloatingSession {
 
     _danmakuBuffer.add(
       FloatingDanmakuItem(
+        siteId: _site?.id ?? '',
         text: msg.message,
         color: (0xFF << 24) |
             (msg.color.r << 16) |

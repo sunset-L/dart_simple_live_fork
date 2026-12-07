@@ -399,6 +399,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Timer? _nativeMessageTimer;
 
   Map<String, dynamic> _nativeMessage(LiveMessage message) => {
+        'siteId': site.id,
         'userName': message.userName,
         'message': message.message,
       };
@@ -1044,6 +1045,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
       addDanmaku([
         FloatingDanmakuItem(
+          siteId: site.id,
           text: msg.message,
           color: Color.fromARGB(
             255,

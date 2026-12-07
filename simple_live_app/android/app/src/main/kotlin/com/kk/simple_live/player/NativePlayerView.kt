@@ -417,7 +417,8 @@ class NativePlayerView(
         for (entry in items) {
             val item = entry as? Map<*, *> ?: continue
             danmaku.addDanmaku(item["text"]?.toString() ?: "",
-                (item["color"] as? Number)?.toInt() ?: Color.WHITE)
+                (item["color"] as? Number)?.toInt() ?: Color.WHITE,
+                item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty())
         }
     }
 
