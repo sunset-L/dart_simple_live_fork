@@ -53,6 +53,7 @@ export function useDanmaku(
             )
               chats.push({
                 ...item,
+                siteId: site,
                 color: normalizeDanmakuColor(item.color),
                 id: ++serial.current,
               });

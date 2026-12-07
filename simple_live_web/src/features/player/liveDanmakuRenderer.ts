@@ -2,6 +2,7 @@ import type Artplayer from "artplayer";
 import type { DanmakuMessage } from "../../types/playback";
 import type { PlayerSettings } from "../../stores/playerSettings";
 import { normalizeDanmakuColor } from "../danmaku/color";
+import { appendMessage, parseMessage } from "../danmaku/emotes";
 
 interface Box {
   width: number;
@@ -102,14 +103,31 @@ export function createLiveDanmakuRenderer(
     measurements.clear();
   }
 
-  function measure(text: string): Box {
-    const cached = measurements.get(text);
+  function measure(message: DanmakuMessage): Box {
+    const key = JSON.stringify([message.siteId, message.message]);
+    const cached = measurements.get(key);
     if (cached) return cached;
+    const text = message.message;
+    const parts = parseMessage(message.siteId, text);
     const lines = text.split(/\r\n?|\n/);
     let textWidth = 0;
     if (context) {
-      for (const line of lines)
-        textWidth = Math.max(textWidth, context.measureText(line).width);
+      let lineWidth = 0;
+      for (const part of parts) {
+        // Overlay images occupy exactly one em before they finish loading.
+        if (part.type === "emote") lineWidth += fontSize;
+        else {
+          const fragments = part.text.split(/\r\n?|\n/);
+          for (let index = 0; index < fragments.length; index++) {
+            if (index > 0) {
+              textWidth = Math.max(textWidth, lineWidth);
+              lineWidth = 0;
+            }
+            lineWidth += context.measureText(fragments[index]).width;
+          }
+        }
+      }
+      textWidth = Math.max(textWidth, lineWidth);
     } else {
       // Canvas may be unavailable in a restricted browser. This fallback is
       // measured once per distinct text, never from moving on-screen items.
@@ -119,7 +137,7 @@ export function createLiveDanmakuRenderer(
         probe.style.willChange = "auto";
         layer.append(probe);
       }
-      probe.textContent = text;
+      appendMessage(probe, parts);
       textWidth = probe.clientWidth - settings.horizontalGap;
     }
     const result = {
@@ -128,7 +146,7 @@ export function createLiveDanmakuRenderer(
     };
     if (measurements.size >= 1024)
       measurements.delete(measurements.keys().next().value!);
-    measurements.set(text, result);
+    measurements.set(key, result);
     return result;
   }
 
@@ -246,7 +264,7 @@ export function createLiveDanmakuRenderer(
     const deadline = performance.now() + 4;
     while (pendingIndex < pending.length) {
       const queued = pending[pendingIndex];
-      const box = measure(queued.message.message);
+      const box = measure(queued.message);
       const x = width - queued.progress * (width + box.width);
       const startedAt = clock();
       const position = placement(box, startedAt, x);
@@ -257,7 +275,9 @@ export function createLiveDanmakuRenderer(
         return;
       }
       const element = document.createElement("div");
-      element.textContent = queued.message.message;
+      appendMessage(
+        element, parseMessage(queued.message.siteId, queued.message.message),
+      );
       element.style.color = normalizeDanmakuColor(queued.message.color);
       element.style.opacity = String(settings.opacity);
       layer.append(element);
@@ -337,7 +357,7 @@ export function createLiveDanmakuRenderer(
         item.element.remove();
         continue;
       }
-      const box = measure(item.message.message);
+      const box = measure(item.message);
       const x = width - progress * (width + box.width);
       const position = placement(box, time, x, item.top);
       if (!width || !height || position.top === undefined) {

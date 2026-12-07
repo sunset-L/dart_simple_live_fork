@@ -50,6 +50,7 @@ import { platforms } from "../../app/platforms";
 import { formatHeat } from "../../components/formatHeat";
 import { playbackApi } from "../../services/playbackApi";
 import type { DanmakuMessage, RoomDetail } from "../../types/playback";
+import { MessageContent } from "../../features/danmaku/MessageContent";
 import {
   updatePreferences,
   usePreferences,
@@ -529,7 +530,9 @@ export function PlaybackPage({
                   <strong>
                     {item.userName} · ¥{item.price}
                   </strong>
-                  <p>{item.message}</p>
+                  <p>
+                    <MessageContent siteId={item.siteId} text={item.message} />
+                  </p>
                 </article>
               ))}
             </div>

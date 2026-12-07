@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Tooltip } from "antd";
 import type { DanmakuMessage, DanmakuStatus } from "../../../types/playback";
 import { normalizeDanmakuColor } from "../../danmaku/color";
+import { MessageContent } from "../../danmaku/MessageContent";
 
 const DanmakuLine = memo(function DanmakuLine({
   message,
@@ -13,7 +14,7 @@ const DanmakuLine = memo(function DanmakuLine({
     <div className="chat-line">
       <strong title={message.userName}>{message.userName}:</strong>
       <span style={{ color: normalizeDanmakuColor(message.color) }}>
-        {message.message}
+        <MessageContent siteId={message.siteId} text={message.message} />
       </span>
     </div>
   );

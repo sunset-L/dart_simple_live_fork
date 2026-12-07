@@ -42,6 +42,8 @@ export interface PlaybackSession {
 }
 export interface DanmakuMessage {
   id?: number;
+  // Attached by the connection hook; each platform owns its emote vocabulary.
+  siteId: string;
   type: "chat" | "online" | "superChat" | "gift";
   userName: string;
   message: string;
