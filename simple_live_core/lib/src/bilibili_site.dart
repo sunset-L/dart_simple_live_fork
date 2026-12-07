@@ -651,14 +651,31 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
 
   @override
   Future<bool> getLiveStatus({required String roomId}) async {
-    var result = await HttpClient.instance.getJson(
+    final result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/room/v1/Room/get_info",
-      queryParameters: {
-        "room_id": roomId,
-      },
+      queryParameters: {"room_id": roomId},
       header: await getHeader(),
     );
-    return (asT<int?>(result["data"]["live_status"]) ?? 0) == 1;
+    if (result is! Map || _liveStatusInteger(result["code"]) != 0) {
+      throw CoreError('哔哩哔哩直播状态接口返回异常');
+    }
+    final data = result["data"];
+    final status = data is Map ? _liveStatusInteger(data["live_status"]) : null;
+    return switch (status) {
+      1 => true,
+      0 || 2 => false,
+      _ => throw CoreError('哔哩哔哩直播状态缺失或未知'),
+    };
+  }
+
+  int? _liveStatusInteger(dynamic value) {
+    if (value is num && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
+      return int.tryParse(value.trim());
+    }
+    return null;
   }
 
   @override

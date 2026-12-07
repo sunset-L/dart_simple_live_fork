@@ -886,7 +886,10 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     return LiveSearchRoomResult(hasMore: hasMore, items: items);
   }
 
-  Future<Map> _getRoomInfo(String roomId) async {
+  Future<Map> _getRoomInfo(
+    String roomId, {
+    bool validateLiveStatus = false,
+  }) async {
     var result = await HttpClient.instance.getJson(
       "https://www.douyu.com/betard/$roomId",
       queryParameters: {},
@@ -895,6 +898,18 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
         'user-agent': kUserAgent,
       },
     );
+    if (validateLiveStatus) {
+      final data = result is String ? json.decode(result) : result;
+      if (data is! Map ||
+          ['error', 'code'].any(
+            (key) =>
+                data.containsKey(key) && _liveStatusInteger(data[key]) != 0,
+          ) ||
+          data['room'] is! Map) {
+        throw CoreError('斗鱼直播状态接口返回异常');
+      }
+      return data['room'] as Map;
+    }
     Map roomInfo;
     if (result is String) {
       roomInfo = json.decode(result)["room"];
@@ -983,8 +998,25 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
 
   @override
   Future<bool> getLiveStatus({required String roomId}) async {
-    var roomInfo = await _getRoomInfo(roomId);
-    return roomInfo["show_status"] == 1 && roomInfo["videoLoop"] != 1;
+    final roomInfo = await _getRoomInfo(roomId, validateLiveStatus: true);
+    final status = _liveStatusInteger(roomInfo["show_status"]);
+    if (status == 2) return false;
+    if (status != 1) throw CoreError('斗鱼直播状态缺失或未知');
+    return switch (_liveStatusInteger(roomInfo["videoLoop"])) {
+      0 => true,
+      1 => false,
+      _ => throw CoreError('斗鱼轮播状态缺失或未知'),
+    };
+  }
+
+  int? _liveStatusInteger(dynamic value) {
+    if (value is num && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
+      return int.tryParse(value.trim());
+    }
+    return null;
   }
 
   Future<String?> getLiveStartTime({required String roomId}) async {

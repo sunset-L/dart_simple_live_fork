@@ -153,6 +153,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   bool _backgroundPlaybackExplicitlyStopped = false;
   bool _backgroundAudioEnabled = false;
   Future<void>? _backgroundDanmakuStop;
+  Timer? _backgroundLiveStatusTimer;
+  LiveRequestScope? _backgroundLiveStatusScope;
+  Future<bool?>? _backgroundLiveStatusRequest;
+  DateTime? _backgroundLiveStatusCheckedAt;
+  int _backgroundLiveStatusRevision = 0;
+  LiveRequestScope _playbackRequests = LiveRequestScope();
 
   @override
   bool get canSyncNativePage => !isBackground;
@@ -1089,7 +1095,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       error = null;
       update();
       addSysMsg("正在读取直播间信息");
-      final loadedDetail = await site.liveSite.getRoomDetail(roomId: roomId);
+      final loadedDetail = await _playbackRequests
+          .run(() => site.liveSite.getRoomDetail(roomId: roomId));
       if (!_isPlaybackCurrent(generation)) return;
       detail.value = loadedDetail;
 
@@ -1250,6 +1257,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 根据原生实际地址恢复原选择，因此不会打断正在播放的画面。
   Future<void> _restoreStreamMeta() async {
     final generation = _playbackGeneration;
+    final requests = _playbackRequests;
     if (!_isPlaybackCurrent(generation) || detail.value == null) {
       return;
     }
@@ -1257,8 +1265,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       final actualSource = await nativePlayer.getCurrentUrl();
       if (!_isPlaybackCurrent(generation)) return;
       if (actualSource != null) currentPlayUrl.value = actualSource;
-      final playQualites =
-          await site.liveSite.getPlayQualites(detail: detail.value!);
+      final playQualites = await requests
+          .run(() => site.liveSite.getPlayQualites(detail: detail.value!));
       if (!_isPlaybackCurrent(generation) || playQualites.isEmpty) {
         return;
       }
@@ -1298,10 +1306,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       if (currentQuality >= 0 && currentQuality < playQualites.length) {
         currentQualityInfo.value = playQualites[currentQuality].quality;
-        final urls = await site.liveSite.getPlayUrls(
-          detail: detail.value!,
-          quality: playQualites[currentQuality],
-        );
+        final urls = await requests.run(() => site.liveSite.getPlayUrls(
+              detail: detail.value!,
+              quality: playQualites[currentQuality],
+            ));
+        if (!_isPlaybackCurrent(generation)) return;
         final actualUrl = await nativePlayer.getCurrentUrl();
         if (!_isPlaybackCurrent(generation)) return;
         playUrls.value = List<String>.from(urls.urls);
@@ -1394,7 +1403,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _rememberCurrentLine();
     final requested = _requestedQuality;
     try {
-      final list = await site.liveSite.getPlayQualites(detail: detail.value!);
+      final list = await _playbackRequests
+          .run(() => site.liveSite.getPlayQualites(detail: detail.value!));
       if (!isCurrent()) return;
       if (list.isEmpty) throw const _PlaybackSelectionUnavailable("当前直播没有可用画质");
       qualites.value = list;
@@ -1508,8 +1518,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     playUrls.clear();
     currentQualityInfo.value = qualites[currentQuality].quality;
     try {
-      var playUrl = await site.liveSite
-          .getPlayUrls(detail: detail.value!, quality: selectedQuality);
+      var playUrl = await _playbackRequests.run(() => site.liveSite
+          .getPlayUrls(detail: detail.value!, quality: selectedQuality));
       if (!_isPlaybackCurrent(generation) ||
           sourceRevision != _sourceRevision) {
         return;
@@ -1609,12 +1619,26 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
 
     final requestId = ++_refreshRequestId;
+    final requests = _playbackRequests;
+    final wasRecord = detail.value!.isRecord;
     final selectedQuality = qualites[currentQuality];
     final previousUrl =
         currentLineIndex >= 0 && currentLineIndex < playUrls.length
             ? playUrls[currentLineIndex]
             : currentPlayUrl.value;
     _refreshingPlayUrl = true;
+    Future<void> handleOfflineDetail() async {
+      if (isBackground && _backgroundAudioEnabled) {
+        // 详情可能以缺失字段兜底为未开播，后台停播必须再读有效状态。
+        await _checkBackgroundLiveStatus(force: true);
+        if (!isCurrent()) return;
+        throw StateError('暂时未获取到可用直播信息');
+      }
+      liveStatus.value = false;
+      errorMsg.value = '主播已下播';
+      _stopPlaybackRecovery();
+    }
+
     try {
       LivePlayUrl playUrl;
       // 抖音地址存放在详情内，必须重新请求详情，不能重用旧 quality.data。
@@ -1624,24 +1648,26 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         LivePlayUrl? defaultUrls;
         Object? defaultError;
         try {
-          final newDetail = await douyin.getRoomDetail(roomId: roomId);
+          final newDetail =
+              await requests.run(() => douyin.getRoomDetail(roomId: roomId));
           if (!isCurrent()) return;
-          if (!newDetail.status) {
-            liveStatus.value = false;
-            errorMsg.value = "主播已下播";
-            _stopPlaybackRecovery();
+          if (!newDetail.status &&
+              (!newDetail.isRecord ||
+                  (isBackground && _backgroundAudioEnabled && !wasRecord))) {
+            await handleOfflineDetail();
             return;
           }
-          defaultUrls = await douyin.getPlayUrls(
-            detail: newDetail,
-            quality: selectedQuality,
-          );
+          defaultUrls = await requests.run(() => douyin.getPlayUrls(
+                detail: newDetail,
+                quality: selectedQuality,
+              ));
           if (!isCurrent()) return;
           detail.value = newDetail;
         } catch (e) {
           defaultError = e;
           if (!hadWebLines) rethrow;
         }
+        if (!isCurrent()) return;
         LivePlayUrl? webUrls;
         if (hadWebLines) {
           try {
@@ -1669,20 +1695,27 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         );
       } else {
         try {
-          playUrl = await site.liveSite.getPlayUrls(
-            detail: detail.value!,
-            quality: selectedQuality,
-          );
+          playUrl = await requests.run(() => site.liveSite.getPlayUrls(
+                detail: detail.value!,
+                quality: selectedQuality,
+              ));
           if (playUrl.urls.isEmpty) throw StateError("直播地址为空");
         } catch (_) {
           if (!isCurrent()) return;
-          final newDetail = await site.liveSite.getRoomDetail(roomId: roomId);
+          final newDetail = await requests
+              .run(() => site.liveSite.getRoomDetail(roomId: roomId));
           if (!isCurrent()) return;
+          if (!newDetail.status &&
+              (!newDetail.isRecord ||
+                  (isBackground && _backgroundAudioEnabled && !wasRecord))) {
+            await handleOfflineDetail();
+            return;
+          }
           detail.value = newDetail;
-          playUrl = await site.liveSite.getPlayUrls(
-            detail: newDetail,
-            quality: selectedQuality,
-          );
+          playUrl = await requests.run(() => site.liveSite.getPlayUrls(
+                detail: newDetail,
+                quality: selectedQuality,
+              ));
         }
       }
       if (!isCurrent()) return;
@@ -1742,7 +1775,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     } finally {
       if (requestId == _refreshRequestId) {
         _refreshingPlayUrl = false;
-        if (_isPlaybackCurrent(generation)) {
+        if (isCurrent()) {
           unawaited(_ensureDouyinWebLines());
           _scheduleDouyinResolutionCheck();
         }
@@ -1846,7 +1879,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 在默认线路已经起播后加载网页线路，不增加默认进房的等待时间。
   Future<void> _ensureDouyinWebLines() async {
     final douyin = site.liveSite;
-    if (douyin is! DouyinSite ||
+    if (!_canResumePlayback ||
+        _recoveryStopped ||
+        !liveStatus.value ||
+        isBackground ||
+        douyin is! DouyinSite ||
         detail.value?.isRecord == true ||
         _douyinWebLineStart != null ||
         _refreshingPlayUrl ||
@@ -1866,6 +1903,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         revision == _sourceRevision &&
+        !_recoveryStopped &&
+        liveStatus.value &&
+        !isBackground &&
         !_refreshingPlayUrl;
     late final Future<void> request;
     request = () async {
@@ -1899,16 +1939,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     LivePlayQuality selectedQuality,
     bool highest,
   ) async {
-    final webDetail = await douyin.getRoomDetailByWebRidHtml(webRid);
+    final requests = _playbackRequests;
+    final webDetail =
+        await requests.run(() => douyin.getRoomDetailByWebRidHtml(webRid));
     if (!webDetail.status || webDetail.isRecord) {
       throw StateError('抖音网页线路未开播');
     }
-    final qualities = await douyin.getPlayQualites(detail: webDetail);
+    final qualities =
+        await requests.run(() => douyin.getPlayQualites(detail: webDetail));
     if (qualities.isEmpty) throw StateError('抖音网页未返回可用画质');
-    final urls = await douyin.getPlayUrls(
-      detail: webDetail,
-      quality: highest ? qualities.first : selectedQuality,
-    );
+    final urls = await requests.run(() => douyin.getPlayUrls(
+          detail: webDetail,
+          quality: highest ? qualities.first : selectedQuality,
+        ));
     if (urls.urls.isEmpty) throw StateError('抖音网页未返回可用播放地址');
     return urls;
   }
@@ -2343,6 +2386,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final selected = _lineSelection;
     currentLineInfo.value =
         selected == null ? "线路不可用" : "线路${selected.index + 1}（不可用）";
+    if (isBackground && _backgroundAudioEnabled) {
+      _finishBackgroundPlayback(
+          errorMsg.value.isEmpty ? '后台播放已结束，请返回直播间刷新' : errorMsg.value);
+      return;
+    }
     // 明确失败后不继续播上一档音频，避免错误提示下仍在播放旧流。
     nativePlayer.pause().catchError((e) => Log.logPrint(e));
   }
@@ -2350,7 +2398,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void mediaEnd() {
     super.mediaEnd();
-    if (detail.value?.isRecord == true) return;
+    if (detail.value?.isRecord == true) {
+      if (isBackground && _backgroundAudioEnabled) {
+        _finishBackgroundPlayback('轮播播放已结束');
+      }
+      return;
+    }
     _recoverPlayback("直播流结束");
   }
 
@@ -2391,6 +2444,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         while (isCurrent() && _refreshingPlayUrl) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
+        if (!isCurrent()) return;
+        await _checkBackgroundLiveStatus();
         if (!isCurrent()) return;
         Log.d(
             "直播恢复：$cause，线路${currentLineIndex + 1}，重试=$mediaErrorRetryCount，轮次=$_recoveryRounds");
@@ -2596,8 +2651,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (isBackground || _disposed) return;
     final generation = _playbackGeneration;
     try {
-      var sc =
-          await site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId);
+      var sc = await _playbackRequests.run(() =>
+          site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId));
       if (!_isPlaybackCurrent(generation) || isBackground) return;
       superChats.addAll(sc);
     } catch (e) {
@@ -2695,6 +2750,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   int _invalidatePlaybackGeneration() {
     _playbackGeneration++;
+    _cancelBackgroundLiveStatusCheck();
+    _playbackRequests.cancel();
+    _playbackRequests = LiveRequestScope();
     _cancelDirectLinkRequest();
     return _playbackGeneration;
   }
@@ -3050,6 +3108,104 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     }
   }
 
+  bool get _shouldCheckBackgroundLiveStatus =>
+      isBackground &&
+      _backgroundAudioEnabled &&
+      _canResumePlayback &&
+      !_recoveryStopped &&
+      detail.value?.isRecord != true;
+
+  /// 不依赖平台推送；也覆盖服务器仍返回占位流、未主动断开的下播场景。
+  void _scheduleBackgroundLiveStatusCheck({bool immediate = false}) {
+    _backgroundLiveStatusTimer?.cancel();
+    _backgroundLiveStatusTimer = null;
+    if (!_shouldCheckBackgroundLiveStatus) return;
+    final generation = _playbackGeneration;
+    final revision = _backgroundLiveStatusRevision;
+    _backgroundLiveStatusTimer = Timer(
+        immediate ? Duration.zero : const Duration(seconds: 60), () async {
+      _backgroundLiveStatusTimer = null;
+      await _checkBackgroundLiveStatus();
+      if (_isPlaybackCurrent(generation) &&
+          revision == _backgroundLiveStatusRevision) {
+        _scheduleBackgroundLiveStatusCheck();
+      }
+    });
+  }
+
+  Future<bool?> _checkBackgroundLiveStatus({bool force = false}) {
+    if (!_shouldCheckBackgroundLiveStatus) return Future.value(null);
+    final pending = _backgroundLiveStatusRequest;
+    if (pending != null) return pending;
+    final checkedAt = _backgroundLiveStatusCheckedAt;
+    if (!force &&
+        checkedAt != null &&
+        DateTime.now().difference(checkedAt) < const Duration(seconds: 10)) {
+      return Future.value(true);
+    }
+    final generation = _playbackGeneration;
+    final targetSite = site;
+    final targetRoomId = roomId;
+    final scope = LiveRequestScope();
+    _backgroundLiveStatusScope = scope;
+    late final Future<bool?> request;
+    request = () async {
+      try {
+        final live = await scope
+            .run(() => targetSite.liveSite.getLiveStatus(roomId: targetRoomId))
+            .timeout(const Duration(seconds: 10));
+        if (!_isPlaybackCurrent(generation) ||
+            !_shouldCheckBackgroundLiveStatus ||
+            !identical(_backgroundLiveStatusScope, scope)) {
+          return null;
+        }
+        if (!live) {
+          liveStatus.value = false;
+          _finishBackgroundPlayback('主播已下播');
+          return false;
+        }
+        _backgroundLiveStatusCheckedAt = DateTime.now();
+        return true;
+      } catch (e) {
+        // 超时或接口异常只表示未知，不能据此把短暂断网当成下播。
+        if (!scope.isCancelled) Log.d('暂时无法确认后台直播状态：$e');
+        return null;
+      } finally {
+        scope.cancel();
+        if (identical(_backgroundLiveStatusScope, scope)) {
+          _backgroundLiveStatusScope = null;
+        }
+        if (identical(_backgroundLiveStatusRequest, request)) {
+          _backgroundLiveStatusRequest = null;
+        }
+      }
+    }();
+    _backgroundLiveStatusRequest = request;
+    return request;
+  }
+
+  void _cancelBackgroundLiveStatusCheck() {
+    _backgroundLiveStatusRevision++;
+    _backgroundLiveStatusTimer?.cancel();
+    _backgroundLiveStatusTimer = null;
+    _backgroundLiveStatusScope?.cancel();
+    _backgroundLiveStatusScope = null;
+    _backgroundLiveStatusRequest = null;
+    _backgroundLiveStatusCheckedAt = null;
+  }
+
+  void _finishBackgroundPlayback(String message) {
+    _stopBackgroundPlaybackStream(explicitStop: true);
+    _recoveryStopped = true;
+    buffering.value = false;
+    playingLineIndex.value = -1;
+    lineConnecting.value = false;
+    errorMsg.value = message;
+    unawaited(WakelockPlus.disable());
+    syncNativePage();
+    Log.d('后台听播已停止：$message');
+  }
+
   void _suspendBackgroundPlayback() {
     if (_disposed ||
         isBackground ||
@@ -3080,10 +3236,12 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     }));
     unawaited(WakelockPlus.disable());
     syncNativePage();
+    _scheduleBackgroundLiveStatusCheck(immediate: true);
   }
 
   void _resumeBackgroundPlayback() {
     if (_disposed || !isBackground || _closingLiveRoom) return;
+    _cancelBackgroundLiveStatusCheck();
     // 回到播放页结束本次听播；下一次直接按 Home 仍按默认策略停播。
     _backgroundAudioEnabled = false;
     if (_backgroundPlaybackExplicitlyStopped) {

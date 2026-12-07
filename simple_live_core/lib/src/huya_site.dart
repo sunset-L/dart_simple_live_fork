@@ -550,8 +550,31 @@ class HuyaSite implements LiveSite {
 
   @override
   Future<bool> getLiveStatus({required String roomId}) async {
-    var roomInfo = await _getRoomInfo(roomId);
-    return roomInfo["roomInfo"]["eLiveStatus"] == 2;
+    final roomInfo = await _getRoomInfo(roomId);
+    if (['code', 'error', 'iErrorCode'].any(
+      (key) =>
+          roomInfo.containsKey(key) && _liveStatusInteger(roomInfo[key]) != 0,
+    )) {
+      throw CoreError('虎牙直播状态接口返回异常');
+    }
+    final room = roomInfo["roomInfo"];
+    final status = room is Map ? _liveStatusInteger(room["eLiveStatus"]) : null;
+    // 官方枚举：1 未开播、2 直播、3 回放、4 冻结。
+    return switch (status) {
+      2 => true,
+      1 || 3 || 4 => false,
+      _ => throw CoreError('虎牙直播状态缺失或未知'),
+    };
+  }
+
+  int? _liveStatusInteger(dynamic value) {
+    if (value is num && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
+      return int.tryParse(value.trim());
+    }
+    return null;
   }
 
   /// 匿名登录获取uid
