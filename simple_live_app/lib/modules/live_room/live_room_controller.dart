@@ -155,8 +155,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Future<void>? _backgroundDanmakuStop;
   Timer? _backgroundLiveStatusTimer;
   LiveRequestScope? _backgroundLiveStatusScope;
-  Future<bool?>? _backgroundLiveStatusRequest;
-  DateTime? _backgroundLiveStatusCheckedAt;
+  Future<void>? _backgroundLiveStatusRequest;
+  final _backgroundLiveStatusCooldown = Stopwatch();
   int _backgroundLiveStatusRevision = 0;
   LiveRequestScope _playbackRequests = LiveRequestScope();
 
@@ -1632,11 +1632,21 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         // 详情可能以缺失字段兜底为未开播，后台停播必须再读有效状态。
         await _checkBackgroundLiveStatus(force: true);
         if (!isCurrent()) return;
-        throw StateError('暂时未获取到可用直播信息');
+      } else {
+        final live = await _readLiveStatus(requests, site, roomId);
+        if (!isCurrent()) return;
+        if (!live) {
+          liveStatus.value = false;
+          if (isBackground && _backgroundAudioEnabled) {
+            _finishBackgroundPlayback('主播已下播');
+          } else {
+            errorMsg.value = '主播已下播';
+            _stopPlaybackRecovery();
+          }
+          return;
+        }
       }
-      liveStatus.value = false;
-      errorMsg.value = '主播已下播';
-      _stopPlaybackRecovery();
+      throw StateError('暂时未获取到可用直播信息');
     }
 
     try {
@@ -2440,12 +2450,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         final immediate = _pendingSkipRetry;
         _pendingRecoveryReason = null;
         _pendingSkipRetry = false;
+        if (_shouldCheckBackgroundLiveStatus) {
+          // 状态确认与线路恢复并行，确认下播时统一取消正在进行的取流。
+          unawaited(_checkBackgroundLiveStatus());
+        }
         // 故障事件可能恰好发生在取流请求结束前，串行等它完成，不丢弃事件。
         while (isCurrent() && _refreshingPlayUrl) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
-        if (!isCurrent()) return;
-        await _checkBackgroundLiveStatus();
         if (!isCurrent()) return;
         Log.d(
             "直播恢复：$cause，线路${currentLineIndex + 1}，重试=$mediaErrorRetryCount，轮次=$_recoveryRounds");
@@ -3088,6 +3100,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
         _backgroundAudioEnabled) {
       return;
     }
+    final generation = _playbackGeneration;
     _backgroundAudioEnabled = true;
     try {
       final started = await nativePlayer.startBackgroundPlayback(
@@ -3097,14 +3110,20 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
         artist: '$displayUserName · ${site.name}',
         avatarUrl: detail.value?.userAvatar ?? '',
       );
-      if (!started) {
-        _backgroundAudioEnabled = false;
-        if (!_disposed) _showToast('暂时无法后台播放，请等待直播开始后重试');
-      }
+      if (!started) _handleBackgroundAudioStartFailure(generation);
     } catch (e) {
-      _backgroundAudioEnabled = false;
       Log.logPrint(e);
-      if (!_disposed) _showToast('无法开启后台播放，请重试');
+      _handleBackgroundAudioStartFailure(generation);
+    }
+  }
+
+  void _handleBackgroundAudioStartFailure(int generation) {
+    if (!_isPlaybackCurrent(generation) || !_backgroundAudioEnabled) return;
+    _backgroundAudioEnabled = false;
+    if (isBackground) {
+      _stopBackgroundPlaybackStream();
+    } else {
+      _showToast('暂时无法后台播放，请等待直播开始后重试');
     }
   }
 
@@ -3114,6 +3133,16 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       _canResumePlayback &&
       !_recoveryStopped &&
       detail.value?.isRecord != true;
+
+  Future<bool> _readLiveStatus(
+    LiveRequestScope requests,
+    Site targetSite,
+    String targetRoomId,
+  ) =>
+      requests.run(
+        () => targetSite.liveSite.getLiveStatus(roomId: targetRoomId),
+        timeout: const Duration(seconds: 10),
+      );
 
   /// 不依赖平台推送；也覆盖服务器仍返回占位流、未主动断开的下播场景。
   void _scheduleBackgroundLiveStatusCheck({bool immediate = false}) {
@@ -3133,43 +3162,39 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     });
   }
 
-  Future<bool?> _checkBackgroundLiveStatus({bool force = false}) {
-    if (!_shouldCheckBackgroundLiveStatus) return Future.value(null);
+  Future<void> _checkBackgroundLiveStatus({bool force = false}) async {
+    if (!_shouldCheckBackgroundLiveStatus) return;
     final pending = _backgroundLiveStatusRequest;
     if (pending != null) return pending;
-    final checkedAt = _backgroundLiveStatusCheckedAt;
     if (!force &&
-        checkedAt != null &&
-        DateTime.now().difference(checkedAt) < const Duration(seconds: 10)) {
-      return Future.value(true);
+        _backgroundLiveStatusCooldown.isRunning &&
+        _backgroundLiveStatusCooldown.elapsed < const Duration(seconds: 10)) {
+      return;
     }
     final generation = _playbackGeneration;
     final targetSite = site;
     final targetRoomId = roomId;
     final scope = LiveRequestScope();
     _backgroundLiveStatusScope = scope;
-    late final Future<bool?> request;
+    _backgroundLiveStatusCooldown
+      ..reset()
+      ..start();
+    late final Future<void> request;
     request = () async {
       try {
-        final live = await scope
-            .run(() => targetSite.liveSite.getLiveStatus(roomId: targetRoomId))
-            .timeout(const Duration(seconds: 10));
+        final live = await _readLiveStatus(scope, targetSite, targetRoomId);
         if (!_isPlaybackCurrent(generation) ||
             !_shouldCheckBackgroundLiveStatus ||
             !identical(_backgroundLiveStatusScope, scope)) {
-          return null;
+          return;
         }
         if (!live) {
           liveStatus.value = false;
           _finishBackgroundPlayback('主播已下播');
-          return false;
         }
-        _backgroundLiveStatusCheckedAt = DateTime.now();
-        return true;
       } catch (e) {
         // 超时或接口异常只表示未知，不能据此把短暂断网当成下播。
         if (!scope.isCancelled) Log.d('暂时无法确认后台直播状态：$e');
-        return null;
       } finally {
         scope.cancel();
         if (identical(_backgroundLiveStatusScope, scope)) {
@@ -3191,7 +3216,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     _backgroundLiveStatusScope?.cancel();
     _backgroundLiveStatusScope = null;
     _backgroundLiveStatusRequest = null;
-    _backgroundLiveStatusCheckedAt = null;
+    _backgroundLiveStatusCooldown.stop();
   }
 
   void _finishBackgroundPlayback(String message) {
@@ -3260,6 +3285,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       unawaited(_resumeForegroundChat());
       startLiveDurationTimer();
       unawaited(_restorePlaybackWakelock());
+      unawaited(_ensureDouyinWebLines());
       _scheduleDouyinResolutionCheck();
     }
     syncNativePage();

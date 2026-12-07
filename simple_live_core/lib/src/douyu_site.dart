@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/core_log.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
@@ -903,7 +904,7 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
       if (data is! Map ||
           ['error', 'code'].any(
             (key) =>
-                data.containsKey(key) && _liveStatusInteger(data[key]) != 0,
+                data.containsKey(key) && parseLiveStatusInteger(data[key]) != 0,
           ) ||
           data['room'] is! Map) {
         throw CoreError('斗鱼直播状态接口返回异常');
@@ -999,24 +1000,14 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   @override
   Future<bool> getLiveStatus({required String roomId}) async {
     final roomInfo = await _getRoomInfo(roomId, validateLiveStatus: true);
-    final status = _liveStatusInteger(roomInfo["show_status"]);
+    final status = parseLiveStatusInteger(roomInfo["show_status"]);
     if (status == 2) return false;
     if (status != 1) throw CoreError('斗鱼直播状态缺失或未知');
-    return switch (_liveStatusInteger(roomInfo["videoLoop"])) {
+    return switch (parseLiveStatusInteger(roomInfo["videoLoop"])) {
       0 => true,
       1 => false,
       _ => throw CoreError('斗鱼轮播状态缺失或未知'),
     };
-  }
-
-  int? _liveStatusInteger(dynamic value) {
-    if (value is num && value.isFinite && value == value.truncateToDouble()) {
-      return value.toInt();
-    }
-    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-      return int.tryParse(value.trim());
-    }
-    return null;
   }
 
   Future<String?> getLiveStartTime({required String roomId}) async {

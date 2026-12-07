@@ -29,18 +29,36 @@ class NativePlaybackService : Service() {
         private const val NOTIFICATION_ID = 1001
         private var instance: NativePlaybackService? = null
         private var startRequested = false
+        private var startCompletion: ((Boolean) -> Unit)? = null
+
+        fun start(context: Context, onReady: (Boolean) -> Unit) {
+            if (startCompletion != null) {
+                onReady(false)
+                return
+            }
+            startCompletion = onReady
+            if (!sync(context)) completeStart(false)
+            else if (!startRequested && instance?.foreground == true) completeStart(true)
+        }
+
+        private fun completeStart(started: Boolean) {
+            val completion = startCompletion
+            startCompletion = null
+            completion?.invoke(started)
+        }
 
         fun sync(context: Context): Boolean {
             if (!NativePlayerManager.instance.needsPlaybackService()) {
-                instance?.finishPlaybackService()
+                // 已提交给系统的启动必须先完成前台提升，再结束服务。
+                if (!startRequested) instance?.finishPlaybackService()
                 return false
             }
+            if (startRequested) return true
             val service = instance
-            if (service != null && !service.stopping) {
+            if (service != null && service.foreground && !service.stopping) {
                 service.refreshNotification()
                 return true
             }
-            if (startRequested) return true
             startRequested = true
             try {
                 val intent = Intent(context, NativePlaybackService::class.java)
@@ -57,6 +75,7 @@ class NativePlaybackService : Service() {
 
     private val manager get() = NativePlayerManager.instance
     private lateinit var mediaSession: MediaSession
+    private var foreground = false
     private var stopping = false
     private var lastState: State? = null
     private var artworkSource: String? = null
@@ -101,8 +120,28 @@ class NativePlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startRequested = false
-        stopping = false
+        if (intent?.action == null) {
+            startRequested = false
+            stopping = false
+            val needed = manager.needsPlaybackService()
+            try {
+                if (needed) refreshNotification(force = true)
+                else if (!foreground) {
+                    // 用户可能在系统交付启动命令前已离房。先满足系统的提升契约。
+                    promote(notificationBuilder()
+                        .setSmallIcon(R.drawable.ic_stat_playback)
+                        .setContentTitle("直播播放")
+                        .setOnlyAlertOnce(true)
+                        .build())
+                }
+            } catch (error: RuntimeException) {
+                Log.w("NativePlaybackService", "Unable to promote playback service", error)
+                completeStart(false)
+                finishPlaybackService()
+                return START_NOT_STICKY
+            }
+            completeStart(needed && foreground)
+        }
         when (intent?.action) {
             ACTION_TOGGLE -> manager.setPlaybackFromNotification(
                 manager.playbackServicePlayer()?.playWhenReady != true
@@ -110,10 +149,10 @@ class NativePlaybackService : Service() {
             ACTION_STOP -> manager.stopPlaybackFromNotification()
         }
         if (!manager.needsPlaybackService()) {
-            finishPlaybackService()
+            if (!startRequested) finishPlaybackService()
             return START_NOT_STICKY
         }
-        refreshNotification(force = true)
+        if (foreground) refreshNotification()
         // 进程被系统回收后不能凭过期直播 URL 擅自重启。
         return START_NOT_STICKY
     }
@@ -178,9 +217,7 @@ class NativePlaybackService : Service() {
             .addCustomAction(ACTION_STOP, "停止", android.R.drawable.ic_menu_close_clear_cancel)
             .setState(playbackState, PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                 if (player.isPlaying) 1f else 0f).build())
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
-            else Notification.Builder(this)
-        val notification = builder
+        val notification = notificationBuilder()
             .setSmallIcon(R.drawable.ic_stat_playback)
             .setLargeIcon(artwork)
             .setContentTitle(state.title)
@@ -199,9 +236,23 @@ class NativePlaybackService : Service() {
             .setStyle(Notification.MediaStyle().setMediaSession(mediaSession.sessionToken)
                 .setShowActionsInCompactView(0, 1))
             .build()
+        if (foreground) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(NOTIFICATION_ID, notification)
+        } else {
+            promote(notification)
+        }
+    }
+
+    private fun notificationBuilder(): Notification.Builder =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
+        else Notification.Builder(this)
+
+    private fun promote(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else startForeground(NOTIFICATION_ID, notification)
+        foreground = true
     }
 
     private fun finishPlaybackService() {
@@ -212,6 +263,7 @@ class NativePlaybackService : Service() {
         artworkSource = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
+        foreground = false
         stopSelf()
     }
 
@@ -223,7 +275,6 @@ class NativePlaybackService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        startRequested = false
         // 服务异常销毁时不能留下没有通知的后台声音；主动返回播放页则不受影响。
         if (!stopping && manager.needsPlaybackService()) manager.stopPlaybackFromNotification()
         stopping = true

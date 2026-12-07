@@ -125,8 +125,12 @@ class NativePlayerManager private constructor() {
 
     fun fullscreenPlayer(): ExoPlayer? = ensurePlayer()
 
-    /** 悬浮窗画面输出 */
-    private var floatingSurface: Surface? = null
+    /** 保帧回调随小窗输出保留，换源重试交接时仍可向同一窗口交付快照。 */
+    private class FloatingVideoOutput(
+        val surface: Surface,
+        val onFrameCaptured: (android.graphics.Bitmap?) -> Unit
+    )
+    private var floatingVideoOutput: FloatingVideoOutput? = null
 
     /** 当前实际绑定到播放器的 Surface，用于去重 */
     private var boundSurface: Surface? = null
@@ -369,6 +373,8 @@ class NativePlayerManager private constructor() {
     // ---------------------------------------------------------------- 初始化
 
     fun attach(activity: Activity, engine: FlutterEngine) {
+        // 进入播放页之前异步读取设备策略，给首次 FLV 加载留出时间。
+        AvcSrgbDevicePolicy.preload()
         if (this.activity !== activity) {
             deviceOrientationListener?.disable()
             deviceOrientationListener = null
@@ -498,33 +504,50 @@ class NativePlayerManager private constructor() {
         return true
     }
 
-    private fun startBackgroundPlayback(data: Map<*, *>): Boolean {
-        val act = activity ?: return false
-        val p = player ?: return false
-        if (!activityVisible || fullscreenView == null || isFloating || isFloatingVisible() ||
-            !hasActiveStream() || data["siteId"] != playbackSiteId ||
-            data["roomId"] != playbackRoomId) return false
+    private fun startBackgroundPlayback(data: Map<*, *>, result: MethodChannel.Result) {
+        val act = activity
+        val p = player
+        if (act == null || p == null || !activityVisible || fullscreenView == null ||
+            isFloating || isFloatingVisible() || backgroundPlaybackRequested ||
+            !hasActiveStream() || data["siteId"] != playbackSiteId || data["roomId"] != playbackRoomId) {
+            result.success(false)
+            return
+        }
         playbackTitle = data["title"]?.toString()?.takeIf { it.isNotBlank() } ?: "直播间"
         playbackArtist = data["artist"]?.toString()?.takeIf { it.isNotBlank() } ?: "Simple Live"
         playbackAvatarUrl = data["avatarUrl"]?.toString()?.trim().orEmpty()
         backgroundPlaybackRequested = true
         stoppedPageInBackground = false
-        // 必须在可见页面中请求媒体前台服务，再退到桌面。
-        if (!NativePlaybackService.sync(act.applicationContext)) {
-            backgroundPlaybackRequested = false
-            return false
+        NativePlaybackService.start(act.applicationContext) { ready ->
+            if (player !== p || activity !== act || !needsPlaybackService()) {
+                result.success(false)
+                return@start
+            }
+            if (!ready) {
+                if (!activityVisible) stop()
+                else {
+                    backgroundPlaybackRequested = false
+                    syncPlaybackService()
+                }
+                result.success(false)
+                return@start
+            }
+            // 等待系统完成前台服务提升后，再由应用主动退到桌面。
+            val wasPlaying = p.playWhenReady
+            p.playWhenReady = true
+            val moved = !activityVisible || try {
+                act.moveTaskToBack(true)
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Unable to enter background playback", error)
+                false
+            }
+            if (!moved) {
+                backgroundPlaybackRequested = false
+                p.playWhenReady = wasPlaying
+                syncPlaybackService()
+            }
+            result.success(moved)
         }
-        val wasPlaying = p.playWhenReady
-        p.playWhenReady = true
-        val moved = try { act.moveTaskToBack(true) } catch (error: RuntimeException) {
-            Log.w(TAG, "Unable to enter background playback", error)
-            false
-        }
-        if (moved) return true
-        backgroundPlaybackRequested = false
-        p.playWhenReady = wasPlaying
-        syncPlaybackService()
-        return false
     }
 
     fun playbackServicePlayer(): ExoPlayer? = player
@@ -921,7 +944,7 @@ class NativePlayerManager private constructor() {
             }
 
             "startBackgroundPlayback" -> {
-                result.success(startBackgroundPlayback(arguments as? Map<*, *> ?: emptyMap<Any, Any>()))
+                startBackgroundPlayback(arguments as? Map<*, *> ?: emptyMap<Any, Any>(), result)
             }
 
             "getPlaybackRoom" -> {
@@ -1707,7 +1730,7 @@ class NativePlayerManager private constructor() {
         currentUrl = null
         resetVideoSizeForSourceChange()
         boundSurface = null
-        floatingSurface = null
+        floatingVideoOutput = null
         // 播放器都释放了，小窗房间信息也没有意义了
         floatingSiteId = null
         floatingRoomId = null
@@ -1730,15 +1753,15 @@ class NativePlayerManager private constructor() {
     // ---------------------------------------------------------------- Surface 调度
 
     fun attachFloatingSurface(surface: Surface, onFrameCaptured: (android.graphics.Bitmap?) -> Unit) {
-        floatingSurface = surface
-        applySurface(onFrameCaptured)
+        floatingVideoOutput = FloatingVideoOutput(surface, onFrameCaptured)
+        applySurface()
     }
 
     fun detachFloatingSurface(surface: Surface) {
-        if (floatingSurface !== surface) {
+        if (floatingVideoOutput?.surface !== surface) {
             return
         }
-        floatingSurface = null
+        floatingVideoOutput = null
         applySurface()
     }
 
@@ -1747,7 +1770,7 @@ class NativePlayerManager private constructor() {
      * 优先级：悬浮窗 > 原生播放页。
      * 这样「页面销毁」或「小窗关闭」任一事件发生时，输出都会自动落到另一方。
      */
-    private fun applySurface(onFrameCaptured: ((android.graphics.Bitmap?) -> Unit)? = null) {
+    private fun applySurface() {
         val revision = ++surfaceBindingRevision
         val exoPlayer = player ?: return
         val fullscreen = fullscreenView
@@ -1757,12 +1780,13 @@ class NativePlayerManager private constructor() {
             boundSurface = null
             return
         }
-        if (fullscreen != null && (floatingSurface == null || returningFromFloating)) {
+        val floatingOutput = floatingVideoOutput
+        if (fullscreen != null && (floatingOutput == null || returningFromFloating)) {
             boundSurface = null
             if (fullscreen.player !== exoPlayer) fullscreen.player = exoPlayer
             return
         }
-        val target = floatingSurface
+        val target = floatingOutput?.surface
         fun bindOutput() {
             if (target === boundSurface) return
             boundSurface = target
@@ -1774,10 +1798,10 @@ class NativePlayerManager private constructor() {
             fullscreen.captureFrame { bitmap ->
                 // 截图等待期间可能已返回、换页或释放，旧回调不能再抢输出。
                 if (revision == surfaceBindingRevision && player === exoPlayer &&
-                    fullscreenView === fullscreen && floatingSurface === target) {
+                    fullscreenView === fullscreen && floatingVideoOutput === floatingOutput) {
                     val frame = bitmap.takeIf { sourceSequence == videoSourceSequence }
                     onHoldFullscreenFrame?.invoke(frame)
-                    onFrameCaptured?.invoke(frame)
+                    floatingOutput?.onFrameCaptured?.invoke(frame)
                     fullscreen.player = null
                     bindOutput()
                 }

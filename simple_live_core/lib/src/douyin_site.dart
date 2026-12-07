@@ -1035,7 +1035,7 @@ class DouyinSite implements LiveSite {
       throw Exception("抖音接口返回格式异常");
     }
     if (validateLiveStatus &&
-        (_liveStatusInteger(result["status_code"]) != 0 ||
+        (parseLiveStatusInteger(result["status_code"]) != 0 ||
             result["data"] is! Map)) {
       throw CoreError('抖音直播状态接口返回异常');
     }
@@ -1266,12 +1266,12 @@ class DouyinSite implements LiveSite {
         throw CoreError('无效的抖音主播标识');
       }
       final result = await _searchClient.user(secUserId);
-      if (_liveStatusInteger(result['status_code']) != 0 ||
+      if (parseLiveStatusInteger(result['status_code']) != 0 ||
           result['user'] is! Map) {
         throw CoreError('抖音主播状态接口返回异常');
       }
       final user = result['user'] as Map;
-      return switch (_liveStatusInteger(user['live_status'])) {
+      return switch (parseLiveStatusInteger(user['live_status'])) {
         0 => false,
         1 => true,
         _ => throw CoreError('抖音主播直播状态缺失或未知'),
@@ -1285,7 +1285,7 @@ class DouyinSite implements LiveSite {
     final result = await _getRoomDataByRoomId(roomId);
     final data = result['data'];
     final room = data is Map ? data['room'] : null;
-    if (_liveStatusInteger(result['status_code']) != 0 || room is! Map) {
+    if (parseLiveStatusInteger(result['status_code']) != 0 || room is! Map) {
       throw CoreError('抖音直播状态接口返回异常');
     }
     if (_readRoomLiveStatus(room)) return true;
@@ -1308,21 +1308,11 @@ class DouyinSite implements LiveSite {
   }
 
   bool _readRoomLiveStatus(Map room) {
-    return switch (_liveStatusInteger(room['status'])) {
+    return switch (parseLiveStatusInteger(room['status'])) {
       2 => true,
       4 => false,
       _ => throw CoreError('抖音直播状态缺失或未知'),
     };
-  }
-
-  int? _liveStatusInteger(dynamic value) {
-    if (value is num && value.isFinite && value == value.truncateToDouble()) {
-      return value.toInt();
-    }
-    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-      return int.tryParse(value.trim());
-    }
-    return null;
   }
 
   @override

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
+import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/src/model/tars/get_cdn_token_ex_req.dart';
@@ -553,28 +554,21 @@ class HuyaSite implements LiveSite {
     final roomInfo = await _getRoomInfo(roomId);
     if (['code', 'error', 'iErrorCode'].any(
       (key) =>
-          roomInfo.containsKey(key) && _liveStatusInteger(roomInfo[key]) != 0,
+          roomInfo.containsKey(key) &&
+          parseLiveStatusInteger(roomInfo[key]) != 0,
     )) {
       throw CoreError('虎牙直播状态接口返回异常');
     }
     final room = roomInfo["roomInfo"];
-    final status = room is Map ? _liveStatusInteger(room["eLiveStatus"]) : null;
+    final status = room is Map
+        ? parseLiveStatusInteger(room["eLiveStatus"])
+        : null;
     // 官方枚举：1 未开播、2 直播、3 回放、4 冻结。
     return switch (status) {
       2 => true,
       1 || 3 || 4 => false,
       _ => throw CoreError('虎牙直播状态缺失或未知'),
     };
-  }
-
-  int? _liveStatusInteger(dynamic value) {
-    if (value is num && value.isFinite && value == value.truncateToDouble()) {
-      return value.toInt();
-    }
-    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-      return int.tryParse(value.trim());
-    }
-    return null;
   }
 
   /// 匿名登录获取uid

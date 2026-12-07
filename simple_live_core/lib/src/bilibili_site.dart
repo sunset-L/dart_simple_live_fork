@@ -656,26 +656,18 @@ class BiliBiliSite implements LiveSite, LiveSitePlaybackFastPath {
       queryParameters: {"room_id": roomId},
       header: await getHeader(),
     );
-    if (result is! Map || _liveStatusInteger(result["code"]) != 0) {
+    if (result is! Map || parseLiveStatusInteger(result["code"]) != 0) {
       throw CoreError('哔哩哔哩直播状态接口返回异常');
     }
     final data = result["data"];
-    final status = data is Map ? _liveStatusInteger(data["live_status"]) : null;
+    final status = data is Map
+        ? parseLiveStatusInteger(data["live_status"])
+        : null;
     return switch (status) {
       1 => true,
       0 || 2 => false,
       _ => throw CoreError('哔哩哔哩直播状态缺失或未知'),
     };
-  }
-
-  int? _liveStatusInteger(dynamic value) {
-    if (value is num && value.isFinite && value == value.truncateToDouble()) {
-      return value.toInt();
-    }
-    if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-      return int.tryParse(value.trim());
-    }
-    return null;
   }
 
   @override
