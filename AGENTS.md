@@ -106,13 +106,13 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 - 日常 Web 开发使用 `npm.cmd run dev`：前端改动默认依靠 Vite 热更新；只有 Dart 后端、服务配置等改动确实需要重新加载时才重启对应开发服务。用户口中的“构建 Web 端”默认指构建可交付的 Windows 便携压缩包，执行 `npm.cmd run package:windows`；不要把它理解为只生成 `simple_live_web/dist` 的前端构建。只有用户明确说“纯前端构建”“执行 npm build”或明确需要 `dist` 时，才运行 `npm.cmd run build`。
 - 仅在用户明确要求“打包 Web 便携版”或 Windows 发布包时，从 `simple_live_web` 目录运行 `npm.cmd run package:windows`。该脚本会检查 TypeScript、构建前端、校验 QuickJS DLL 与源码版本、编译可移动后端并生成完整 Windows x64 ZIP；不要在此之前单独运行 `npm.cmd run build`，也不要改用手工 Dart 编译流程。
 - Web 源码按需静态检查：前端使用 `npm.cmd run check`；Dart 后端从 `simple_live_web` 目录运行 `dart analyze`。这些是静态检查，不生成 Web 构建产物。仅文档改动只核对文档并提交，不运行构建、启动服务或新增测试。
-- 便携包产物位于 `simple_live_web/release`，包括带版本与 UTC 时间后缀的完整目录和 ZIP。只交付完整 ZIP；不要提交 `dist`、`release`、缓存或个人数据，分享目录复制按下方本用户交付约定执行，不默认推送 Git 或发布 Release。构建成功后报告 ZIP 路径、实际体积、对应源码提交和已完成的检查。
+- 便携包产物位于 `simple_live_web/release`，每次构建使用带版本与 UTC 时间后缀的独立目录和 ZIP 文件名；构建目录内的完整程序目录以及 ZIP 内唯一的顶层目录固定命名为 `simple-live-web-windows-x64`，不带版本号或时间戳。该规则由项目打包脚本实现，适用于所有构建和分享，方便接收者升级时沿用相同 EXE 路径，减少托盘图标偏好因路径变化而重置。只交付完整 ZIP；不要提交 `dist`、`release`、缓存或个人数据，分享目录复制按下方本用户交付约定执行，不默认推送 Git 或发布 Release。构建成功后报告 ZIP 路径、实际体积、对应源码提交和已完成的检查。
 - 仅在确认所需工具或依赖缺失时检查对应项目环境；优先复用仓库脚本、固定版本和缓存，不擅自安装工具或获取无关依赖。Web 改动不触发 Android APK 构建，除非同时修改 Android 客户端或其共享代码。
 
 ### 本用户的 Web 便携包交付约定
 - 本用户每次要求打包或交付 Web 便携版时，还须由 Codex 将最新完整 ZIP 复制一份到 `D:\本地分享\workspace`，保留构建脚本生成的原始文件名；交付时报告该副本路径和实际体积。复用已有 release ZIP 时同样执行复制，不重复构建。此操作与下述桌面解压、快捷方式更新一并执行，不修改产品代码或打包脚本。
 - 仅适用于本用户在 Codex 对话中要求打包 `dart_simple_live-dev` 的 Web 端：构建成功后，由 Codex 将最新完整 ZIP 解压到当前用户的 `桌面\工具`，更新桌面 `Simple Live Web.lnk`，目标为新版本的 `Simple Live Web.exe`，使用该 EXE 内置图标并设置正确工作目录。
-- 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具` 的交付目录固定为 `simple-live-web-windows-x64`，不带版本号或 UTC 时间戳；升级版本和同版本重新打包均沿用该路径，桌面 `Simple Live Web.lnk` 的目标及工作目录同步指向该固定目录，减少 EXE 路径变化导致托盘图标收进隐藏区域的情况。完整 ZIP 文件名仍保留构建脚本生成的版本号与时间戳。这只是 Codex 交付操作约定，不修改产品代码或打包脚本；用户仅要求更新规则时，不重新解压或迁移现有目录。
+- 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具`，直接使用 ZIP 内固定的顶层目录 `simple-live-web-windows-x64`，避免再套一层同名目录；升级版本和同版本重新打包均沿用该路径，桌面 `Simple Live Web.lnk` 的目标及工作目录同步指向该固定目录，减少 EXE 路径变化导致托盘图标收进隐藏区域的情况。完整 ZIP 文件名仍保留构建脚本生成的版本号与时间戳。自动解压和快捷方式更新属于 Codex 个人交付操作，不写入产品代码或打包脚本；ZIP 内目录命名遵循上方项目打包规则。用户仅要求更新规则时，不重新解压或迁移现有目录。
 - 每次更新桌面 release 前，检查固定目录中的 `Simple Live Web.exe` 是否正在运行，并核对进程的实际可执行路径。若该 release 正在运行，先通过托盘菜单“退出 Simple Live Web”正常退出（关闭确认出现时选择“立即关闭”），等待该进程结束；替换新版并更新快捷方式后再启动新版。若更新前 release 未运行，替换和更新快捷方式后保持关闭，不主动启动。不要退出开发版或其他路径下的同名进程；不要强制结束进程。
 - 新版本解压和 release 快捷方式更新成功后，只删除 `桌面\工具` 下属于本项目的旧 release 解压目录，保留最新版；清理前必须核对绝对路径与目录身份，不影响其他工具。
 - 若针对单个已核实旧 release 目录的 `Remove-Item -Recurse -Force` 在 PowerShell 启动前被执行器拦截，可在核实完整路径、目录身份、重解析点和运行进程后，使用 `[IO.Directory]::Delete($target, $true)` 做同范围删除；若实际返回 Windows 权限或占用错误，先诊断对应 ACL 或文件占用，不要改权限或强制结束进程。

@@ -20,6 +20,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repository = resolve(root, "..");
 const packageInfo = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const launcherName = "Simple Live Web.exe";
+const bundleDirectoryName = "simple-live-web-windows-x64";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -115,7 +116,8 @@ try {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const name = `simple-live-web-${packageInfo.version}-windows-x64-${stamp}`;
   const release = join(root, "release");
-  const bundle = join(release, name);
+  // 每次构建独立保存，ZIP 内的目录名固定，方便升级时沿用 EXE 路径。
+  const bundle = join(release, name, bundleDirectoryName);
   mkdirSync(bundle, { recursive: true });
   for (const directory of ["runtime", "server", "native", "scripts"]) {
     mkdirSync(join(bundle, directory), { recursive: true });

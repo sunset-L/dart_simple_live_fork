@@ -274,10 +274,13 @@ npm.cmd run package:windows
 ```text
 release/
   simple-live-web-<版本>-windows-x64-<UTC时间>/
+    simple-live-web-windows-x64/
+      Simple Live Web.exe
+      ...
   simple-live-web-<版本>-windows-x64-<UTC时间>.zip
 ```
 
-版本号取自 `simple_live_web/package.json` 的 `version`，时间后缀区分每次构建。只有终端显示打包成功且生成 ZIP 才算完成；失败时可能残留未完成目录，不要将其交付。脚本默认只输出到 `release`，不会自动复制到本地分享目录、推送 Git 或上传发布。
+版本号取自 `simple_live_web/package.json` 的 `version`，时间后缀区分每次构建。ZIP 文件名保留版本号和 UTC 时间，包内唯一的顶层文件夹固定为 `simple-live-web-windows-x64`，EXE 位于该文件夹内；外层构建目录不进入 ZIP。接收者每次解压到相同位置并更新该固定目录，可减少 EXE 路径变化导致 Windows 托盘图标偏好重置的情况。只有终端显示打包成功且生成 ZIP 才算完成；失败时可能残留未完成目录，不要将其交付。脚本默认只输出到 `release`，不会自动复制到本地分享目录、推送 Git 或上传发布。
 
 交付完整 ZIP 即可，不要只发 `Simple Live Web.exe`、`start.bat`、`server.dill` 或 `dist` 文件夹。大小以实际构建输出为准。`release` 已被 Git 忽略，不能把二进制产物、个人配置或运行缓存提交到仓库。
 
@@ -288,7 +291,7 @@ release/
 - 默认打开应用面板窗口，托盘图标在启动和运行期间始终保留。点击关闭按钮时询问是否后台运行，默认高亮「保留托盘」并将鼠标移至该按钮：选「保留托盘」隐藏窗口并保留服务，选「立即关闭」正常退出。双击托盘图标打开应用面板，右键可打开网页、打开应用面板或直接退出；Ctrl+C 直接停止服务，关闭浏览器不退出启动器。后端在满足空闲条件后休眠，不影响托盘图标。浏览器由系统外壳打开，退出启动器不会关闭用户浏览器。
 - 个人数据沿用 `%APPDATA%\simple-live-web`（或 `SIMPLE_LIVE_DATA_DIR` 指定目录），不会把构建机的账号、Cookie、WebDAV 配置、关注列表打入包中。
 - 便携版与开发版共用启动器源码，包含相同的托盘、日志窗口和启动选项。勾选「静默启动」后，下次直接进入托盘；「自动打开浏览器」独立控制就绪后是否打开网页。两种模式的偏好分别保存为数据目录下的 `launcher-portable.ini` 和 `launcher-development.ini`，换版本或移动目录后仍可沿用。既有 ZIP 不会自动更新，需要重新打包。
-- 手动更新时先在旧版关闭选择中选「立即关闭」，或从旧版托盘菜单退出服务，再解压新版完整 ZIP 到新目录启动；默认数据目录不变。源码开发版 `start.bat` 仍使用 Vite 热更新。
+- 手动更新时先在旧版关闭选择中选「立即关闭」，或从旧版托盘菜单退出服务，等待进程结束，再将旧程序目录完整替换为新版 ZIP 内的 `simple-live-web-windows-x64` 后启动；建议沿用相同父目录及文件夹名，避免增加版本目录或重复套同名目录。默认数据目录不变，替换程序前保留自定义数据目录中的个人数据。源码开发版 `start.bat` 仍使用 Vite 热更新。
 - `start.bat -CheckOnly` 检查核心文件；`start.bat -NoBrowser` 不自动打开浏览器；`start.bat -NoTray` 使用原生纯命令行模式，关闭窗口直接停止服务，不询问后台运行。这些选项可组合使用。便携包只支持 Windows 10/11 x64；网页静态资源可离线加载，观看直播仍需联网。
 - `portable.json` 记录版本、源提交、运行时版本和文件摘要；`licenses` 保留第三方许可。后端 kernel 中 QuickJS 使用相对路径，程序目录可移动。ZIP、构建输出和运行缓存不提交 Git。
 - EXE 从自身所在目录查找运行时、后端和清单，移动整个解压目录后可直接启动。不创建桌面或开始菜单快捷方式。`start.bat` 仍可作为命令行和排障入口。
