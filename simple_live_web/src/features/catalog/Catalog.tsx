@@ -60,9 +60,20 @@ function Platforms({
   return (
     <Tabs
       className="platform-tabs"
+      classNames={{ item: "platform-tab" }}
+      styles={{ item: { userSelect: "none" } }}
       aria-label="直播平台"
       activeKey={site}
       onChange={onChange}
+      onDoubleClick={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(".platform-tab")
+        ) {
+          window.scrollTo({ top: 0, behavior: "instant" });
+          onRefresh?.();
+        }
+      }}
       tabBarExtraContent={
         onRefresh || extraActions ? (
           <div className="platform-tab-actions">
