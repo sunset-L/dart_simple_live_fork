@@ -58,7 +58,7 @@ class FollowService extends GetxService {
     super.onInit();
   }
 
-  /// Sorts by live status, configured platform order, then incoming order.
+  /// Sorts by live status, configured platform order, then room ID as text.
   List<FollowUser> sortFollowUsers(Iterable<FollowUser> users) {
     final platformOrder = {
       for (var index = 0;
@@ -66,22 +66,21 @@ class FollowService extends GetxService {
           index++)
         AppSettingsController.instance.siteSort[index]: index,
     };
-    final indexedUsers = users.toList().asMap().entries.toList();
+    final sortedUsers = users.toList();
 
-    indexedUsers.sort((a, b) {
-      final statusComparison =
-          b.value.liveStatus.value.compareTo(a.value.liveStatus.value);
+    sortedUsers.sort((a, b) {
+      final statusComparison = b.liveStatus.value.compareTo(a.liveStatus.value);
       if (statusComparison != 0) return statusComparison;
 
       final platformComparison =
-          (platformOrder[a.value.siteId] ?? platformOrder.length)
-              .compareTo(platformOrder[b.value.siteId] ?? platformOrder.length);
+          (platformOrder[a.siteId] ?? platformOrder.length)
+              .compareTo(platformOrder[b.siteId] ?? platformOrder.length);
       if (platformComparison != 0) return platformComparison;
 
-      return a.key.compareTo(b.key);
+      return a.roomId.compareTo(b.roomId);
     });
 
-    return indexedUsers.map((entry) => entry.value).toList();
+    return sortedUsers;
   }
 
   // 添加关注
