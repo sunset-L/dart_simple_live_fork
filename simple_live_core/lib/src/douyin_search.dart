@@ -9,36 +9,33 @@ class DouyinSearchClient {
   static const userRoomPrefix = 'douyin-user:';
   static const pageSize = 10;
   static const _authorizationHint = '请到“账号管理”的“抖音直播”完成网页登录并启用搜索授权后重试';
-  final Future<String> Function(Uri url) cookieProvider;
-  void Function(String)? onDiagnostic;
-  int _requestSequence = 0;
+  final Future<String> Function() cookieProvider;
 
   DouyinSearchClient(this.cookieProvider);
 
-  // 每个接口只使用自己的分页会话和服务端续发凭证。
-  final _accounts = <Uri, _DouyinSearchAccount>{};
+  // 仅在内存中保存本次账号的分页状态，不写回登录 Cookie 或 WebView。
+  String? _cookie;
+  String? _msToken;
+  bool _sendTokenCookie = false;
+  final _sessions = <(String, bool), _DouyinSearchSession>{};
 
   Future<Map<String, dynamic>> search(
     String keyword, {
     required bool anchors,
     required int page,
   }) async {
-    final endpoint = Uri.https(
-      'www.douyin.com',
-      anchors ? '/aweme/v1/web/discover/search/' : '/aweme/v1/web/live/search/',
-    );
-    final account = _prepareAccount(endpoint, await cookieProvider(endpoint));
-    final sessions = account.sessions;
+    final cookie = await cookieProvider();
+    _prepareAccount(cookie);
     final key = (keyword, anchors);
     late final _DouyinSearchSession session;
     if (page == 1) {
-      session = _DouyinSearchSession(account.msToken);
-      sessions.remove(key);
-      sessions[key] = session;
+      session = _DouyinSearchSession(_msToken!, _sendTokenCookie);
+      _sessions.remove(key);
+      _sessions[key] = session;
       // 只保留最近的少量查询，避免搜索历史无限占用内存。
-      if (sessions.length > 8) sessions.remove(sessions.keys.first);
+      if (_sessions.length > 8) _sessions.remove(_sessions.keys.first);
     } else {
-      final saved = sessions[key];
+      final saved = _sessions[key];
       if (saved == null || page != saved.nextPage) {
         throw CoreError('搜索分页已失效，请下拉刷新后再加载更多');
       }
@@ -46,26 +43,26 @@ class DouyinSearchClient {
       if (session.pending != null) return session.pending!;
     }
     return session.pending = _searchPage(
-      endpoint,
       keyword,
       anchors: anchors,
       page: page,
-      account: account,
+      cookie: cookie,
       session: session,
     );
   }
 
   Future<Map<String, dynamic>> _searchPage(
-    Uri endpoint,
     String keyword, {
     required bool anchors,
     required int page,
-    required _DouyinSearchAccount account,
+    required String cookie,
     required _DouyinSearchSession session,
   }) async {
     try {
       final result = await _request(
-        endpoint,
+        anchors
+            ? '/aweme/v1/web/discover/search/'
+            : '/aweme/v1/web/live/search/',
         {
           'search_channel': anchors ? 'aweme_user_web' : 'aweme_live',
           'keyword': keyword,
@@ -80,15 +77,15 @@ class DouyinSearchClient {
           if (anchors) 'user_search_method': 'hub_search',
         },
         referer: searchUrl(keyword, anchors: anchors),
-        cookie: account.cookie,
+        cookie: cookie,
         msToken: session.msToken,
-        page: page,
+        sendTokenCookie: session.sendTokenCookie,
       );
       final response = result.data;
       final data = rows(response);
       // 旧关键词、旧刷新或旧账号的迟到响应不能覆盖新一轮分页状态。
-      if (identical(_accounts[endpoint], account) &&
-          identical(account.sessions[(keyword, anchors)], session)) {
+      if (_cookie == cookie &&
+          identical(_sessions[(keyword, anchors)], session)) {
         final offset = int.parse(session.nextOffset);
         final cursor = int.tryParse('${response['cursor']}');
         // 有游标时必须原样续接；旧响应未提供游标时才按原始行数推进。
@@ -99,7 +96,9 @@ class DouyinSearchClient {
         final token = result.msToken;
         if (token != null && token.isNotEmpty) {
           session.msToken = token;
-          account.msToken = token;
+          session.sendTokenCookie = true;
+          _msToken = token;
+          _sendTokenCookie = true;
         }
         final searchId = text(map(response['log_pb'])['impr_id']);
         if (searchId.isNotEmpty) session.searchId = searchId;
@@ -113,51 +112,57 @@ class DouyinSearchClient {
   }
 
   Future<Map<String, dynamic>> user(String secUserId) async {
-    final endpoint = Uri.https(
-      'www.douyin.com',
-      '/aweme/v1/web/user/profile/other/',
-    );
-    final account = _prepareAccount(endpoint, await cookieProvider(endpoint));
+    final cookie = await cookieProvider();
+    _prepareAccount(cookie);
     final result = await _request(
-      endpoint,
+      '/aweme/v1/web/user/profile/other/',
       {'sec_user_id': secUserId, 'publish_video_strategy_type': '2'},
       referer: 'https://www.douyin.com/user/${Uri.encodeComponent(secUserId)}',
-      cookie: account.cookie,
-      msToken: account.msToken,
+      cookie: cookie,
+      msToken: _msToken!,
+      sendTokenCookie: _sendTokenCookie,
     );
     return result.data;
   }
 
-  _DouyinSearchAccount _prepareAccount(Uri endpoint, String cookie) {
-    final current = _accounts[endpoint];
-    if (current != null && current.cookie == cookie) return current;
-    return _accounts[endpoint] = _DouyinSearchAccount(cookie);
+  void _prepareAccount(String cookie) {
+    if (_cookie == cookie) return;
+    _cookie = cookie;
+    _sessions.clear();
+    final token = _cookieValues(cookie)['msToken'];
+    _sendTokenCookie = token != null && token.isNotEmpty;
+    _msToken = token == null || token.isEmpty
+        ? DouyinSearchSign.generateMsToken()
+        : token;
   }
 
-  static String _cookieHeader(String cookie, String msToken) {
-    if (msToken.isEmpty || msToken == cookieValue(cookie, 'msToken')) {
-      return cookie;
+  static Map<String, String> _cookieValues(String cookie) {
+    final cookies = <String, String>{};
+    for (final pair in cookie.split(';')) {
+      final separator = pair.indexOf('=');
+      if (separator > 0) {
+        cookies[pair.substring(0, separator).trim()] = pair
+            .substring(separator + 1)
+            .trim();
+      }
     }
-    // 更新服务端续发的 token，其余 Cookie 保持原顺序和作用域内的同名条目。
-    return [
-      for (final pair in cookie.split(';').map((part) => part.trim()))
-        if (pair.isNotEmpty && pair.split('=').first.trim() != 'msToken') pair,
-      'msToken=$msToken',
-    ].join('; ');
+    return cookies;
   }
 
   static String searchUrl(String keyword, {required bool anchors}) =>
       'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=${anchors ? 'user' : 'live'}';
 
   Future<({Map<String, dynamic> data, String? msToken})> _request(
-    Uri endpoint,
+    String path,
     Map<String, String> parameters, {
     required String referer,
     required String cookie,
     required String msToken,
-    int? page,
+    required bool sendTokenCookie,
   }) async {
-    final fingerprint = cookieValue(cookie, 's_v_web_id');
+    final cookies = _cookieValues(cookie);
+    // Cookie 与查询参数使用同一份会话 token，不修改持久化授权快照。
+    if (sendTokenCookie) cookies['msToken'] = msToken;
     final params = {
       'device_platform': 'webapp',
       'aid': '6383',
@@ -179,21 +184,18 @@ class DouyinSearchClient {
       'os_name': 'Windows',
       'os_version': '10',
       'platform': 'PC',
-      if (fingerprint.isNotEmpty) 'verifyFp': fingerprint,
-      if (fingerprint.isNotEmpty) 'fp': fingerprint,
-      if (msToken.isNotEmpty) 'msToken': msToken,
+      if ((cookies['s_v_web_id'] ?? '').isNotEmpty)
+        'verifyFp': cookies['s_v_web_id']!,
+      if ((cookies['s_v_web_id'] ?? '').isNotEmpty)
+        'fp': cookies['s_v_web_id']!,
     };
-    final uri = endpoint.replace(queryParameters: params);
+    params['msToken'] = msToken;
+    final uri = Uri.https('www.douyin.com', path, params);
     final signature = DouyinSearchSign.sign(
       uri.query,
       DouyinSite.kDefaultUserAgent,
     );
     final url = '$uri&a_bogus=${Uri.encodeComponent(signature)}';
-    final log = page == null ? null : onDiagnostic;
-    final label = log == null
-        ? ''
-        : '[抖音搜索] #${++_requestSequence} '
-              '${endpoint.path.endsWith('/discover/search/') ? '主播' : '房间'} 第$page页';
     // 不走会打印完整请求头的共享拦截器，避免将搜索登录态写入日志。
     final client = Dio(
       BaseOptions(
@@ -203,7 +205,6 @@ class DouyinSearchClient {
       ),
     );
     try {
-      log?.call('$label 发起请求 msToken=${msToken.isEmpty ? '无' : '已携带'}');
       final response = await client.get<String>(
         url,
         options: Options(
@@ -213,27 +214,18 @@ class DouyinSearchClient {
             'Referer': referer,
             'Accept': 'application/json, text/plain, */*',
             'Accept-Language': 'zh-CN,zh;q=0.9',
-            'Cookie': _cookieHeader(cookie, msToken),
+            'Cookie': cookies.entries
+                .map((entry) => '${entry.key}=${entry.value}')
+                .join('; '),
           },
         ),
         cancelToken: LiveRequestScope.currentCancelToken,
       );
       return (
-        data: readResponse(
-          response.data,
-          onStatus: log == null
-              ? null
-              : (code, verificationRequired) => log(
-                  '$label HTTP ${response.statusCode} 业务码=${code ?? '无'}'
-                  '${verificationRequired ? ' verify_check' : ''}',
-                ),
-        ),
+        data: readResponse(response.data),
         msToken: response.headers.value('x-ms-token'),
       );
     } on DioException catch (error) {
-      log?.call(
-        '$label HTTP ${error.response?.statusCode ?? '无'} ${error.type.name}',
-      );
       if (CancelToken.isCancel(error)) throw CoreError('搜索已取消');
       throw CoreError('抖音搜索请求失败，$_authorizationHint');
     } finally {
@@ -252,30 +244,22 @@ class DouyinSearchClient {
     return value is Map ? Map<String, dynamic>.from(value) : {};
   }
 
-  static Map<String, dynamic> readResponse(
-    dynamic value, {
-    void Function(int? code, bool verificationRequired)? onStatus,
-  }) {
+  static Map<String, dynamic> readResponse(dynamic value) {
     final response = map(value);
     if (response.isEmpty) {
-      onStatus?.call(null, false);
       throw CoreError('抖音未返回有效搜索数据，请稍后重试；持续失败时请检查搜索授权');
     }
     final code = int.tryParse('${response['status_code'] ?? 0}') ?? -1;
+    if (code == 2483) {
+      throw CoreError('抖音搜索需要网页登录，ttwid 不能代替登录，$_authorizationHint');
+    }
     if (code != 0) {
-      onStatus?.call(code, false);
-      if (code == 2483) {
-        throw CoreError('抖音搜索需要网页登录，ttwid 不能代替登录，$_authorizationHint');
-      }
       throw CoreError('抖音搜索暂不可用，$_authorizationHint');
     }
     final nilInfo = map(response['search_nil_info']);
-    final verificationRequired =
-        nilInfo['search_nil_type'] == 'verify_check' ||
-        nilInfo['search_nil_item'] == 'verify_check';
-    onStatus?.call(code, verificationRequired);
-    if (verificationRequired) {
-      throw DouyinSearchVerificationRequired();
+    if (nilInfo['search_nil_type'] == 'verify_check' ||
+        nilInfo['search_nil_item'] == 'verify_check') {
+      throw CoreError('抖音暂未接受本次搜索请求，请稍后重试；持续失败时请检查搜索授权');
     }
     return response;
   }
@@ -422,21 +406,14 @@ class DouyinSearchClient {
   }
 }
 
-class _DouyinSearchAccount {
-  final String cookie;
-  String msToken;
-  final sessions = <(String, bool), _DouyinSearchSession>{};
-
-  _DouyinSearchAccount(this.cookie) : msToken = cookieValue(cookie, 'msToken');
-}
-
 /// 一轮搜索的服务端游标、搜索标识和 token；刷新首屏时整体替换。
 class _DouyinSearchSession {
   String msToken;
+  bool sendTokenCookie;
   String nextOffset = '0';
   int nextPage = 1;
   String? searchId;
   Future<Map<String, dynamic>>? pending;
 
-  _DouyinSearchSession(this.msToken);
+  _DouyinSearchSession(this.msToken, this.sendTokenCookie);
 }
