@@ -1,4 +1,3 @@
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
@@ -6,16 +5,13 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/kuaishou_account_service.dart';
-import 'package:simple_live_core/simple_live_core.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class SearchListController extends BasePageController {
   String keyword = '';
 
   /// 搜索模式，0=直播间，1=主播
   var searchMode = 0.obs;
-  final openingAuthorizationPage = false.obs;
-  final verificationRequired = false.obs;
+  final openingAccount = false.obs;
   final Site site;
   bool _hasMore = true;
   int _queryRevision = 0;
@@ -76,7 +72,6 @@ class SearchListController extends BasePageController {
       return _refreshFuture!;
     }
     final revision = ++_queryRevision;
-    verificationRequired.value = false;
     _hasMore = false;
     canLoadMore.value = false;
     _refreshRevision = revision;
@@ -99,7 +94,7 @@ class SearchListController extends BasePageController {
 
   @override
   Future loadData() async {
-    if (!_hasMore || verificationRequired.value) return;
+    if (!_hasMore) return;
     final revision = _queryRevision;
     await super.loadData();
     if (revision == _queryRevision && !isClosed) {
@@ -108,7 +103,7 @@ class SearchListController extends BasePageController {
   }
 
   void _updatePaginationState() {
-    canLoadMore.value = _hasMore && !verificationRequired.value;
+    canLoadMore.value = _hasMore;
     // 搜索接口有下一页时，允许继续加载被过滤后的空页。
     if (_hasMore) pageEmpty.value = false;
   }
@@ -145,53 +140,16 @@ class SearchListController extends BasePageController {
     return result.items;
   }
 
-  @override
-  void handleError(Object exception, {bool showPageError = false}) {
-    verificationRequired.value = exception is DouyinSearchVerificationRequired;
-    super.handleError(exception, showPageError: showPageError);
-  }
-
-  @override
-  String exceptionToString(Object exception) {
-    if (exception is DouyinSearchVerificationRequired) {
-      return '抖音要求完成搜索安全验证';
-    }
-    return super.exceptionToString(exception);
-  }
-
-  Future<void> openSearchVerification() async {
-    if (!verificationRequired.value || openingAuthorizationPage.value) return;
-    final url = DouyinSite.searchPageUrl(
-      keyword.trim(),
-      anchors: searchMode.value == 1,
-    );
-    openingAuthorizationPage.value = true;
-    var opened = false;
-    try {
-      opened = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {
-      // 浏览器启动失败时统一提示。
-    } finally {
-      if (!isClosed) {
-        openingAuthorizationPage.value = false;
-        if (!opened) SmartDialog.showToast('无法打开抖音官网');
-      }
-    }
-  }
-
   Future<void> openAccount() async {
-    if (!needsSearchAuthorization || openingAuthorizationPage.value) return;
+    if (!needsSearchAuthorization || openingAccount.value) return;
     final revision = _queryRevision;
-    openingAuthorizationPage.value = true;
+    openingAccount.value = true;
     try {
       await Get.toNamed(RoutePath.kSettingsAccount);
       if (isClosed || revision != _queryRevision || keyword.isEmpty) return;
       if (_searchAuthorizationReady) await refreshData();
     } finally {
-      if (!isClosed) openingAuthorizationPage.value = false;
+      if (!isClosed) openingAccount.value = false;
     }
   }
 
@@ -199,7 +157,6 @@ class SearchListController extends BasePageController {
     _queryRevision++;
     invalidatePageRequests();
     _hasMore = false;
-    verificationRequired.value = false;
     pageEmpty.value = false;
     pageError.value = false;
     canLoadMore.value = false;

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
@@ -67,7 +66,6 @@ class AppSearchController extends GetxController
     final controller = Get.find<SearchListController>(tag: siteId);
     if (controller.list.isEmpty &&
         !controller.pageEmpty.value &&
-        !controller.verificationRequired.value &&
         controller.keyword.isNotEmpty) {
       controller.refreshData();
     }
@@ -104,19 +102,11 @@ class AppSearchController extends GetxController
       return;
     }
     _keyword = searchController.text;
-    final mode = searchMode.value;
     for (var site in Sites.allSites.values) {
       var controller = Get.find<SearchListController>(tag: site.id);
-      final keyword = tabs.siteIds.contains(site.id) ? _keyword : '';
-      // 复用相同关键词和模式的抖音搜索状态，使重复提交共用在途刷新。
-      if (site.id == Constant.kDouyin &&
-          controller.keyword == keyword &&
-          controller.searchMode.value == mode) {
-        continue;
-      }
       controller.clear();
-      controller.keyword = keyword;
-      controller.searchMode.value = mode;
+      controller.keyword = tabs.siteIds.contains(site.id) ? _keyword : '';
+      controller.searchMode.value = searchMode.value;
     }
     var controller = Get.find<SearchListController>(tag: sites[index].id);
     controller.refreshData();

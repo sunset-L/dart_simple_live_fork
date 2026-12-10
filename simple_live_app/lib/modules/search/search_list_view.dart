@@ -135,37 +135,24 @@ class SearchListView extends StatelessWidget {
               children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Obx(() {
-                    final needsVerification =
-                        controller.verificationRequired.value;
-                    final openPage = needsVerification
-                        ? controller.openSearchVerification
-                        : controller.openAccount;
-                    return Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            needsVerification
-                                ? '若抖音官网弹出验证，请完成后回到 App 重试。'
-                                : controller.searchAuthorizationHint,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: controller.openingAuthorizationPage.value
-                              ? null
-                              : openPage,
-                          icon: Icon(
-                            needsVerification
-                                ? Icons.open_in_new
-                                : Icons.manage_accounts_outlined,
-                            size: 18,
-                          ),
-                          label: Text(needsVerification ? '抖音官网' : '账号管理'),
-                        ),
-                      ],
-                    );
-                  }),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Obx(() => Text(
+                              controller.searchAuthorizationHint,
+                              style: const TextStyle(fontSize: 12),
+                            )),
+                      ),
+                      Obx(() => TextButton.icon(
+                            onPressed: controller.openingAccount.value
+                                ? null
+                                : controller.openAccount,
+                            icon: const Icon(Icons.manage_accounts_outlined,
+                                size: 18),
+                            label: const Text('账号管理'),
+                          )),
+                    ],
+                  ),
                 ),
                 Expanded(child: results),
               ],
