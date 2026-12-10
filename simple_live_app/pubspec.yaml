@@ -1,5 +1,5 @@
 name: simple_live_app
-version: 2.0.9+20009
+version: 2.0.10+20010
 publish_to: none
 description: "Simple Live APP"
 environment:
@@ -9,7 +9,6 @@ dependencies:
   simple_live_core:
     path: ../simple_live_core
   # 图标
-  cupertino_icons: ^1.0.8
   remixicon: ^1.4.1 #Remix图标
 
   # 框架、工具

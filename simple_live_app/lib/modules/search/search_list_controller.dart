@@ -5,7 +5,6 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/kuaishou_account_service.dart';
-import 'package:simple_live_core/simple_live_core.dart';
 
 class SearchListController extends BasePageController {
   String keyword = '';
@@ -124,9 +123,6 @@ class SearchListController extends BasePageController {
     if (keyword.isEmpty) return [];
     if (site.id == Constant.kDouyin) {
       DouyinAccountService.instance.requireSearchAuthorization();
-    } else if (site.id == Constant.kKuaishou) {
-      final issue = KuaishouAccountService.instance.authorization.issue;
-      if (issue != null) throw CoreError(issue);
     }
     if (page > 1 && !_hasMore) return [];
     final revision = _queryRevision;

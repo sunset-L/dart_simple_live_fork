@@ -1,8 +1,8 @@
 # Android 平台表情
 
-Android App 与 Web 共用同一收录范围：EmojiAll 抖音文章列出的 141 个中括号名称和对应 PNG。来源及 Unicode 处理说明见 [Web 表情文档](../../simple_live_web/docs/emotes.md)。本次不新增通用 emoji 字体，普通 Unicode 表情仍使用 Android 系统字体。
+Android App 与 Web 共用 EmojiAll 抖音文章列出的 141 个中括号表情。Android 使用无损 WebP，Web 使用原始 PNG。普通 Unicode 表情仍使用 Android 系统字体。来源及 Unicode 处理说明见 [Web 表情文档](../../simple_live_web/docs/emotes.md)。
 
-资源位于 `android/app/src/main/assets/emotes/douyin/`，名称映射位于相邻的 `douyin.json`，与 Web 当前资源保持一致。Android 只打包这一份原生 assets，由聊天区、播放器和悬浮小窗共用，不额外在 Flutter assets 中复制。图片原始合计 2,218,979 字节，不依赖网络下载。
+Android 图片位于 `android/app/src/main/assets/emotes/douyin/`，名称映射位于相邻的 `douyin.json`。聊天区、播放器和悬浮小窗共用这份原生离线资源。逐张对比确认，转换后的 141 张图片保留了原始宽高、单帧和全部 RGBA 像素。图片总大小从 2,218,979 字节减至 1,563,446 字节。
 
 `PlatformEmotes` 按平台登记表情库，已预留 bilibili、douyu、huya 的入口。新增平台时放入 `emotes/<siteId>.json` 和对应图片目录，再注册路径；需要其他名称语法时为该平台扩展解析规则。同名表情不跨平台替换，未知名称及图片加载失败均保留原文。
 
