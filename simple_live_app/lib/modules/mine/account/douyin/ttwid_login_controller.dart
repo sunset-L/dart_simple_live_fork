@@ -3,6 +3,7 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/web_login_controller.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/douyin_search_browser_capture.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 /// 通过原生 Cookie 存储读取网页登录授权，包含 HttpOnly 登录凭证。
@@ -13,13 +14,45 @@ class DouyinTtwidLoginController extends WebLoginController {
   final isReading = false.obs;
   final isSaving = false.obs;
   Future<Map<String, List<Cookie>>>? _reading;
+  static final searchPageUrl =
+      'https://www.douyin.com/search/${Uri.encodeComponent('直播')}?type=live';
 
   void onWebViewCreated(InAppWebViewController controller) {
     if (isWebLoginClosed) return;
     webViewController = controller;
-    controller.loadUrl(
-      urlRequest: URLRequest(url: WebUri('https://www.douyin.com/')),
-    );
+    openSearchPage();
+  }
+
+  Future<void> openSearchPage() async {
+    if (isWebLoginClosed || isSaving.value) return;
+    try {
+      await webViewController?.loadUrl(
+        urlRequest: URLRequest(url: WebUri(searchPageUrl)),
+      );
+    } catch (_) {
+      if (!isWebLoginClosed) SmartDialog.showToast('打开抖音搜索页失败，请稍后重试');
+    }
+  }
+
+  Future<Map<String, String>> _readSearchBrowser() async {
+    final controller = webViewController;
+    if (isWebLoginClosed || controller == null) return {};
+    try {
+      final url = await controller.getUrl();
+      if (isWebLoginClosed ||
+          url?.scheme != 'https' ||
+          url?.host != 'www.douyin.com') {
+        return {};
+      }
+      final value = await controller.evaluateJavascript(
+        source: DouyinSearchBrowserCapture.readScript,
+      );
+      if (isWebLoginClosed) return {};
+      return DouyinSearchBrowserCapture.sanitize(value);
+    } catch (_) {
+      // 网页跳转或销毁时仍可保存 Cookie，不把页面内容带入异常日志。
+      return {};
+    }
   }
 
   void onLoadStop(InAppWebViewController controller, Uri? uri) {
@@ -95,7 +128,12 @@ class DouyinTtwidLoginController extends WebLoginController {
       if (isWebLoginClosed) return;
       final cookies = await refreshAuthorization();
       if (isWebLoginClosed) return;
-      await DouyinAccountService.instance.saveAuthorization(cookies);
+      final browser = await _readSearchBrowser();
+      if (isWebLoginClosed) return;
+      await DouyinAccountService.instance.saveAuthorization(
+        cookies,
+        searchBrowser: browser,
+      );
       if (isWebLoginClosed) return;
       SmartDialog.showToast('抖音网页授权已保存，请按需启用取流、搜索或弹幕授权');
       Get.back();

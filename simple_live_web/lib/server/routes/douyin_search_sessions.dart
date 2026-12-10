@@ -58,12 +58,29 @@ class DouyinSearchSessions {
             throw CoreError('请到账号管理的“抖音直播”完成登录，并启用搜索授权');
           }
           return cookie;
+        })
+        ..searchRequestCookieProvider = ((path) async {
+          final current = sites['douyin'];
+          if (current is! DouyinSite) {
+            throw CoreError('读取抖音授权失败，请到“账号管理”的“抖音直播”重新登录');
+          }
+          final provider = current.searchRequestCookieProvider;
+          if (provider != null) return provider(path);
+          final cookie = await current.searchCookieProvider?.call();
+          if (cookie == null || cookie.trim().isEmpty) {
+            throw CoreError('请到账号管理的“抖音直播”完成登录，并启用搜索授权');
+          }
+          return cookie;
         });
       entry = _SearchSession(keyword, mode, isolatedSite, now);
       _sessions[session] = entry;
     } else if (entry.keyword != keyword || entry.mode != mode) {
       throw const FormatException('搜索 session 不能复用于其他关键词或模式，请生成新 session');
     }
+    final current = sites['douyin'];
+    entry.site.searchBrowserProvider = current is DouyinSite
+        ? current.searchBrowserProvider
+        : null;
     _sessions.remove(session);
     _sessions[session] = entry;
     entry.lastUsed = now;

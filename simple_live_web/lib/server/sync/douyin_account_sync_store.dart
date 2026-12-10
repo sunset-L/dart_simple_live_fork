@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:simple_live_core/simple_live_core.dart';
+
 import '../accounts/douyin_authorization.dart';
 
 const _maxAccountBytes = 256 * 1024;
@@ -19,6 +21,7 @@ const _authorizationFields = {
   'browser',
   'userAgent',
   'cookies',
+  'searchBrowser',
 };
 // flutter_inappwebview Cookie.toJson(), including nullable platform metadata.
 const _cookieFields = {
@@ -80,6 +83,7 @@ Map<String, dynamic> normalizeDouyinAccount(Object? input) {
     throw const FormatException('抖音登录授权数据格式无效');
   }
   final rawCookies = authorization['cookies'] ?? const <String, dynamic>{};
+  final browser = _normalizeSearchBrowser(authorization['searchBrowser']);
   if (rawCookies is! Map || rawCookies.keys.any((key) => key is! String)) {
     throw const FormatException('抖音授权 Cookie URL 格式无效');
   }
@@ -98,7 +102,12 @@ Map<String, dynamic> normalizeDouyinAccount(Object? input) {
   final normalized = <String, dynamic>{
     'version': 1,
     'cookie': cookie,
-    'authorization': {...authorization, 'version': 1, 'cookies': cookies},
+    'authorization': {
+      ...authorization,
+      'version': 1,
+      'cookies': cookies,
+      'searchBrowser': browser,
+    },
   };
   final authorizationState = DouyinAuthorization(normalized);
   for (final use in DouyinAuthorization.uses) {
@@ -111,6 +120,19 @@ Map<String, dynamic> normalizeDouyinAccount(Object? input) {
   }
   _checkSize(normalized);
   return normalized;
+}
+
+Map<String, String> _normalizeSearchBrowser(Object? input) {
+  if (input == null) return {};
+  if (input is! Map ||
+      input.keys.any((key) => !DouyinSearchBrowser.allowedKeys.contains(key))) {
+    throw const FormatException('抖音搜索浏览器字段无效');
+  }
+  final browser = DouyinSearchBrowser.sanitize(input);
+  if (browser.length != input.length) {
+    throw const FormatException('抖音搜索浏览器参数格式无效');
+  }
+  return browser;
 }
 
 void _checkSize(Object? input) {

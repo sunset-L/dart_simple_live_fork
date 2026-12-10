@@ -1,7 +1,10 @@
+import 'dart:collection';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/modules/mine/account/douyin/ttwid_login_controller.dart';
+import 'package:simple_live_app/services/douyin_search_browser_capture.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 class DouyinTtwidLoginPage extends GetView<DouyinTtwidLoginController> {
@@ -29,17 +32,35 @@ class DouyinTtwidLoginPage extends GetView<DouyinTtwidLoginController> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             color: Theme.of(context).colorScheme.surfaceContainerHighest,
             child: const Text(
-              '请在官方网页完成登录，再点击“保存授权”。完整登录凭证将保存在本机，取流、搜索、弹幕授权需在账号管理中分别开启。',
+              '请在官方网页登录，并搜索一次直播；如有验证码，请先完成验证，再点击“保存授权”。登录凭证和搜索浏览器参数保存在本机，授权开关需分别开启。',
               style: TextStyle(fontSize: 12),
             ),
           ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Obx(() => TextButton.icon(
+                  onPressed: controller.isSaving.value
+                      ? null
+                      : controller.openSearchPage,
+                  icon: const Icon(Icons.search),
+                  label: const Text('打开直播搜索页'),
+                )),
+          ),
           Expanded(
             child: InAppWebView(
+              initialUserScripts: UnmodifiableListView([
+                UserScript(
+                  source: DouyinSearchBrowserCapture.installScript,
+                  injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                  forMainFrameOnly: true,
+                ),
+              ]),
               onWebViewCreated: controller.onWebViewCreated,
               onLoadStop: controller.onLoadStop,
               onUpdateVisitedHistory: controller.onUpdateVisitedHistory,
               initialSettings: InAppWebViewSettings(
-                userAgent: DouyinSite.kDefaultUserAgent,
+                userAgent: DouyinSearchBrowser.defaultUserAgent,
+                preferredContentMode: UserPreferredContentMode.DESKTOP,
                 javaScriptEnabled: true,
                 domStorageEnabled: true,
                 thirdPartyCookiesEnabled: true,

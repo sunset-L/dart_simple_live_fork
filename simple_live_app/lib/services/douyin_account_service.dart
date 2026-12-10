@@ -2,6 +2,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/services/douyin_search_browser_capture.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -46,6 +47,7 @@ class DouyinAccountService extends GetxService {
     'sid_tt',
   };
   Map<String, List<Map<String, dynamic>>> _cookies = {};
+  Map<String, String> _searchBrowser = {};
 
   bool get searchAuthorizationReady =>
       hasAuthorization.value &&
@@ -75,6 +77,8 @@ class DouyinAccountService extends GetxService {
     hasCookie.value = cookie.isNotEmpty;
     final saved =
         storage.getValue<Map>(LocalStorageService.kDouyinAuthorization, {});
+    _searchBrowser =
+        DouyinSearchBrowserCapture.sanitize(saved['searchBrowser']);
     final savedCookies = saved['cookies'];
     if (savedCookies is Map) {
       for (final entry in savedCookies.entries) {
@@ -177,6 +181,8 @@ class DouyinAccountService extends GetxService {
       ...Map<String, dynamic>.from(authorization),
       'version': 1,
       'cookies': snapshot,
+      'searchBrowser':
+          DouyinSearchBrowserCapture.sanitize(authorization['searchBrowser']),
     };
     // 全部校验完成后再写入；不能让旧开关在新凭据尚未就绪时生效。
     for (final use in DouyinAuthorizationUse.values) {
@@ -185,6 +191,8 @@ class DouyinAccountService extends GetxService {
     await LocalStorageService.instance
         .setValue(LocalStorageService.kDouyinAuthorization, savedAuthorization);
     _cookies = snapshot;
+    _searchBrowser =
+        Map<String, String>.from(savedAuthorization['searchBrowser'] as Map);
     _updateAuthorizationState();
     await setCookie(manualCookie);
     final disabled = <String>[];
@@ -213,6 +221,23 @@ class DouyinAccountService extends GetxService {
     site.searchCookieProvider = () async {
       requireSearchAuthorization();
       return _authorizedCookie(DouyinAuthorizationUse.search);
+    };
+    site.searchBrowserProvider = () async {
+      requireSearchAuthorization();
+      return Map<String, String>.from(_searchBrowser);
+    };
+    site.searchRequestCookieProvider = (path) async {
+      requireSearchAuthorization();
+      final url = 'https://www.douyin.com$path';
+      if (!authorizationUrls.contains(url) ||
+          !path.startsWith('/aweme/v1/web/')) {
+        throw CoreError('不支持的抖音搜索授权地址');
+      }
+      final saved = _cookies[url] ?? _cookies['https://www.douyin.com/'] ?? [];
+      return saved
+          .where(_usable)
+          .map((cookie) => '${cookie['name']}=${cookie['value']}')
+          .join('; ');
     };
   }
 
@@ -308,7 +333,10 @@ class DouyinAccountService extends GetxService {
   }
 
   /// 保存完整 Cookie 及来源浏览器信息，保存动作不会自动打开任何用途开关。
-  Future<void> saveAuthorization(Map<String, List<Cookie>> cookies) async {
+  Future<void> saveAuthorization(
+    Map<String, List<Cookie>> cookies, {
+    Map<String, String> searchBrowser = const {},
+  }) async {
     if (!_hasSession([
       for (final cookie in cookies['https://www.douyin.com/'] ?? <Cookie>[])
         cookie.toJson(),
@@ -317,11 +345,14 @@ class DouyinAccountService extends GetxService {
     ])) {
       throw CoreError('尚未读取到登录凭证 sessionid（或 sessionid_ss、sid_tt），请完成登录后再保存');
     }
-    await _saveAuthorizationCookies(cookies);
+    await _saveAuthorizationCookies(cookies, searchBrowser: searchBrowser);
   }
 
   Future<void> _saveAuthorizationCookies(
-      Map<String, List<Cookie>> cookies) async {
+    Map<String, List<Cookie>> cookies, {
+    Map<String, String> searchBrowser = const {},
+  }) async {
+    final browser = DouyinSearchBrowserCapture.sanitize(searchBrowser);
     final snapshot = <String, List<Map<String, dynamic>>>{
       for (final entry in cookies.entries)
         if (authorizationUrls.contains(entry.key))
@@ -330,11 +361,13 @@ class DouyinAccountService extends GetxService {
     await LocalStorageService.instance
         .setValue(LocalStorageService.kDouyinAuthorization, {
       'version': 1,
-      'userAgent': DouyinSite.kDefaultUserAgent,
+      'userAgent': browser['userAgent'] ?? DouyinSearchBrowser.defaultUserAgent,
       'savedAt': DateTime.now().millisecondsSinceEpoch,
       'cookies': snapshot,
+      'searchBrowser': browser,
     });
     _cookies = snapshot;
+    _searchBrowser = browser;
     _updateAuthorizationState();
     // 更换为不完整 Cookie 时，不能留下已开启但实际无效的用途开关。
     for (final use in DouyinAuthorizationUse.values) {
@@ -345,7 +378,10 @@ class DouyinAccountService extends GetxService {
     authorizationRevision.value++;
   }
 
-  Future<bool> saveManualCookie(String input) async {
+  Future<bool> saveManualCookie(
+    String input, {
+    Map<String, String> searchBrowser = const {},
+  }) async {
     var value = input
         .trim()
         .replaceFirst(RegExp(r'^cookie\s*:\s*', caseSensitive: false), '');
@@ -369,7 +405,9 @@ class DouyinAccountService extends GetxService {
     }
     if (cookies.isEmpty) throw CoreError('未找到有效的 Cookie 字段，请检查输入内容');
     await _saveAuthorizationCookies(
-        {for (final url in authorizationUrls) url: cookies});
+      {for (final url in authorizationUrls) url: cookies},
+      searchBrowser: searchBrowser,
+    );
     final ttwid = cookieValue(normalized, 'ttwid');
     await setCookie(ttwid.isEmpty ? '' : 'ttwid=$ttwid');
     return hasAuthorization.value;
@@ -416,6 +454,7 @@ class DouyinAccountService extends GetxService {
     await LocalStorageService.instance
         .removeValue(LocalStorageService.kDouyinAuthorization);
     _cookies = {};
+    _searchBrowser = {};
     _updateAuthorizationState();
     authorizationRevision.value++;
     await setCookie('');

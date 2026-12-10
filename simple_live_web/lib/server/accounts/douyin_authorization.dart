@@ -20,6 +20,9 @@ class DouyinAuthorization {
 
   Map get _cookies => (account['authorization'] as Map)['cookies'] as Map;
   String get manualCookie => account['cookie'] as String;
+  bool get hasSearchBrowser => DouyinSearchBrowser.sanitize(
+    (account['authorization'] as Map)['searchBrowser'],
+  ).isNotEmpty;
   bool get hasData =>
       manualCookie.isNotEmpty ||
       _cookies.values.any((value) => (value as List).isNotEmpty);
@@ -89,6 +92,26 @@ class DouyinAuthorization {
       throw CoreError('${label(use)}不可用：$problem。请到账号管理更新 Cookie');
     }
     return _forUse(use)
+        .where(usable)
+        .map((cookie) => "${cookie['name']}=${cookie['value']}")
+        .join('; ');
+  }
+
+  Map<String, String> browserForSearch() {
+    cookieFor('search');
+    return DouyinSearchBrowser.sanitize(
+      (account['authorization'] as Map)['searchBrowser'],
+    );
+  }
+
+  String searchCookieForPath(String path) {
+    cookieFor('search');
+    final url = 'https://www.douyin.com$path';
+    if (!urls.contains(url) || !path.startsWith('/aweme/v1/web/')) {
+      throw CoreError('不支持的抖音搜索授权地址');
+    }
+    final saved = _cookies.containsKey(url) ? _forUrl(url) : _forUse('search');
+    return saved
         .where(usable)
         .map((cookie) => "${cookie['name']}=${cookie['value']}")
         .join('; ');

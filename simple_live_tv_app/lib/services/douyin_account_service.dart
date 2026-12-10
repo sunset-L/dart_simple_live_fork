@@ -29,6 +29,7 @@ class DouyinAccountService extends GetxService {
   bool searchAuthEnabled = false;
   bool danmakuAuthEnabled = false;
   Map<String, List<Map<String, dynamic>>> _cookies = {};
+  Map<String, String> _searchBrowser = {};
 
   @override
   void onInit() {
@@ -47,6 +48,8 @@ class DouyinAccountService extends GetxService {
     if (rawAuthorization is Map) {
       try {
         _cookies = _readCookies(rawAuthorization);
+        _searchBrowser =
+            DouyinSearchBrowser.sanitize(rawAuthorization['searchBrowser']);
       } on FormatException {
         _cookies = {};
       }
@@ -101,6 +104,8 @@ class DouyinAccountService extends GetxService {
       ...Map<String, dynamic>.from(authorization),
       'version': 1,
       'cookies': snapshot,
+      'searchBrowser':
+          DouyinSearchBrowser.sanitize(authorization['searchBrowser']),
     };
     final enabled = <DouyinAuthorizationUse, bool>{};
     final disabled = <String>[];
@@ -132,6 +137,8 @@ class DouyinAccountService extends GetxService {
 
     cookie = manualCookie;
     _cookies = snapshot;
+    _searchBrowser =
+        Map<String, String>.from(savedAuthorization['searchBrowser'] as Map);
     streamAuthEnabled = enabled[DouyinAuthorizationUse.stream]!;
     searchAuthEnabled = enabled[DouyinAuthorizationUse.search]!;
     danmakuAuthEnabled = enabled[DouyinAuthorizationUse.danmaku]!;
@@ -185,6 +192,24 @@ class DouyinAccountService extends GetxService {
       }
       return _authorizedCookie(DouyinAuthorizationUse.search);
     };
+    site.searchBrowserProvider = _searchBrowser.isEmpty
+        ? null
+        : () async {
+            _requireSearchAuthorization();
+            return Map<String, String>.from(_searchBrowser);
+          };
+    site.searchRequestCookieProvider = (path) async {
+      _requireSearchAuthorization();
+      final url = 'https://www.douyin.com$path';
+      if (!authorizationUrls.contains(url) ||
+          !path.startsWith('/aweme/v1/web/')) {
+        throw CoreError('不支持的抖音搜索授权地址');
+      }
+      return (_cookies[url] ?? _cookies['https://www.douyin.com/'] ?? [])
+          .where(_usable)
+          .map((cookie) => '${cookie['name']}=${cookie['value']}')
+          .join('; ');
+    };
     site.danmakuCookieProvider = () async => danmakuAuthEnabled
         ? _authorizedCookie(DouyinAuthorizationUse.danmaku)
         : '';
@@ -200,6 +225,13 @@ class DouyinAccountService extends GetxService {
     return expires is! num ||
         expires < 0 ||
         expires > DateTime.now().millisecondsSinceEpoch;
+  }
+
+  void _requireSearchAuthorization() {
+    if (!searchAuthEnabled) {
+      throw CoreError('请在手机端启用抖音搜索授权后重新同步账号');
+    }
+    _authorizedCookie(DouyinAuthorizationUse.search);
   }
 
   static bool _hasSession(Iterable<Map<String, dynamic>> cookies) =>

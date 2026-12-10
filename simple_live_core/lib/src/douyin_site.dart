@@ -47,12 +47,24 @@ class DouyinSite implements LiveSite {
   /// 可选的网页登录态，仅用于搜索和用户资料。
   Future<String> Function()? searchCookieProvider;
 
-  late final DouyinSearchClient _searchClient = DouyinSearchClient(() async {
-    final searchCookie = await _readCookieProvider(searchCookieProvider);
-    if (searchCookie.isNotEmpty) return searchCookie;
-    // 不经过取流请求头，也不使用手动覆盖值，防止搜索借用其他授权。
-    return await _getGuestTtwid() ?? '';
-  });
+  /// 搜索接口的路径级 Cookie 快照；旧调用方仍可只提供主页 Cookie。
+  Future<String> Function(String path)? searchRequestCookieProvider;
+
+  /// 与搜索授权一并保存的网页环境和动态标识。
+  Future<Map<String, String>> Function()? searchBrowserProvider;
+
+  late final DouyinSearchClient _searchClient = DouyinSearchClient(
+    () async {
+      final searchCookie = await _readCookieProvider(searchCookieProvider);
+      if (searchCookie.isNotEmpty) return searchCookie;
+      // 不经过取流请求头，也不使用手动覆盖值，防止搜索借用其他授权。
+      return await _getGuestTtwid() ?? '';
+    },
+    browserProvider: () async => await searchBrowserProvider?.call() ?? {},
+    requestCookieProvider: (path) async =>
+        await searchRequestCookieProvider?.call(path),
+    browserSessionRequired: () => searchBrowserProvider != null,
+  );
 
   Future<String> _readCookieProvider(
     Future<String> Function()? provider,

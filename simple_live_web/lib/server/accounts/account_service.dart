@@ -172,6 +172,11 @@ class AccountService {
       ..cookie = _douyin.manualCookie
       ..streamCookieProvider = (() async => _douyin.cookieFor('stream'))
       ..searchCookieProvider = (() async => _douyin.cookieFor('search'))
+      ..searchBrowserProvider = _douyin.hasSearchBrowser
+          ? (() async => _douyin.browserForSearch())
+          : null
+      ..searchRequestCookieProvider = ((path) async =>
+          _douyin.searchCookieForPath(path))
       ..danmakuCookieProvider = (() async => _douyin.cookieFor('danmaku'));
     final kuaishou = _kuaishou;
     sites['kuaishou'] = KuaishouSite()..authorizationProvider = () => kuaishou;
