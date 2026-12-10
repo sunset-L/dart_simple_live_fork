@@ -6,6 +6,8 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
+        // 共享分块可能拼接多个页面名，使用内容哈希控制便携包的文件路径长度。
+        chunkFileNames: "assets/[hash].js",
         codeSplitting: {
           groups: [
             {
