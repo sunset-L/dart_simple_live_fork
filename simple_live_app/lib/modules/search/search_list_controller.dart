@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/kuaishou_account_service.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 
 class SearchListController extends BasePageController {
   String keyword = '';
@@ -121,9 +122,6 @@ class SearchListController extends BasePageController {
   @override
   Future<List> getData(int page, int pageSize) async {
     if (keyword.isEmpty) return [];
-    if (site.id == Constant.kDouyin) {
-      DouyinAccountService.instance.requireSearchAuthorization();
-    }
     if (page > 1 && !_hasMore) return [];
     final revision = _queryRevision;
     if (searchMode.value == 1) {
@@ -138,6 +136,23 @@ class SearchListController extends BasePageController {
       _hasMore = _hasNextSearchPage(result.hasMore, result.items);
     }
     return result.items;
+  }
+
+  @override
+  void handleError(Object exception, {bool showPageError = false}) {
+    if (exception is DouyinSearchVerificationRequired) {
+      _hasMore = false;
+      canLoadMore.value = false;
+    }
+    super.handleError(exception, showPageError: showPageError);
+  }
+
+  @override
+  String exceptionToString(Object exception) {
+    if (exception is DouyinSearchVerificationRequired) {
+      return '抖音要求验证，暂时无法完成搜索，请稍后重试';
+    }
+    return super.exceptionToString(exception);
   }
 
   Future<void> openAccount() async {

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
@@ -204,16 +205,16 @@ class DouyinAccountService extends GetxService {
   void setSite() {
     final site = Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite;
     site.cookie = cookie;
+    site.searchDiagnosticLogger = debugPrint;
     site.streamCookieProvider = () async => streamAuthEnabled.value
         ? _authorizedCookie(DouyinAuthorizationUse.stream)
         : '';
     site.danmakuCookieProvider = () async => danmakuAuthEnabled.value
         ? _authorizedCookie(DouyinAuthorizationUse.danmaku)
         : '';
-    site.searchCookieProvider = () async {
-      requireSearchAuthorization();
-      return _authorizedCookie(DouyinAuthorizationUse.search);
-    };
+    site.searchCookieProvider = () async => requireSearchAuthorization();
+    site.searchCookieProviderForUrl =
+        (url) async => requireSearchAuthorization(url: url);
   }
 
   static bool _usable(Map<String, dynamic> cookie) {
@@ -294,17 +295,27 @@ class DouyinAccountService extends GetxService {
       throw CoreError(
           '${_authorizationLabel(use)}不可用：Cookie $issue。请到账号管理更新 Cookie');
     }
-    return (_cookies[_authorizationUrl(use)] ?? [])
-        .where(_usable)
-        .map((cookie) => '${cookie['name']}=${cookie['value']}')
-        .join('; ');
+    return _cookieHeader(_cookies[_authorizationUrl(use)] ?? []);
   }
 
-  void requireSearchAuthorization() {
+  String _cookieHeader(Iterable<Map<String, dynamic>> cookies) => cookies
+      .where(_usable)
+      .map((cookie) => '${cookie['name']}=${cookie['value']}')
+      .join('; ');
+
+  String requireSearchAuthorization({Uri? url}) {
     if (!searchAuthEnabled.value) {
       throw CoreError('请到账号管理的“抖音直播”完成网页登录授权，并启用搜索授权');
     }
-    _authorizedCookie(DouyinAuthorizationUse.search);
+    final endpointCookies = _cookies[url?.toString()];
+    final (header, source) =
+        endpointCookies != null && _hasSession(endpointCookies)
+            ? (_cookieHeader(endpointCookies), '接口')
+            : (_authorizedCookie(DouyinAuthorizationUse.search), '首页');
+    if (url?.path.endsWith('/search/') == true) {
+      debugPrint('[抖音搜索] 授权快照=$source');
+    }
+    return header;
   }
 
   /// 保存完整 Cookie 及来源浏览器信息，保存动作不会自动打开任何用途开关。

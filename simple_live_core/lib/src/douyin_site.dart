@@ -8,6 +8,10 @@ import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/douyin_search.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
+class DouyinSearchVerificationRequired extends CoreError {
+  DouyinSearchVerificationRequired() : super('抖音暂未接受本次搜索请求，请稍后重试；持续失败时请检查搜索授权');
+}
+
 class DouyinSite implements LiveSite {
   @override
   String id = "douyin";
@@ -47,8 +51,19 @@ class DouyinSite implements LiveSite {
   /// 可选的网页登录态，仅用于搜索和用户资料。
   Future<String> Function()? searchCookieProvider;
 
-  late final DouyinSearchClient _searchClient = DouyinSearchClient(() async {
-    final searchCookie = await _readCookieProvider(searchCookieProvider);
+  /// 按接口地址读取网页 Cookie。未提供时沿用通用的搜索授权。
+  Future<String> Function(Uri url)? searchCookieProviderForUrl;
+
+  /// 记录搜索请求的页码和状态，供客户端排查搜索失败。
+  set searchDiagnosticLogger(void Function(String)? logger) {
+    _searchClient.onDiagnostic = logger;
+  }
+
+  late final DouyinSearchClient _searchClient = DouyinSearchClient((url) async {
+    final provider = searchCookieProviderForUrl;
+    final searchCookie = await _readCookieProvider(
+      provider == null ? searchCookieProvider : () => provider(url),
+    );
     if (searchCookie.isNotEmpty) return searchCookie;
     // 不经过取流请求头，也不使用手动覆盖值，防止搜索借用其他授权。
     return await _getGuestTtwid() ?? '';
