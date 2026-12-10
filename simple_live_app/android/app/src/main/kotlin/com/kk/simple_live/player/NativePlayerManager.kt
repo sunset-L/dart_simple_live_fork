@@ -868,8 +868,13 @@ class NativePlayerManager private constructor() {
 
             "setFloatingRoom" -> {
                 val args = arguments as? Map<*, *>
-                floatingSiteId = args?.get("siteId") as? String
-                floatingRoomId = args?.get("roomId") as? String
+                val siteId = args?.get("siteId") as? String
+                val roomId = args?.get("roomId") as? String
+                if (siteId != floatingSiteId || roomId != floatingRoomId) {
+                    floatingWindow?.clearDanmaku()
+                }
+                floatingSiteId = siteId
+                floatingRoomId = roomId
                 result.success(true)
             }
 
@@ -902,6 +907,7 @@ class NativePlayerManager private constructor() {
                         topMargin = (args?.get("topMargin") as? Number)?.toFloat() ?: 0f,
                         bottomMargin = (args?.get("bottomMargin") as? Number)?.toFloat() ?: 0f,
                         maxConcurrent = (args?.get("maxConcurrent") as? Number)?.toInt() ?: 8,
+                        dedupWindowSeconds = (args?.get("dedupWindowSeconds") as? Number)?.toInt() ?: 0,
                     )
                     result.success(true)
                 }

@@ -825,7 +825,7 @@ class NativePlayerBridge {
     }
   }
 
-  /// 同步小窗弹幕样式（小窗专属的一套设置，与播放器弹幕互不影响）
+  /// 同步小窗弹幕样式与重复弹幕合并设置。
   Future<void> setFloatingDanmakuOptions({
     required double fontSize,
     required int fontWeight,
@@ -836,6 +836,7 @@ class NativePlayerBridge {
     required double topMargin,
     required double bottomMargin,
     required int maxConcurrent,
+    required int dedupWindowSeconds,
   }) async {
     try {
       await _method.invokeMethod("setFloatingDanmakuOptions", {
@@ -848,6 +849,7 @@ class NativePlayerBridge {
         "topMargin": topMargin,
         "bottomMargin": bottomMargin,
         "maxConcurrent": maxConcurrent,
+        "dedupWindowSeconds": dedupWindowSeconds,
       });
     } catch (_) {}
   }

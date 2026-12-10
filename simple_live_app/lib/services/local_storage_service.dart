@@ -52,6 +52,10 @@ class LocalStorageService extends GetxService {
   /// 弹幕开启
   static const String kDanmuEnable = "DanmuEnable";
 
+  /// 播放器与小窗共用的重复弹幕合并设置。
+  static const String kDanmuDedupEnabled = 'DanmuDedupEnabled';
+  static const String kDanmuDedupSeconds = 'DanmuDedupSeconds';
+
   /// 弹幕字重
   static const String kDanmuFontWeight = "DanmuFontWeight";
 

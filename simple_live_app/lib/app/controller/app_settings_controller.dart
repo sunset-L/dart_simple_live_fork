@@ -53,6 +53,11 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuSpeed, 10.0);
     danmuEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuEnable, true);
+    danmuDedupEnabled.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kDanmuDedupEnabled, false);
+    danmuDedupSeconds.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kDanmuDedupSeconds, 3)
+        .clamp(1, 10);
     danmuTopMargin.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuTopMargin, 0.0);
     danmuBottomMargin.value = LocalStorageService.instance
@@ -324,6 +329,28 @@ class AppSettingsController extends GetxController {
   void setDanmuEnable(bool e) {
     danmuEnable.value = e;
     LocalStorageService.instance.setValue(LocalStorageService.kDanmuEnable, e);
+  }
+
+  final danmuDedupEnabled = false.obs;
+  final danmuDedupSeconds = 3.obs;
+
+  void setDanmuDedupEnabled(bool value) {
+    if (danmuDedupEnabled.value == value) return;
+    danmuDedupEnabled.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kDanmuDedupEnabled, value);
+    if (floatingDanmuEnable.value) _notifyFloatingDanmuChanged();
+  }
+
+  void setDanmuDedupSeconds(int seconds) {
+    final value = seconds.clamp(1, 10);
+    if (danmuDedupSeconds.value == value) return;
+    danmuDedupSeconds.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kDanmuDedupSeconds, value);
+    if (danmuDedupEnabled.value && floatingDanmuEnable.value) {
+      _notifyFloatingDanmuChanged();
+    }
   }
 
   var danmuFontWeight = 4.obs;

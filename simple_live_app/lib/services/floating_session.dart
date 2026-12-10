@@ -447,9 +447,7 @@ class FloatingSession {
 
   /// 把「小窗弹幕设置」里的样式同步给原生小窗
   ///
-  /// 全部属性都取 `floatingDanmu*` 这一套独立值，**不读播放器弹幕的设置**：
-  /// 小窗画面小、轨道少，播放器那套参数搬进来普遍过大
-  /// （显示区域 80% 会直接把画面糊满）。
+  /// 小窗使用独立的样式参数，合并重复弹幕与播放器共用一套设置。
   /// 这些属性走这一条通道，不跟每条弹幕重复传输。
   Future<void> syncDanmakuOptions() async {
     final s = AppSettingsController.instance;
@@ -463,6 +461,8 @@ class FloatingSession {
       topMargin: s.floatingDanmuTopMargin.value,
       bottomMargin: s.floatingDanmuBottomMargin.value,
       maxConcurrent: s.floatingDanmuAmount.value,
+      dedupWindowSeconds:
+          s.danmuDedupEnabled.value ? s.danmuDedupSeconds.value : 0,
     );
   }
 

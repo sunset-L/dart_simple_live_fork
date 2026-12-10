@@ -190,6 +190,8 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       'title': '直播间',
       'landscape': _fullScreenLandscape,
       'danmakuEnabled': showDanmakuState.value,
+      'dedupEnabled': s.danmuDedupEnabled.value,
+      'dedupWindowSeconds': s.danmuDedupSeconds.value,
       'scaleMode': s.scaleMode.value,
       'fontSize': s.danmuSize.value,
       'fontWeight': s.danmuFontWeight.value,
@@ -277,6 +279,12 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       case 'danmaku':
         showDanmakuState.value = value == 1;
         break;
+      case 'dedupEnabled':
+        if (value is bool) s.setDanmuDedupEnabled(value);
+        break;
+      case 'dedupWindowSeconds':
+        if (value is num) s.setDanmuDedupSeconds(value.toInt());
+        break;
       case 'scale':
         if (value != null) s.setScaleMode(value.toInt());
         break;
@@ -332,6 +340,8 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     final s = AppSettingsController.instance;
     _nativeSettingsWorker = everAll([
       showDanmakuState,
+      s.danmuDedupEnabled,
+      s.danmuDedupSeconds,
       s.scaleMode,
       s.danmuSize,
       s.danmuFontWeight,

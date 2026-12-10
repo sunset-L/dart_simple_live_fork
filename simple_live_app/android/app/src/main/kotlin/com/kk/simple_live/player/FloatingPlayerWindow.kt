@@ -2260,11 +2260,7 @@ class FloatingPlayerWindow(
     fun hasDanmakuView(): Boolean = danmakuView != null
 
     /**
-     * 同步弹幕样式。
-     *
-     * 参数全部来自「我的 → 弹幕设置 → 小窗弹幕设置」，
-     * 与播放器弹幕是两套互不影响的配置
-     * （小窗画面小、轨道少，播放器那套值搬进来会糊满画面）。
+     * 同步小窗弹幕样式和共用的重复弹幕合并设置。
      */
     fun updateDanmakuOptions(
         fontSize: Float,
@@ -2276,6 +2272,7 @@ class FloatingPlayerWindow(
         bottomMargin: Float,
         maxConcurrent: Int,
         strokeWidth: Float = 1.5f,
+        dedupWindowSeconds: Int = 0,
     ) {
         danmakuView?.applyOptions(
             fontSizeSp = fontSize,
@@ -2287,6 +2284,7 @@ class FloatingPlayerWindow(
             bottomMargin = bottomMargin,
             maxConcurrentValue = maxConcurrent,
             strokeWidthDp = strokeWidth,
+            dedupWindowSeconds = dedupWindowSeconds,
         )
     }
 

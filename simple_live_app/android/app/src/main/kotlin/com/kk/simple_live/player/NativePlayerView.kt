@@ -306,9 +306,13 @@ class NativePlayerView(
     fun update(values: Map<*, *>) {
         val previous = data
         fun changed(vararg keys: String) = previous.isEmpty() || keys.any { previous[it] != values[it] }
-        val optionsChanged = changed("fontSize", "fontWeight", "strokeWidth", "opacity", "area", "duration", "topMargin", "bottomMargin")
+        val optionsChanged = changed(
+            "fontSize", "fontWeight", "strokeWidth", "opacity", "area", "duration", "topMargin", "bottomMargin",
+            "dedupEnabled", "dedupWindowSeconds",
+        )
         data = values
         if (changed("roomId", "siteId")) {
+            danmaku.clearAll()
             clearSuperChat()
             dismissedSC.clear()
         }
@@ -342,6 +346,7 @@ class NativePlayerView(
             number("opacity", 1f), number("area", .8f), number("duration", 10f).toInt(),
             number("topMargin", 0f), number("bottomMargin", 0f), 80,
             strokeWidthDp = number("strokeWidth", 1.5f),
+            dedupWindowSeconds = if (values["dedupEnabled"] == true) number("dedupWindowSeconds", 3f).toInt() else 0,
         )
     }
 

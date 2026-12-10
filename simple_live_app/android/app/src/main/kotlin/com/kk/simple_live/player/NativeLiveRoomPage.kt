@@ -828,23 +828,62 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     }
 
     private fun showDanmakuSettings() {
-        val popup = beginSheet("弹幕设置"); val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val entries = listOf(Triple("字号", "fontSize", 12..32), Triple("字重", "fontWeight", 1..9), Triple("描边粗细", "strokeWidth", 0..50), Triple("不透明度", "opacity", 2..20), Triple("显示区域", "area", 2..20), Triple("滚动时长", "duration", 5..15), Triple("顶部边距", "topMargin", 0..72), Triple("底部边距", "bottomMargin", 0..72))
+        val popup = beginSheet("弹幕设置")
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val dedupToggle = NativePlayerSwitch(activity, style).apply {
+            isChecked = data["dedupEnabled"] == true
+            contentDescription = "合并重复弹幕"
+        }
+        val dedupRow = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            addView(style.text("合并重复弹幕", 16f), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(dedupToggle)
+        }
+        style.click(dedupRow) { dedupToggle.toggle() }
+        box.addView(dedupRow, LinearLayout.LayoutParams(-1, dp(48)))
+
+        val dedupTime = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (dedupToggle.isChecked) VISIBLE else GONE
+        }
+        box.addView(dedupTime)
+        dedupToggle.setOnCheckedChangeListener { _, checked ->
+            dedupTime.visibility = if (checked) VISIBLE else GONE
+            onAction("dedupEnabled", checked)
+        }
+        val entries = listOf(
+            Triple("合并时间", "dedupWindowSeconds", 1..10),
+            Triple("字号", "fontSize", 12..32), Triple("字重", "fontWeight", 1..9),
+            Triple("描边粗细", "strokeWidth", 0..50), Triple("不透明度", "opacity", 2..20),
+            Triple("显示区域", "area", 2..20), Triple("滚动时长", "duration", 5..15),
+            Triple("顶部边距", "topMargin", 0..72), Triple("底部边距", "bottomMargin", 0..72),
+        )
         for ((label, key, range) in entries) {
+            val target = if (key == "dedupWindowSeconds") dedupTime else box
             val percent = key == "opacity" || key == "area"
             val scale = when (key) { "strokeWidth" -> 10.0; "opacity", "area" -> 20.0; else -> 1.0 }
-            val value = (data[key] as? Number)?.toDouble() ?: if (key == "strokeWidth") 1.5 else range.first / scale
-            fun displayValue(value: Double) = when { key == "strokeWidth" -> String.format(java.util.Locale.ROOT, "%.1f dp", value); percent -> "${(value * 100).roundToInt()}%"; else -> value.toInt().toString() }
+            val value = (data[key] as? Number)?.toDouble() ?: when (key) {
+                "dedupWindowSeconds" -> 3.0
+                "strokeWidth" -> 1.5
+                else -> range.first / scale
+            }
+            fun displayValue(value: Double) = when {
+                key == "dedupWindowSeconds" -> "${value.toInt()} 秒"
+                key == "strokeWidth" -> String.format(java.util.Locale.ROOT, "%.1f dp", value)
+                percent -> "${(value * 100).roundToInt()}%"
+                else -> value.toInt().toString()
+            }
             val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(12), dp(16), 0) }
             header.addView(style.text(label, 16f), LinearLayout.LayoutParams(0, -2, 1f))
             val heading = style.text(displayValue(value), 16f)
-            header.addView(heading); box.addView(header)
+            header.addView(heading); target.addView(header)
             val slider = NativePlayerSlider(activity, style).apply { contentDescription = label; max = range.last - range.first; progress = (value * scale - range.first).roundToInt().coerceIn(0, max) }
             slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { heading.text = displayValue((p + range.first) / scale) }
                 override fun onStartTrackingTouch(s: SeekBar) = Unit
                 override fun onStopTrackingTouch(s: SeekBar) { onAction(key, if (scale != 1.0) (s.progress + range.first) / scale else s.progress + range.first) }
-            }); box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
+            }); target.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
         }
         box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))
         popup.panel.addView(ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))

@@ -14,16 +14,14 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * 小窗弹幕渲染层。
+ * 播放器全屏与悬浮小窗的滚动弹幕渲染层。
  *
  * 为什么要在原生侧重写一遍，而不是复用 Flutter 的 `canvas_danmaku`：
  * 小窗是**系统级悬浮窗**（`TYPE_APPLICATION_OVERLAY`）里的 `SurfaceView`，
  * 靠 `WindowManager` 直接贴在视频画面上。进小窗时直播页会被 pop，
  * 整棵 Flutter 渲染树（包括弹幕层）都没了，没有任何 Canvas 可以借用。
  *
- * 视觉属性来自「小窗弹幕设置」这一套独立配置（与小窗画面尺度匹配），
- * 与播放器弹幕的设置互不影响：字号、字重、不透明度、显示区域、
- * 滚动时长、描边、上下边距、同屏弹幕量。
+ * 全屏与小窗各用独立的视觉配置，共用重复弹幕合并设置。
  *
  * 只做**滚动弹幕**：小窗面积很小，顶部/底部固定弹幕会直接糊住画面，
  * 而直播弹幕绝大多数是滚动类型，这个取舍对观感几乎没有影响。
@@ -47,22 +45,52 @@ class DanmakuOverlayView(context: Context) : View(context) {
          * 「横向占满」切换、旋转屏幕这类是一次跳变，必须重建轨道。
          */
         private const val RESIZE_CLEAR_RATIO = 0.3f
+        private const val COUNT_PULSE_MS = 280L
+        private const val COUNT_PEAK_SCALE = 1.28f
     }
 
     /** 一条弹幕的运行状态 */
     private class Item(
-        val text: String,
         val color: Int,
         val parts: List<PlatformEmotes.Part>,
-        val layout: PlatformEmotes.Layout,
+        var layout: PlatformEmotes.Layout,
         /** 文本宽度（含描边余量），入队时算好，绘制期不再测量 */
-        val width: Float,
+        var bodyWidth: Float,
+        val receivedAt: Long,
     ) {
         /** 当前左上角 x，每帧按速度推进 */
         var x: Float = 0f
 
         /** 所在轨道序号，入轨时赋值 */
         var track: Int = -1
+
+        var canMerge = false
+        var count = 1L
+        var measuredCount = 1L
+        var countLabel: String? = null
+        var countWidth = 0f
+        val width: Float get() = bodyWidth + countWidth
+
+        var pulsePending = false
+        private var pulseStart = 0L
+        private var pulseStartScale = 1f
+
+        fun countScale(now: Long): Float {
+            if (pulseStart == 0L || now - pulseStart >= COUNT_PULSE_MS) return 1f
+            val progress = (now - pulseStart).toFloat() / COUNT_PULSE_MS
+            if (progress < 0.3f) {
+                val remaining = 1f - progress / 0.3f
+                return COUNT_PEAK_SCALE - (COUNT_PEAK_SCALE - pulseStartScale) * remaining * remaining
+            }
+            val remaining = (1f - progress) / 0.7f
+            return 1f + (COUNT_PEAK_SCALE - 1f) * remaining * remaining
+        }
+
+        fun startPulse(now: Long) {
+            pulseStartScale = countScale(now)
+            pulseStart = now
+            pulsePending = false
+        }
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -98,6 +126,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
     private var durationSec: Int = 10
     private var topMarginDp: Float = 0f
     private var bottomMarginDp: Float = 0f
+    private var dedupWindowMs = 0L
+    private var countReserveWidth = 0f
 
     /**
      * 弹幕量：同屏最多同时出现的条数。
@@ -117,6 +147,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             if (running.size > field) {
                 while (running.size > field) {
                     val removed = running.removeAt(running.size - 1)
+                    forgetMerge(removed)
                     if (removed.track in trackTails.indices &&
                         trackTails[removed.track] === removed
                     ) {
@@ -127,7 +158,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             // 排队区上限随弹幕量一起缩放：小窗不需要长队列
             val limit = pendingLimit()
             while (pending.size > limit) {
-                pending.pollFirst()
+                forgetMerge(pending.removeFirst())
             }
         }
 
@@ -142,6 +173,9 @@ class DanmakuOverlayView(context: Context) : View(context) {
     /** 还没入场的弹幕（轨道都忙时先排队） */
     private val pending = ArrayDeque<Item>()
 
+    /** 每种屏显内容在当前时间窗内只索引一条排队或正在播放的弹幕。 */
+    private val mergeable = mutableMapOf<List<PlatformEmotes.Part>, Item>()
+
     /** 每条轨道最后入场的那条，用于判断能否接着插入而不追尾 */
     private val trackTails = mutableListOf<Item?>()
 
@@ -150,10 +184,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
     // ------------------------------------------------------------------ 外部设置
 
     /**
-     * 按小窗专属的一套配置同步样式。
-     *
-     * 参数全部来自「我的 → 弹幕设置 → 小窗弹幕设置」，
-     * 与播放器弹幕的设置互不影响（两套独立存储）。
+     * 同步当前弹幕层的样式及合并时间，零秒表示关闭合并。
      */
     fun applyOptions(
         fontSizeSp: Float,
@@ -165,6 +196,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         bottomMargin: Float,
         maxConcurrentValue: Int,
         strokeWidthDp: Float = 1.5f,
+        dedupWindowSeconds: Int = 0,
     ) {
         val newSizePx = max(6f, fontSizeSp * scaledDensity)
         // 描边只按屏幕密度换算固定 dp，不跟随字号或系统字体缩放。
@@ -188,6 +220,12 @@ class DanmakuOverlayView(context: Context) : View(context) {
         topMarginDp = topMargin
         bottomMarginDp = bottomMargin
         maxConcurrent = maxConcurrentValue
+        val nextWindowMs = dedupWindowSeconds.coerceIn(0, 10) * 1000L
+        if (dedupWindowMs != nextWindowMs) {
+            clearMergeable()
+            dedupWindowMs = nextWindowMs
+        }
+        countReserveWidth = if (dedupWindowMs > 0L) measureCount("×9999") else 0f
         invalidate()
     }
 
@@ -218,31 +256,63 @@ class DanmakuOverlayView(context: Context) : View(context) {
         if (text.isEmpty() || width == 0) {
             return
         }
-        // 已达弹幕量上限：直接丢弃，不进队列。
-        // 小窗是副屏场景，少几条弹幕无感，叠轨糊住画面才是问题。
-        if (running.size >= maxConcurrent) {
-            return
+        val canMerge = dedupWindowMs > 0L
+        if (!canMerge && running.size >= maxConcurrent) return
+        val now = if (canMerge) SystemClock.uptimeMillis() else 0L
+        val parts = PlatformEmotes.parse(context, siteId, text)
+        if (canMerge) {
+            val existing = mergeable[parts]
+            if (existing != null) {
+                if (now - existing.receivedAt < dedupWindowMs) {
+                    existing.count++
+                    existing.pulsePending = true
+                    return
+                }
+                forgetMerge(existing)
+            }
         }
+        if (running.size >= maxConcurrent) return
         val limit = pendingLimit()
         while (pending.size >= limit) {
-            pending.pollFirst()
+            forgetMerge(pending.removeFirst())
         }
-        val parts = PlatformEmotes.parse(context, siteId, text)
         val layout = PlatformEmotes.Layout.measure(parts, paint)
-        pending.addLast(
-            Item(
-                text = text,
-                color = color,
-                parts = parts,
-                layout = layout,
-                width = layout.width + strokePaint.strokeWidth * 2,
-            )
-        )
+        val item = Item(color, parts, layout, layout.width + strokePaint.strokeWidth * 2, now)
+        pending.addLast(item)
+        if (canMerge) {
+            item.canMerge = true
+            mergeable[parts] = item
+        }
         invalidate()
+    }
+
+    private fun countGap(): Float = fontSizePx * 0.18f
+
+    private fun measureCount(label: String): Float =
+        countGap() + paint.measureText(label) * COUNT_PEAK_SCALE
+
+    private fun updateCountLayout(item: Item) {
+        if (item.count == item.measuredCount) return
+        val label = "×${item.count}"
+        item.countLabel = label
+        item.countWidth = measureCount(label)
+        item.measuredCount = item.count
+    }
+
+    private fun forgetMerge(item: Item) {
+        if (!item.canMerge) return
+        mergeable.remove(item.parts)
+        item.canMerge = false
+    }
+
+    private fun clearMergeable() {
+        for (item in mergeable.values) item.canMerge = false
+        mergeable.clear()
     }
 
     /** 清空所有弹幕：切换房间、关闭弹幕、窗口尺寸变化时调用 */
     fun clearAll() {
+        clearMergeable()
         running.clear()
         pending.clear()
         for (i in trackTails.indices) {
@@ -254,32 +324,12 @@ class DanmakuOverlayView(context: Context) : View(context) {
 
     /** 字号或字重变了要重测排队弹幕的宽度，否则轨道会让位不准 */
     private fun reMeasurePending() {
-        if (pending.isEmpty()) {
-            // 只在场弹幕受影响时也要清掉：比例已经算不准了
-            if (running.isNotEmpty()) {
-                running.clear()
-                for (i in trackTails.indices) {
-                    trackTails[i] = null
-                }
-            }
-            invalidate()
-            return
-        }
-        val rebuilt = ArrayDeque<Item>(pending.size)
         for (item in pending) {
-            val layout = PlatformEmotes.Layout.measure(item.parts, paint)
-            rebuilt.addLast(
-                Item(
-                    text = item.text,
-                    color = item.color,
-                    parts = item.parts,
-                    layout = layout,
-                    width = layout.width + strokePaint.strokeWidth * 2,
-                )
-            )
+            item.layout = PlatformEmotes.Layout.measure(item.parts, paint)
+            item.bodyWidth = item.layout.width + strokePaint.strokeWidth * 2
+            item.countWidth = item.countLabel?.let(::measureCount) ?: 0f
         }
-        pending.clear()
-        pending.addAll(rebuilt)
+        for (item in running) forgetMerge(item)
         running.clear()
         for (i in trackTails.indices) {
             trackTails[i] = null
@@ -329,7 +379,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
             }
             // 前一条的右边缘距屏幕右边还有一条弹幕以上的余量
             val tailRight = tail.x + tail.width
-            if (tailRight + itemWidth < width) {
+            val countGrowth = if (tail.canMerge) (countReserveWidth - tail.countWidth).coerceAtLeast(0f) else 0f
+            if (tailRight + max(itemWidth, countGrowth) < width) {
                 return i
             }
         }
@@ -371,8 +422,11 @@ class DanmakuOverlayView(context: Context) : View(context) {
         val iterator = running.iterator()
         while (iterator.hasNext()) {
             val item = iterator.next()
+            updateCountLayout(item)
             item.x -= speed * dt
+            if (item.canMerge && now - item.receivedAt >= dedupWindowMs) forgetMerge(item)
             if (item.x + item.width < 0) {
+                forgetMerge(item)
                 if (item.track in trackTails.indices &&
                     trackTails[item.track] === item
                 ) {
@@ -387,11 +441,13 @@ class DanmakuOverlayView(context: Context) : View(context) {
         //    任一不满足就留在队列里等下一帧——不叠轨，这是不重叠的关键
         while (pending.isNotEmpty() && running.size < maxConcurrent) {
             val next = pending.first()
+            updateCountLayout(next)
             val track = assignTrack(next.width)
             if (track < 0) {
                 break
             }
             pending.pollFirst()
+            if (next.canMerge && now - next.receivedAt >= dedupWindowMs) forgetMerge(next)
             next.track = track
             next.x = width.toFloat()
             running.add(next)
@@ -416,6 +472,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             paint.alpha = alpha
             // 测量及图片解码已在入队时完成，逐帧只平移并绘制文字和图片。
             item.layout.draw(canvas, item.x, y, paint, strokePaint, imagePaint)
+            drawCount(canvas, item, y, now)
         }
 
         // 4) 还有内容就继续请求下一帧，否则停下来（零开销）
@@ -424,6 +481,21 @@ class DanmakuOverlayView(context: Context) : View(context) {
         } else {
             lastFrameTime = 0L
         }
+    }
+
+    private fun drawCount(canvas: Canvas, item: Item, baseline: Float, now: Long) {
+        val label = item.countLabel ?: return
+        val x = item.x + item.layout.width + countGap()
+        if (x >= width) return
+        // 计数整体滚进画面后再跳动，右侧为放大后的宽度留出空间。
+        val countRight = item.x + item.width
+        if (item.pulsePending && (countRight <= width || x <= 0f)) item.startPulse(now)
+        val scale = item.countScale(now)
+        val saved = if (scale > 1f) canvas.save() else 0
+        if (saved != 0) canvas.scale(scale, scale, x, baseline)
+        if (strokePaint.strokeWidth > 0f) canvas.drawText(label, x, baseline, strokePaint)
+        canvas.drawText(label, x, baseline, paint)
+        if (saved != 0) canvas.restoreToCount(saved)
     }
 
     /**

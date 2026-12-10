@@ -30,8 +30,16 @@ internal object PlatformEmotes {
     }
 
     sealed class Part(val text: String) {
-        class Text(text: String) : Part(text)
-        class Emote(text: String, val bitmap: Bitmap) : Part(text)
+        class Text(text: String) : Part(text) {
+            override fun equals(other: Any?) = other is Text && text == other.text
+            override fun hashCode() = text.hashCode()
+        }
+
+        class Emote(text: String, val bitmap: Bitmap, private val assetPath: String) : Part(text) {
+            // 同一张表情可能有多个别名，缓存淘汰后也会产生新的 Bitmap 实例。
+            override fun equals(other: Any?) = other is Emote && assetPath == other.assetPath
+            override fun hashCode() = assetPath.hashCode()
+        }
     }
 
     private fun mapping(context: Context, basePath: String): Map<String, String> =
@@ -67,10 +75,11 @@ internal object PlatformEmotes {
         var start = 0
         for (match in tokenPattern.findAll(text)) {
             val name = images[match.value] ?: continue
-            val image = bitmap(context, "$basePath/$name") ?: continue
+            val assetPath = "$basePath/$name"
+            val image = bitmap(context, assetPath) ?: continue
             if (match.range.first > start)
                 parts.add(Part.Text(text.substring(start, match.range.first)))
-            parts.add(Part.Emote(match.value, image))
+            parts.add(Part.Emote(match.value, image, assetPath))
             start = match.range.last + 1
         }
         if (start < text.length) parts.add(Part.Text(text.substring(start)))

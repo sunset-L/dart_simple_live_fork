@@ -6,6 +6,7 @@ import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
+import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class DanmuSettingsPage extends StatelessWidget {
@@ -77,6 +78,31 @@ class DanmuSettingsView extends GetView<AppSettingsController> {
                 ),
                 AppStyle.divider,
               ],
+              Obx(() {
+                final enabled = controller.danmuDedupEnabled.value;
+                return Column(
+                  children: [
+                    SettingsSwitch(
+                      title: '合并重复弹幕',
+                      subtitle: '在全屏和小窗弹幕中叠加显示重复次数',
+                      value: enabled,
+                      onChanged: controller.setDanmuDedupEnabled,
+                    ),
+                    if (enabled) ...[
+                      AppStyle.divider,
+                      SettingsNumber(
+                        title: '合并时间',
+                        value: controller.danmuDedupSeconds.value,
+                        min: 1,
+                        max: 10,
+                        unit: ' 秒',
+                        onChanged: controller.setDanmuDedupSeconds,
+                      ),
+                    ],
+                  ],
+                );
+              }),
+              AppStyle.divider,
               Obx(
                 () => SettingsNumber(
                   title: "显示区域",

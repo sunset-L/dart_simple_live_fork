@@ -228,8 +228,7 @@ class FloatingDanmuSettingsView extends GetView<AppSettingsController> {
         Padding(
           padding: AppStyle.edgeInsetsA12.copyWith(top: 16),
           child: Text(
-            "小窗弹幕与播放器弹幕是两套独立配置，互不影响。"
-            "关键词屏蔽两处共用同一套规则。",
+            "小窗弹幕样式可单独调整。关键词屏蔽和重复弹幕合并共用弹幕设置中的规则。",
             style: Get.textTheme.bodySmall!.copyWith(color: Colors.grey),
           ),
         ),
