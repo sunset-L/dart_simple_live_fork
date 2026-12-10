@@ -13,71 +13,59 @@ class HomePage extends GetView<HomeController> {
 
   @override
   Widget build(BuildContext context) {
-    final sites = Sites.supportSites;
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 8,
-        title: TabBar(
-          controller: controller.tabController,
-          labelPadding: EdgeInsets.zero,
-          indicatorPadding: AppStyle.edgeInsetsH20,
-          isScrollable: true,
-          indicatorSize: TabBarIndicatorSize.label,
-          tabAlignment: TabAlignment.center,
-          tabs: sites.map(
-            (e) {
-              final index = sites.indexOf(e);
-              final siteId = e.id;
-              return DoubleTapToTop(
-                onDoubleTap: () => controller.scrollToTop(
-                  index: index,
-                  siteId: siteId,
-                ),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onLongPress: e.id == Constant.kDouyu
-                      ? AppSettingsController.instance.toggleDouyuReplayFilter
-                      : null,
-                  child: Padding(
-                    padding: AppStyle.edgeInsetsH20,
-                    child: Tab(
-                      //text: e.name,
-
-                      child: Row(
-                        children: [
-                          Image.asset(
-                            e.logo,
-                            width: 24,
-                          ),
-                          AppStyle.hGap8,
-                          Text(e.name),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ).toList(),
-        ),
-        actions: [
-          IconButton(
-            onPressed: () => controller.toSearch(
-              siteId: sites[controller.tabController.index].id,
+    return Obx(() {
+      final tabs = controller.tabs;
+      return Scaffold(
+        appBar: AppBar(
+          titleSpacing: 8,
+          title: TabBar(
+            controller: tabs.controller,
+            labelPadding: EdgeInsets.zero,
+            indicatorPadding: AppStyle.edgeInsetsH20,
+            isScrollable: true,
+            indicatorSize: TabBarIndicatorSize.label,
+            tabAlignment: TabAlignment.center,
+            tabs: tabs.siteIds.map(_buildTab).toList(),
+          ),
+          actions: [
+            IconButton(
+              onPressed: controller.toSearch,
+              icon: const Icon(Icons.search),
             ),
-            icon: const Icon(Icons.search),
-          )
-        ],
-      ),
-      body: TabBarView(
-        controller: controller.tabController,
-        children: sites
-            .map(
-              (e) => HomeListView(
-                e.id,
-              ),
-            )
-            .toList(),
+          ],
+        ),
+        body: TabBarView(
+          controller: tabs.controller,
+          children: tabs.siteIds
+              .map((id) => HomeListView(id, key: PageStorageKey(id)))
+              .toList(),
+        ),
+      );
+    });
+  }
+
+  Widget _buildTab(String siteId) {
+    final site = Sites.allSites[siteId]!;
+    return DoubleTapToTop(
+      key: ValueKey(siteId),
+      onDoubleTap: () => controller.scrollToTop(siteId: siteId),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: siteId == Constant.kDouyu
+            ? AppSettingsController.instance.toggleDouyuReplayFilter
+            : null,
+        child: Padding(
+          padding: AppStyle.edgeInsetsH20,
+          child: Tab(
+            child: Row(
+              children: [
+                Image.asset(site.logo, width: 24),
+                AppStyle.hGap8,
+                Text(site.name),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

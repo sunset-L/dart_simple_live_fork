@@ -5,9 +5,8 @@ class SettingsCard extends StatelessWidget {
   final Widget child;
   const SettingsCard({required this.child, Key? key}) : super(key: key);
 
-  @override
-  Widget build(BuildContext context) {
-    return Material(
+  static ShapeDecoration decorationOf(BuildContext context) {
+    return ShapeDecoration(
       color: Theme.of(context).brightness == Brightness.dark
           ? Colors.grey.withAlpha(50)
           : Colors.white70,
@@ -17,6 +16,15 @@ class SettingsCard extends StatelessWidget {
           color: Colors.grey.withAlpha(25),
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final decoration = decorationOf(context);
+    return Material(
+      color: decoration.color,
+      shape: decoration.shape,
       child: Container(
         decoration: BoxDecoration(
           borderRadius: AppStyle.radius8,

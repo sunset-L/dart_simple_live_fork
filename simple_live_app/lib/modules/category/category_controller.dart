@@ -10,10 +10,10 @@ import 'package:simple_live_app/modules/category/category_list_controller.dart';
 
 class CategoryController extends GetxController
     with GetSingleTickerProviderStateMixin {
+  final sites = Sites.supportSites;
   late TabController tabController;
   CategoryController() {
-    tabController =
-        TabController(length: Sites.supportSites.length, vsync: this);
+    tabController = TabController(length: sites.length, vsync: this);
   }
   StreamSubscription<dynamic>? streamSubscription;
   @override
@@ -26,7 +26,7 @@ class CategoryController extends GetxController
         }
       },
     );
-    for (var site in Sites.supportSites) {
+    for (final site in sites) {
       Get.put(CategoryListController(site), tag: site.id);
     }
 
@@ -41,14 +41,14 @@ class CategoryController extends GetxController
   void refreshOrScrollTop() {
     var tabIndex = tabController.index;
     BasePageController controller;
-    controller =
-        Get.find<CategoryListController>(tag: Sites.supportSites[tabIndex].id);
+    controller = Get.find<CategoryListController>(tag: sites[tabIndex].id);
     controller.scrollToTopOrRefresh();
   }
 
   @override
   void onClose() {
     streamSubscription?.cancel();
+    tabController.dispose();
     super.onClose();
   }
 }

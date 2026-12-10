@@ -19,6 +19,9 @@ class LocalStorageService extends GetxService {
   /// 网站排序
   static const String kSiteSort = "SiteSort";
 
+  /// 首页平台标签隐藏列表
+  static const String kHiddenHomeSites = "HiddenHomeSites";
+
   /// 首页排序
   static const String kHomeSort = "HomeSort";
 

@@ -3,7 +3,6 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
-import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/category/category_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_view.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
@@ -13,7 +12,7 @@ class CategoryPage extends GetView<CategoryController> {
 
   @override
   Widget build(BuildContext context) {
-    final sites = Sites.supportSites;
+    final sites = controller.sites;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 8,

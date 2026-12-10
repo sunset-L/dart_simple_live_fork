@@ -10,6 +10,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
+typedef SiteSortSettings = ({
+  List<String> all,
+  List<String> visible,
+  List<String> hidden,
+});
+
 class AppSettingsController extends GetxController {
   static AppSettingsController get instance =>
       Get.find<AppSettingsController>();
@@ -202,17 +208,11 @@ class AppSettingsController extends GetxController {
   }
 
   void initSiteSort() {
-    final saved = LocalStorageService.instance
-        .getValue(
-          LocalStorageService.kSiteSort,
-          Sites.allSites.keys.join(","),
-        )
-        .split(",");
-    siteSort.value = {
-      for (final key in saved)
-        if (Sites.allSites.containsKey(key)) key,
-      ...Sites.allSites.keys,
-    }.toList();
+    final storage = LocalStorageService.instance;
+    _siteSortSettings.value = _normalizeSiteSort(
+      storage.getValue(LocalStorageService.kSiteSort, "").split(","),
+      storage.getValue(LocalStorageService.kHiddenHomeSites, "").split(","),
+    );
   }
 
   void initHomeSort() {
@@ -662,13 +662,43 @@ class AppSettingsController extends GetxController {
     );
   }
 
-  RxList<String> siteSort = RxList<String>();
-  void setSiteSort(List<String> e) {
-    siteSort.value = e;
-    LocalStorageService.instance.setValue(
-      LocalStorageService.kSiteSort,
-      siteSort.join(","),
+  final _siteSortSettings =
+      _normalizeSiteSort(Sites.allSites.keys, const <String>[]).obs;
+
+  SiteSortSettings get siteSortSettings => _siteSortSettings.value;
+  Stream<SiteSortSettings> get siteSortChanges => _siteSortSettings.stream;
+  List<String> get siteSort => siteSortSettings.all;
+
+  static SiteSortSettings _normalizeSiteSort(
+    Iterable<String> ids,
+    Iterable<String> hiddenIds,
+  ) {
+    final all = {
+      ...ids.where(Sites.allSites.containsKey),
+      ...Sites.allSites.keys,
+    };
+    final hidden = hiddenIds.where(all.contains).toSet();
+    if (hidden.length == all.length) hidden.remove(all.first);
+
+    return (
+      all: List.unmodifiable(all),
+      visible: List.unmodifiable(all.where((id) => !hidden.contains(id))),
+      hidden: List.unmodifiable(hidden),
     );
+  }
+
+  Future<void> setSiteSort(List<String> ids, {Iterable<String>? hidden}) async {
+    final settings = _normalizeSiteSort(ids, hidden ?? siteSortSettings.hidden);
+    _siteSortSettings.value = settings;
+    try {
+      await LocalStorageService.instance.settingsBox.putAll({
+        LocalStorageService.kSiteSort: settings.all.join(","),
+        LocalStorageService.kHiddenHomeSites: settings.hidden.join(","),
+      });
+    } catch (_) {
+      if (siteSortSettings == settings) initSiteSort();
+      rethrow;
+    }
   }
 
   RxList<String> homeSort = RxList<String>();
