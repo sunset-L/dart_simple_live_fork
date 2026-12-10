@@ -34,17 +34,51 @@ class KuaishouWebLoginPage extends GetView<KuaishouWebLoginController> {
             ),
           ),
           Expanded(
-            child: InAppWebView(
-              initialUrlRequest:
-                  URLRequest(url: WebUri(KuaishouAccountService.loginUrl)),
-              onWebViewCreated: controller.onWebViewCreated,
-              initialSettings: InAppWebViewSettings(
-                preferredContentMode: UserPreferredContentMode.DESKTOP,
-                javaScriptEnabled: true,
-                domStorageEnabled: true,
-                thirdPartyCookiesEnabled: true,
-                sharedCookiesEnabled: true,
-              ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                InAppWebView(
+                  initialUrlRequest:
+                      URLRequest(url: WebUri(KuaishouAccountService.loginUrl)),
+                  onWebViewCreated: controller.onWebViewCreated,
+                  onLoadStart: controller.onLoadStart,
+                  onLoadStop: controller.onLoadStop,
+                  onReceivedError: (_, request, __) =>
+                      controller.onLoadFailure(request),
+                  onReceivedHttpError: (_, request, __) =>
+                      controller.onLoadFailure(request),
+                  onCreateWindow: controller.onCreateWindow,
+                  initialSettings: InAppWebViewSettings(
+                    userAgent: controller.userAgent,
+                    javaScriptEnabled: true,
+                    domStorageEnabled: true,
+                    databaseEnabled: true,
+                    thirdPartyCookiesEnabled: true,
+                    sharedCookiesEnabled: true,
+                    javaScriptCanOpenWindowsAutomatically: true,
+                    supportMultipleWindows: true,
+                  ),
+                ),
+                Obx(() {
+                  if (!controller.loadFailed.value) return const SizedBox();
+                  return ColoredBox(
+                    color: Theme.of(context).colorScheme.surface,
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('快手登录页面加载失败'),
+                          TextButton.icon(
+                            onPressed: controller.reopenLoginPage,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('重新打开快手官网'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ],
             ),
           ),
         ],

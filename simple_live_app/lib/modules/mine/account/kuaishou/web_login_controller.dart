@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -6,11 +8,95 @@ import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 class KuaishouWebLoginController extends WebLoginController {
+  static const _desktopChromeUserAgent =
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  static const _desktopSafariUserAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15';
+
   final saving = false.obs;
+  final loadFailed = false.obs;
+  int _navigationRevision = 0;
+
+  String get userAgent =>
+      Platform.isIOS ? _desktopSafariUserAgent : _desktopChromeUserAgent;
 
   void onWebViewCreated(InAppWebViewController controller) {
     if (isWebLoginClosed) return;
     webViewController = controller;
+  }
+
+  void onLoadStart(InAppWebViewController controller, WebUri? url) {
+    if (isWebLoginClosed) return;
+    _navigationRevision++;
+    loadFailed.value = false;
+  }
+
+  Future<void> onLoadStop(
+      InAppWebViewController controller, WebUri? url) async {
+    if (isWebLoginClosed || loadFailed.value) return;
+    final revision = _navigationRevision;
+    try {
+      final isJson = await controller.evaluateJavascript(source: r'''
+        (() => {
+          if (/\bjson\b/i.test(document.contentType)) return true;
+          const body = document.body;
+          const pre = body?.firstElementChild;
+          if (body?.childElementCount !== 1 || pre?.localName !== 'pre') {
+            return false;
+          }
+          try {
+            const value = JSON.parse(pre.textContent);
+            return value !== null && typeof value === 'object';
+          } catch (_) {
+            return false;
+          }
+        })()
+      ''');
+      if (isJson == true &&
+          !isWebLoginClosed &&
+          revision == _navigationRevision) {
+        loadFailed.value = true;
+      }
+    } catch (_) {
+      // 快速跳转时 WebView 可能已切换到下一份文档。
+    }
+  }
+
+  void onLoadFailure(WebResourceRequest request) {
+    if (!isWebLoginClosed && request.isForMainFrame == true) {
+      loadFailed.value = true;
+    }
+  }
+
+  Future<bool> onCreateWindow(
+    InAppWebViewController controller,
+    CreateWindowAction action,
+  ) async {
+    final url = action.request.url;
+    if (!isWebLoginClosed && url != null && url.scheme == 'https') {
+      try {
+        await controller.loadUrl(urlRequest: URLRequest(url: url));
+      } catch (_) {
+        if (!isWebLoginClosed) loadFailed.value = true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> reopenLoginPage() async {
+    final controller = webViewController;
+    if (isWebLoginClosed || controller == null) return;
+    _navigationRevision++;
+    loadFailed.value = false;
+    try {
+      await controller.loadUrl(
+        urlRequest: URLRequest(url: WebUri(KuaishouAccountService.loginUrl)),
+      );
+    } catch (_) {
+      if (!isWebLoginClosed) loadFailed.value = true;
+    }
   }
 
   Future<void> saveAuthorization() async {
