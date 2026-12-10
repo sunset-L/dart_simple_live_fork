@@ -11,6 +11,7 @@ typedef SearchTabs = ({List<String> siteIds, TabController controller});
 
 class AppSearchController extends GetxController
     with GetTickerProviderStateMixin {
+  static const _searchModes = [0, 1];
   late final Rx<SearchTabs> _tabs;
   SearchTabs get tabs => _tabs.value;
   List<Site> get sites =>
@@ -42,10 +43,10 @@ class AppSearchController extends GetxController
     if (listEquals(previous.siteIds, siteIds)) return;
     for (final id in Sites.allSites.keys) {
       if (previous.siteIds.contains(id) == siteIds.contains(id)) continue;
-      final controller = Get.find<SearchListController>(tag: id);
-      controller.clear();
-      controller.keyword = siteIds.contains(id) ? _keyword : '';
-      controller.searchMode.value = searchMode.value;
+      final keyword = siteIds.contains(id) ? _keyword : '';
+      for (final mode in _searchModes) {
+        resultsFor(id, mode: mode).setKeyword(keyword);
+      }
     }
     _tabs.value = _createTabs(
       siteIds,
@@ -58,26 +59,37 @@ class AppSearchController extends GetxController
 
   final TextEditingController searchController = TextEditingController();
 
+  String _listTag(String siteId, int mode) => 'search-$siteId-$mode';
+
+  SearchListController resultsFor(String siteId, {int? mode}) =>
+      Get.find<SearchListController>(
+        tag: _listTag(siteId, mode ?? searchMode.value),
+      );
+
   void _onTabChanged() {
     final siteId = tabs.siteIds[index];
     if (_selectedSiteId == siteId) return;
     _selectedSiteId = siteId;
 
-    final controller = Get.find<SearchListController>(tag: siteId);
-    if (controller.list.isEmpty &&
-        !controller.pageEmpty.value &&
-        controller.keyword.isNotEmpty) {
-      controller.refreshData();
-    }
+    resultsFor(siteId).searchIfNeeded();
   }
 
   @override
   void onInit() {
-    for (var site in Sites.allSites.values) {
-      Get.put(
-        SearchListController(site),
-        tag: site.id,
-      );
+    for (final site in Sites.allSites.values) {
+      for (final mode in _searchModes) {
+        Get.put(
+          SearchListController(
+            site,
+            searchMode: mode,
+            isActive: () =>
+                !isClosed &&
+                _selectedSiteId == site.id &&
+                searchMode.value == mode,
+          ),
+          tag: _listTag(site.id, mode),
+        );
+      }
     }
     final settings = AppSettingsController.instance;
     _tabs = _createTabs(
@@ -94,22 +106,32 @@ class AppSearchController extends GetxController
 
   void scrollToTop({required int index, required String siteId}) {
     tabController.animateTo(index);
-    Get.find<SearchListController>(tag: siteId).scrollToTop();
+    resultsFor(siteId).scrollToTop();
+  }
+
+  void _setKeyword(String keyword) {
+    if (_keyword == keyword) return;
+    _keyword = keyword;
+    for (final site in Sites.allSites.values) {
+      final siteKeyword = tabs.siteIds.contains(site.id) ? keyword : '';
+      for (final mode in _searchModes) {
+        resultsFor(site.id, mode: mode).setKeyword(siteKeyword);
+      }
+    }
+  }
+
+  void changeSearchMode(int mode) {
+    if (searchMode.value == mode) return;
+    _setKeyword(searchController.text.trim());
+    searchMode.value = mode;
+    resultsFor(tabs.siteIds[index]).searchIfNeeded();
   }
 
   void doSearch() {
-    if (searchController.text.isEmpty) {
-      return;
-    }
-    _keyword = searchController.text;
-    for (var site in Sites.allSites.values) {
-      var controller = Get.find<SearchListController>(tag: site.id);
-      controller.clear();
-      controller.keyword = tabs.siteIds.contains(site.id) ? _keyword : '';
-      controller.searchMode.value = searchMode.value;
-    }
-    var controller = Get.find<SearchListController>(tag: sites[index].id);
-    controller.refreshData();
+    final keyword = searchController.text.trim();
+    if (keyword.isEmpty) return;
+    _setKeyword(keyword);
+    resultsFor(tabs.siteIds[index]).refreshData();
   }
 
   @override

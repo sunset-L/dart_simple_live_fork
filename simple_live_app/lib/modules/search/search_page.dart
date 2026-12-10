@@ -45,10 +45,7 @@ class SearchPage extends GetView<AppSearchController> {
                         ),
                       ],
                       value: controller.searchMode.value,
-                      onChanged: (e) {
-                        controller.searchMode.value = e ?? 0;
-                        controller.doSearch();
-                      },
+                      onChanged: (e) => controller.changeSearchMode(e ?? 0),
                     ),
                   ),
                   AppStyle.hGap8,
@@ -104,10 +101,13 @@ class SearchPage extends GetView<AppSearchController> {
         body: TabBarView(
           physics: const NeverScrollableScrollPhysics(),
           controller: controller.tabController,
-          children: sites
-              .map((e) =>
-                  SearchListView(e.id, key: PageStorageKey('search-${e.id}')))
-              .toList(),
+          children: sites.map((site) {
+            final results = controller.resultsFor(site.id);
+            return SearchListView(
+              results,
+              key: PageStorageKey('search-${site.id}-${results.searchMode}'),
+            );
+          }).toList(),
         ),
       );
     });
