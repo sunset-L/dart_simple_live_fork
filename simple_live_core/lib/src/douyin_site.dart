@@ -8,6 +8,10 @@ import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/douyin_search.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
+class DouyinSearchVerificationRequired extends CoreError {
+  DouyinSearchVerificationRequired() : super('抖音暂未接受本次搜索请求，请稍后重试；持续失败时请检查搜索授权');
+}
+
 class DouyinSite implements LiveSite {
   @override
   String id = "douyin";
@@ -1216,6 +1220,9 @@ class DouyinSite implements LiveSite {
       headers: {"User-Agent": kDefaultUserAgent, "Referer": detail.url},
     );
   }
+
+  static String searchPageUrl(String keyword, {required bool anchors}) =>
+      'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=${anchors ? 'user' : 'live'}';
 
   @override
   Future<LiveSearchRoomResult> searchRooms(

@@ -76,7 +76,7 @@ class DouyinSearchClient {
             'search_id': session.searchId!,
           if (anchors) 'user_search_method': 'hub_search',
         },
-        referer: searchUrl(keyword, anchors: anchors),
+        referer: DouyinSite.searchPageUrl(keyword, anchors: anchors),
         cookie: cookie,
         msToken: session.msToken,
         sendTokenCookie: session.sendTokenCookie,
@@ -148,9 +148,6 @@ class DouyinSearchClient {
     }
     return cookies;
   }
-
-  static String searchUrl(String keyword, {required bool anchors}) =>
-      'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=${anchors ? 'user' : 'live'}';
 
   Future<({Map<String, dynamic> data, String? msToken})> _request(
     String path,
@@ -259,7 +256,7 @@ class DouyinSearchClient {
     final nilInfo = map(response['search_nil_info']);
     if (nilInfo['search_nil_type'] == 'verify_check' ||
         nilInfo['search_nil_item'] == 'verify_check') {
-      throw CoreError('抖音暂未接受本次搜索请求，请稍后重试；持续失败时请检查搜索授权');
+      throw DouyinSearchVerificationRequired();
     }
     return response;
   }
