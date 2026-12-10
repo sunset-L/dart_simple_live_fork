@@ -15,7 +15,7 @@ class DouyinSearchClient {
 
   DouyinSearchClient(this.cookieProvider);
 
-  // 会话仅保存在内存，只在原始 Cookie 相同的接口间共用。
+  // 每个接口只使用自己的分页会话和服务端续发凭证。
   final _accounts = <Uri, _DouyinSearchAccount>{};
 
   Future<Map<String, dynamic>> search(
@@ -131,9 +131,6 @@ class DouyinSearchClient {
   _DouyinSearchAccount _prepareAccount(Uri endpoint, String cookie) {
     final current = _accounts[endpoint];
     if (current != null && current.cookie == cookie) return current;
-    for (final account in _accounts.values) {
-      if (account.cookie == cookie) return _accounts[endpoint] = account;
-    }
     return _accounts[endpoint] = _DouyinSearchAccount(cookie);
   }
 
