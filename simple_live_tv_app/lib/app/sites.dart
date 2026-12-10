@@ -1,5 +1,6 @@
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_tv_app/app/app_focus_node.dart';
+import 'package:simple_live_tv_app/app/constant.dart';
 
 class Sites {
   static final Map<String, Site> allSites = {
@@ -30,6 +31,13 @@ class Sites {
       name: "抖音直播",
       liveSite: DouyinSite(),
       index: 3,
+    ),
+    Constant.kKuaishou: Site(
+      id: Constant.kKuaishou,
+      logo: "assets/images/kuaishou.png",
+      name: "快手直播",
+      liveSite: KuaishouSite(),
+      index: 4,
     ),
   };
 

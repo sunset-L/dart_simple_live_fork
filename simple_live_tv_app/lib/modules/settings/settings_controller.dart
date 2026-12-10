@@ -5,8 +5,10 @@ import 'package:simple_live_tv_app/app/app_focus_node.dart';
 import 'package:simple_live_tv_app/app/controller/base_controller.dart';
 import 'package:simple_live_tv_app/app/utils.dart';
 import 'package:simple_live_tv_app/routes/app_navigation.dart';
+import 'package:simple_live_tv_app/routes/route_path.dart';
 import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 
 class SettingsController extends BaseController
     with GetTickerProviderStateMixin {
@@ -55,6 +57,7 @@ class SettingsController extends BaseController
 
   var bilibiliFoucsNode = AppFocusNode();
   var douyuFoucsNode = AppFocusNode();
+  final kuaishouFocusNode = AppFocusNode();
   var versionFocusNode = AppFocusNode();
   void bilibiliTap() async {
     if (BiliBiliAccountService.instance.logined.value) {
@@ -109,5 +112,40 @@ class SettingsController extends BaseController
     }
     service.setAuth(value);
     SmartDialog.showToast("斗鱼授权已保存，原画与长效地址已生效");
+  }
+
+  Future<void> kuaishouTap() async {
+    final service = KuaishouAccountService.instance;
+    if (!service.authorization.hasData) {
+      await Get.toNamed(RoutePath.kSync);
+      return;
+    }
+    final clear = await Utils.showAlertDialog(
+      KuaishouAccountService.syncHint,
+      title: '快手账号',
+      confirm: '清除账号',
+      actions: [
+        TextButton(
+          onPressed: () {
+            Get.back(result: false);
+            Get.toNamed(RoutePath.kSync);
+          },
+          child: const Text('前往同步'),
+        ),
+      ],
+    );
+    if (!clear) return;
+    try {
+      await service.clear();
+      SmartDialog.showToast('已清除快手账号');
+    } catch (_) {
+      SmartDialog.showToast('清除快手账号失败');
+    }
+  }
+
+  @override
+  void onClose() {
+    kuaishouFocusNode.dispose();
+    super.onClose();
   }
 }

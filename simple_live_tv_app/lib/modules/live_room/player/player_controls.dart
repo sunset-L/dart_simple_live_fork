@@ -10,9 +10,11 @@ import 'package:simple_live_tv_app/app/sites.dart';
 import 'package:simple_live_tv_app/app/utils.dart';
 import 'package:simple_live_tv_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_tv_app/modules/live_room/player/player_room_title.dart';
+import 'package:simple_live_tv_app/modules/live_room/player/repeat_danmaku_screen.dart';
 import 'package:simple_live_tv_app/services/follow_user_service.dart';
 import 'package:simple_live_tv_app/widgets/button/highlight_button.dart';
 import 'package:simple_live_tv_app/widgets/card/anchor_card.dart';
+import 'package:simple_live_tv_app/widgets/danmaku_dedup_settings.dart';
 import 'package:simple_live_tv_app/widgets/settings_item_widget.dart';
 import 'package:simple_live_tv_app/widgets/status/app_empty_widget.dart';
 
@@ -220,32 +222,41 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
   // 依旧上报 padding.top / padding.bottom，再套一层会让弹幕整体下移
   // 一个状态栏高度（观感约两行）。所以这里铺满整块视频区域，
   // 上下安全区只由 danmuTopMargin / danmuBottomMargin 控制。
-  controller.danmakuView ??= DanmakuScreen(
-    key: controller.globalDanmuKey,
-    createdController: controller.initDanmakuController,
-    option: DanmakuOption(
-      fontSize: AppSettingsController.instance.danmuSize.value.w,
-      area: AppSettingsController.instance.danmuArea.value,
-      duration: AppSettingsController.instance.danmuSpeed.value.toInt(),
-      opacity: AppSettingsController.instance.danmuOpacity.value,
-    ),
-  );
+  final settings = AppSettingsController.instance;
   return Positioned.fill(
-    child: Obx(
-      () => Offstage(
-        offstage: !controller.showDanmakuState.value,
+    child: Obx(() {
+      final enabled = controller.showDanmakuState.value;
+      final option = DanmakuOption(
+        fontSize: settings.danmuSize.value.w,
+        area: settings.danmuArea.value,
+        duration: settings.danmuSpeed.value.toInt(),
+        opacity: settings.danmuOpacity.value,
+      );
+      return Offstage(
+        offstage: !enabled,
         child: Padding(
           padding: controller.fullScreenState.value
               ? EdgeInsets.only(
-                  top: AppSettingsController.instance.danmuTopMargin.value,
-                  bottom:
-                      AppSettingsController.instance.danmuBottomMargin.value,
+                  top: settings.danmuTopMargin.value,
+                  bottom: settings.danmuBottomMargin.value,
                 )
               : EdgeInsets.zero,
-          child: controller.danmakuView!,
+          child: settings.danmuDedupEnabled.value
+              ? RepeatDanmakuScreen(
+                  key: controller.globalDanmuKey,
+                  option: option,
+                  enabled: enabled,
+                  windowSeconds: settings.danmuDedupSeconds.value,
+                  createdController: controller.initDanmakuController,
+                )
+              : DanmakuScreen(
+                  key: controller.globalDanmuKey,
+                  option: option,
+                  createdController: controller.initDanmakuController,
+                ),
         ),
-      ),
-    ),
+      );
+    }),
   );
 }
 
@@ -486,6 +497,8 @@ void showPlayerSettings(LiveRoomController controller) {
                   },
                 ),
               ),
+              AppStyle.vGap24,
+              const DanmakuDedupSettings(),
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(

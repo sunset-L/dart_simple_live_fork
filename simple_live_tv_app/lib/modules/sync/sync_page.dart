@@ -197,7 +197,7 @@ class SyncPage extends GetView<SyncController> {
                         () => Visibility(
                           visible: SyncService.instance.httpRunning.value,
                           child: Text(
-                            "请扫描二维码或输入IP地址进行连接\n建立连接后可在APP端选择需要同步至TV端的数据",
+                            "在手机端扫描二维码，或在手机和 Web 的局域网同步中输入电视 IP\n连接后选择要同步到电视的数据",
                             style: AppStyle.textStyleWhite,
                             textAlign: TextAlign.center,
                           ),

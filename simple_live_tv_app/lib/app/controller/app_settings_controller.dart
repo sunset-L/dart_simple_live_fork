@@ -6,6 +6,8 @@ class AppSettingsController extends GetxController {
   static AppSettingsController get instance =>
       Get.find<AppSettingsController>();
 
+  static const danmuDedupMaxSeconds = 10;
+
   /// 缩放模式
   var scaleMode = 0.obs;
 
@@ -25,6 +27,11 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuSpeed, 10.0);
     danmuEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuEnable, true);
+    danmuDedupEnabled.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kDanmuDedupEnabled, false);
+    danmuDedupSeconds.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kDanmuDedupSeconds, 3)
+        .clamp(1, danmuDedupMaxSeconds);
     danmuStrokeWidth.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuStrokeWidth, 4.0);
     danmuTopMargin.value = LocalStorageService.instance
@@ -163,6 +170,24 @@ class AppSettingsController extends GetxController {
   void setDanmuEnable(bool e) {
     danmuEnable.value = e;
     LocalStorageService.instance.setValue(LocalStorageService.kDanmuEnable, e);
+  }
+
+  final danmuDedupEnabled = false.obs;
+  final danmuDedupSeconds = 3.obs;
+
+  void setDanmuDedupEnabled(bool enabled) {
+    if (danmuDedupEnabled.value == enabled) return;
+    danmuDedupEnabled.value = enabled;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kDanmuDedupEnabled, enabled);
+  }
+
+  void setDanmuDedupSeconds(int seconds) {
+    final value = seconds.clamp(1, danmuDedupMaxSeconds);
+    if (danmuDedupSeconds.value == value) return;
+    danmuDedupSeconds.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kDanmuDedupSeconds, value);
   }
 
   var danmuStrokeWidth = 4.0.obs;

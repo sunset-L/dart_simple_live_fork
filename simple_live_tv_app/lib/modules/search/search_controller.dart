@@ -7,6 +7,7 @@ import 'package:simple_live_tv_app/app/constant.dart';
 import 'package:simple_live_tv_app/app/controller/base_controller.dart';
 import 'package:simple_live_tv_app/app/sites.dart';
 import 'package:simple_live_tv_app/services/douyin_account_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 
 /// 搜索独立维护服务端分页与请求代次，不改变其他 TV 列表的加载规则。
 abstract class SearchController<T> extends BasePageController<T> {
@@ -96,6 +97,10 @@ abstract class SearchController<T> extends BasePageController<T> {
           !DouyinAccountService.instance.searchAuthEnabled) {
         throw AppError('请在手机端登录抖音并启用搜索授权，再同步账号到 TV 后重试');
       }
+      if (requestSite.id == Constant.kKuaishou &&
+          KuaishouAccountService.instance.authorization.issue != null) {
+        throw AppError(KuaishouAccountService.syncHint);
+      }
       final result = await searchPage(requestSite, page);
       if (!_isCurrent(revision)) {
         _disposeItems(result.items);
@@ -153,6 +158,9 @@ abstract class SearchController<T> extends BasePageController<T> {
   @override
   String exceptionToString(Object exception) {
     final message = super.exceptionToString(exception);
+    if (site.id == Constant.kKuaishou && message.contains('请在账号设置中重新登录')) {
+      return KuaishouAccountService.syncHint;
+    }
     return message
         .replaceAll(
           '请到“账号管理”的“抖音直播”完成网页登录并启用搜索授权后重试',

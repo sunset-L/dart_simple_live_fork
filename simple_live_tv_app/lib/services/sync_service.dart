@@ -16,6 +16,7 @@ import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/db_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
 import 'package:simple_live_tv_app/services/douyin_account_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 import 'package:udp/udp.dart';
 import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -153,6 +154,7 @@ class SyncService extends GetxService {
       serverRouter.post('/sync/account/bilibili', _syncBiliAccountReuqest);
       serverRouter.post('/sync/account/douyu', _syncDouyuAccountRequest);
       serverRouter.post('/sync/account/douyin', _syncDouyinAccountRequest);
+      serverRouter.post('/sync/account/kuaishou', _syncKuaishouAccountRequest);
 
       var server = await shelf_io.serve(
         serverRouter,
@@ -196,6 +198,7 @@ class SyncService extends GetxService {
       'address': ipAddress.value,
       'port': httpPort,
       'supportsDouyinAccount': true,
+      'supportsKuaishouAccount': true,
     });
   }
 
@@ -391,6 +394,40 @@ class SyncService extends GetxService {
         'status': false,
         'message': '同步抖音账号失败，请重试',
       });
+    }
+  }
+
+  Future<shelf.Response> _syncKuaishouAccountRequest(
+    shelf.Request request,
+  ) async {
+    Object? data;
+    try {
+      final bytes = <int>[];
+      await for (final chunk in request.read()) {
+        if (bytes.length + chunk.length > 64 * 1024) {
+          return toJsonResponse({
+            'status': false,
+            'message': '快手账号同步数据过大',
+          });
+        }
+        bytes.addAll(chunk);
+      }
+      data = jsonDecode(utf8.decode(bytes));
+    } catch (_) {
+      return toJsonResponse({
+        'status': false,
+        'message': '快手账号同步数据格式不正确',
+      });
+    }
+
+    try {
+      await KuaishouAccountService.instance.importAccount(data);
+      SmartDialog.showToast('已同步快手账号');
+      return toJsonResponse({'status': true, 'message': 'success'});
+    } on FormatException catch (error) {
+      return toJsonResponse({'status': false, 'message': error.message});
+    } catch (_) {
+      return toJsonResponse({'status': false, 'message': '同步快手账号失败，请重试'});
     }
   }
 

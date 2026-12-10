@@ -10,10 +10,12 @@ import 'package:simple_live_tv_app/modules/settings/settings_controller.dart';
 import 'package:simple_live_tv_app/services/bilibili_account_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
 import 'package:simple_live_tv_app/services/follow_user_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_tv_app/widgets/app_scaffold.dart';
 import 'package:simple_live_tv_app/widgets/button/highlight_button.dart';
 import 'package:simple_live_tv_app/widgets/button/highlight_list_tile.dart';
 import 'package:simple_live_tv_app/widgets/settings_item_widget.dart';
+import 'package:simple_live_tv_app/widgets/danmaku_dedup_settings.dart';
 
 class SettingsPage extends GetView<SettingsController> {
   const SettingsPage({super.key});
@@ -304,6 +306,8 @@ class SettingsPage extends GetView<SettingsController> {
           ),
         ),
         AppStyle.vGap24,
+        const DanmakuDedupSettings(),
+        AppStyle.vGap24,
         Obx(
           () => SettingsItemWidget(
             foucsNode: controller.danmakuSizeFoucsNode,
@@ -476,7 +480,26 @@ class SettingsPage extends GetView<SettingsController> {
           onTap: () {
             SmartDialog.showToast("Cookie 过长，请通过数据同步设置");
           },
-        )
+        ),
+        AppStyle.vGap24,
+        Obx(() {
+          final account = KuaishouAccountService.instance.authorization;
+          return HighlightListTile(
+            focusNode: controller.kuaishouFocusNode,
+            title: '快手账号',
+            subtitle: account.issue == null
+                ? '已同步，可使用搜索和弹幕'
+                : account.hasData
+                    ? '授权已失效，请重新同步'
+                    : '未登录，点击前往数据同步',
+            leading: Image.asset(
+              'assets/images/kuaishou.png',
+              width: 64.w,
+              height: 64.w,
+            ),
+            onTap: controller.kuaishouTap,
+          );
+        }),
       ],
     );
   }

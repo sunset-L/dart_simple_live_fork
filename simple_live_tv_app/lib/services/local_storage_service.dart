@@ -59,6 +59,9 @@ class LocalStorageService extends GetxService {
   /// 弹幕开启
   static const String kDanmuEnable = "DanmuEnable";
 
+  static const String kDanmuDedupEnabled = 'DanmuDedupEnabled';
+  static const String kDanmuDedupSeconds = 'DanmuDedupSeconds';
+
   /// 硬件解码
   static const String kHardwareDecode = "HardwareDecode";
 
@@ -119,6 +122,8 @@ class LocalStorageService extends GetxService {
   static const String kDouyinSearchAuthEnabled = "DouyinSearchAuthEnabled";
   static const String kDouyinDanmakuAuthEnabled = "DouyinDanmakuAuthEnabled";
 
+  static const String kKuaishouAccount = "KuaishouAccount";
+
   ///主题色
   static const String kStyleColor = "kStyleColor";
 
@@ -152,16 +157,24 @@ class LocalStorageService extends GetxService {
   T getValue<T>(dynamic key, T defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      if (key != kKuaishouAccount) {
+        Log.d("Get LocalStorage：$key\r\n$value");
+      }
       return value;
     } catch (e) {
-      Log.logPrint(e);
+      if (key == kKuaishouAccount) {
+        Log.w("读取快手账号失败");
+      } else {
+        Log.logPrint(e);
+      }
       return defaultValue;
     }
   }
 
   Future setValue<T>(dynamic key, T value) async {
-    Log.d("Set LocalStorage：$key\r\n$value");
+    if (key != kKuaishouAccount) {
+      Log.d("Set LocalStorage：$key\r\n$value");
+    }
     return await settingsBox.put(key, value);
   }
 

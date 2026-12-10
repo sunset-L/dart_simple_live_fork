@@ -22,6 +22,7 @@ import 'package:simple_live_tv_app/services/db_service.dart';
 import 'package:simple_live_tv_app/services/douyu_account_service.dart';
 import 'package:simple_live_tv_app/services/douyin_account_service.dart';
 import 'package:simple_live_tv_app/services/follow_user_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_tv_app/services/local_storage_service.dart';
 import 'package:simple_live_tv_app/services/sync_service.dart';
 
@@ -82,6 +83,7 @@ Future initServices() async {
   Get.put(DouyuAccountService());
   // 本地存储就绪后更新共享 Site，在 LAN 接收服务启动前安装三用途 provider。
   Get.put(DouyinAccountService());
+  Get.put(KuaishouAccountService());
 
   Get.put(SyncService());
 

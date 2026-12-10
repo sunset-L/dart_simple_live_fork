@@ -17,6 +17,7 @@ import 'package:simple_live_tv_app/models/db/history.dart';
 import 'package:simple_live_tv_app/modules/live_room/player/player_controller.dart';
 import 'package:simple_live_tv_app/services/db_service.dart';
 import 'package:simple_live_tv_app/services/follow_user_service.dart';
+import 'package:simple_live_tv_app/services/kuaishou_account_service.dart';
 
 class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   final Site pSite;
@@ -69,6 +70,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Timer? _douyinFallbackTimer;
   Future<void>? _douyinWebLinesRequest;
   int _playbackRevision = 0;
+  int? _kuaishouRecoveryRevision;
   int _douyinWebRequestRevision = 0;
   int? _douyinWebLineStart;
   bool _douyinWebLinesRequested = false;
@@ -91,6 +93,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   @override
   void onInit() {
+    WidgetsBinding.instance.addObserver(this);
     initTimer();
     if (site.liveSite is DouyinSite) {
       // media_kit 的 videoParams 是解码器报告的真实分辨率，不依赖清晰度名称或 URL。
@@ -129,16 +132,36 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void refreshRoom() {
-    //messages.clear();
-
     liveDanmaku.stop();
+    danmakuController?.clear();
 
     loadData();
   }
 
   /// 初始化弹幕接收事件
   void initDanmau() {
-    liveDanmaku.onMessage = onWSMessage;
+    final danmaku = liveDanmaku;
+    danmaku.onMessage = (message) {
+      if (!isClosed && identical(danmaku, liveDanmaku)) {
+        onWSMessage(message);
+      }
+    };
+    if (site.id == Constant.kKuaishou) {
+      danmaku.onClose = (message) {
+        if (isClosed ||
+            !identical(danmaku, liveDanmaku) ||
+            !showDanmakuState.value ||
+            message == KuaishouDanmaku.reconnectingMessage) {
+          return;
+        }
+        final needsSync =
+            KuaishouAccountService.instance.authorization.issue != null ||
+                message.contains('账号设置中重新登录');
+        SmartDialog.showToast(
+          needsSync ? KuaishouAccountService.syncHint : message,
+        );
+      };
+    }
   }
 
   /// 接收到WebSocket信息
@@ -200,7 +223,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
 
       initDanmau();
-      liveDanmaku.start(detail.value?.danmakuData);
+      if (site.id != Constant.kKuaishou || liveStatus.value) {
+        liveDanmaku.start(detail.value?.danmakuData);
+      }
     } catch (e) {
       SmartDialog.showToast(e.toString());
     } finally {
@@ -255,14 +280,83 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       SmartDialog.showToast("无法读取播放地址");
       return;
     }
-    playUrls.value = playUrl.urls;
+    //重置错误次数
+    mediaErrorRetryCount = 0;
+    _playFromUrls(playUrl);
+  }
+
+  void _playFromUrls(LivePlayUrl playUrl) {
+    playUrls.assignAll(playUrl.urls);
     playHeaders = playUrl.headers;
     currentLineIndex = 0;
     currentLineInfo.value = "线路${currentLineIndex + 1}";
-    //重置错误次数
-    mediaErrorRetryCount = 0;
     _notifyIfQualityDowngraded();
     setPlayer();
+  }
+
+  Future<bool> _recoverKuaishouPlayback(KuaishouSite liveSite) async {
+    final revision = _playbackRevision;
+    if (_kuaishouRecoveryRevision == revision) return true;
+    if (mediaErrorRetryCount >= 2 ||
+        currentQuality < 0 ||
+        currentQuality >= qualites.length) {
+      return false;
+    }
+
+    final previousQuality = qualites[currentQuality];
+    _kuaishouRecoveryRevision = revision;
+    try {
+      while (mediaErrorRetryCount < 2) {
+        if (mediaErrorRetryCount == 1) {
+          await Future.delayed(const Duration(seconds: 1));
+        }
+        if (isClosed || revision != _playbackRevision) return true;
+        mediaErrorRetryCount++;
+
+        try {
+          final fresh = await liveSite.getRoomDetail(roomId: roomId);
+          if (isClosed || revision != _playbackRevision) return true;
+          if (!fresh.status) {
+            liveStatus.value = false;
+            return true;
+          }
+
+          final qualities = await liveSite.getPlayQualites(detail: fresh);
+          if (isClosed || revision != _playbackRevision) return true;
+          if (qualities.isEmpty) continue;
+          var index = qualities.indexWhere(
+            (quality) => quality.quality == previousQuality.quality,
+          );
+          if (index < 0) {
+            index = qualities.indexWhere(
+              (quality) => quality.sort <= previousQuality.sort,
+            );
+          }
+          if (index < 0) index = qualities.length - 1;
+
+          final quality = qualities[index];
+          final urls =
+              await liveSite.getPlayUrls(detail: fresh, quality: quality);
+          if (isClosed || revision != _playbackRevision) return true;
+          if (urls.urls.isEmpty) continue;
+
+          detail.value = fresh;
+          qualites.assignAll(qualities);
+          currentQuality = index;
+          currentQualityInfo.value = quality.quality;
+          _playFromUrls(urls);
+          return true;
+        } catch (_) {
+          if (isClosed || revision != _playbackRevision) return true;
+          // 快手的播放地址来自房间详情，重试时仍重新取流。
+        }
+      }
+      return false;
+    } finally {
+      if (_kuaishouRecoveryRevision == revision) {
+        _kuaishouRecoveryRevision = null;
+      }
+    }
   }
 
   void _resetDouyinPlaybackFallback() {
@@ -548,7 +642,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final url = playUrls[currentLineIndex];
     player.open(Media(url, httpHeaders: playHeaders));
 
-    Log.d("播放链接\r\n：$url");
+    if (site.id != Constant.kKuaishou) {
+      Log.d("播放链接\r\n：$url");
+    }
   }
 
   @override
@@ -556,6 +652,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final pending = _pendingDouyinWebSwitch;
     if (pending != null) {
       await _restoreDouyinLine(pending, "网页线路连接失败，恢复原线路");
+      return;
+    }
+    final liveSite = site.liveSite;
+    if (liveSite is KuaishouSite && await _recoverKuaishouPlayback(liveSite)) {
       return;
     }
     if (mediaErrorRetryCount < 2) {
@@ -587,6 +687,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final pending = _pendingDouyinWebSwitch;
     if (pending != null) {
       await _restoreDouyinLine(pending, "网页线路连接失败，恢复原线路");
+      return;
+    }
+    final liveSite = site.liveSite;
+    if (liveSite is KuaishouSite && await _recoverKuaishouPlayback(liveSite)) {
       return;
     }
     if (mediaErrorRetryCount < 2) {
@@ -748,17 +852,20 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       Log.d("进入后台");
       //进入后台，关闭弹幕
       danmakuController?.clear();
+      danmakuController?.pause();
       isBackground = true;
     } else
     //返回前台
     if (state == AppLifecycleState.resumed) {
       Log.d("返回前台");
       isBackground = false;
+      danmakuController?.resume();
     }
   }
 
   @override
   void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
     _douyinVideoParamsSubscription?.cancel();
     _douyinPlayingSubscription?.cancel();
     _douyinBufferingSubscription?.cancel();
@@ -766,6 +873,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _clearPendingDouyinWebSwitch();
     liveDanmaku.stop();
 
+    danmakuController?.clear();
     danmakuController = null;
     super.onClose();
   }
