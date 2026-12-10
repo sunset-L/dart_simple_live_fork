@@ -357,7 +357,7 @@ function Run-Command([string]$Executable, [string[]]$Arguments, [string]$Label) 
     }
 }
 
-function Select-Port([string]$Configured, [int]$Default, [int[]]$Excluded) {
+function Select-Port([string]$Configured, [int]$Default, [int[]]$Excluded, [bool]$Lan = $false) {
     $preferred = $Default
     if ($Configured -and
         (-not [int]::TryParse($Configured, [ref]$preferred) -or $preferred -lt 1024 -or $preferred -gt 65535)) {
@@ -365,7 +365,8 @@ function Select-Port([string]$Configured, [int]$Default, [int[]]$Excluded) {
     }
     for ($port = $preferred; $port -le [Math]::Min(65535, $preferred + 100); $port++) {
         if ($Excluded -contains $port) { continue }
-        $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port)
+        $address = if ($Lan) { [Net.IPAddress]::Any } else { [Net.IPAddress]::Loopback }
+        $listener = New-Object Net.Sockets.TcpListener($address, $port)
         try {
             $listener.Start()
             if ($port -ne $preferred) { Write-Host "端口 $preferred 已占用，改用 $port。" }
@@ -374,6 +375,30 @@ function Select-Port([string]$Configured, [int]$Default, [int[]]$Excluded) {
         } finally { $listener.Stop() }
     }
     throw '未找到空闲端口，请设置 SIMPLE_LIVE_WEB_PORT 和 PORT 后重试'
+}
+
+function Show-LanAddresses([int]$Port) {
+    $virtual = 'virtual|vmware|vbox|hyper-v|vethernet|wsl|docker|vpn|wireguard|tailscale|zerotier|loopback|pseudo|tunnel|tap-windows|tun[0-9 ]'
+    $types = @('Ethernet', 'Wireless80211', 'GigabitEthernet', 'FastEthernetFx', 'FastEthernetT')
+    $candidates = foreach ($adapter in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($adapter.OperationalStatus -ne 'Up' -or $types -notcontains $adapter.NetworkInterfaceType.ToString() -or
+            ($adapter.Name + ' ' + $adapter.Description) -match $virtual) { continue }
+        $gateway = @($adapter.GetIPProperties().GatewayAddresses | Where-Object {
+            $_.Address.AddressFamily -eq 'InterNetwork' -and $_.Address.ToString() -ne '0.0.0.0'
+        }).Count -gt 0
+        foreach ($entry in $adapter.GetIPProperties().UnicastAddresses) {
+            if ($entry.Address.AddressFamily -ne 'InterNetwork' -or $entry.DuplicateAddressDetectionState -ne 'Preferred') { continue }
+            $bytes = $entry.Address.GetAddressBytes()
+            if ($bytes[0] -eq 10 -or ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+                ($bytes[0] -eq 192 -and $bytes[1] -eq 168)) {
+                $priority = $(if ($gateway) { 0 } else { 10 }) + $(if ($bytes[0] -eq 192) { 0 } else { 1 })
+                [pscustomobject]@{ address = $entry.Address.ToString(); name = $adapter.Name; priority = $priority }
+            }
+        }
+    }
+    foreach ($entry in @($candidates | Sort-Object priority,address)) {
+        Write-Host "局域网访问地址：http://$($entry.address):$Port （$($entry.name)）" -ForegroundColor Green
+    }
 }
 
 function Wait-Ready([Diagnostics.Process]$Process, [string]$Url, [bool]$Api) {
@@ -409,6 +434,7 @@ function Start-Services([hashtable]$Tools, [int]$WebPort, [int]$ApiPort) {
         $env:PATH = ($paths -join ';') + ';' + $env:PATH
         $env:PORT = "$ApiPort"
         $env:SIMPLE_LIVE_SERVE_STATIC = '0'
+        $env:SIMPLE_LIVE_LISTEN_LAN = '0'
         Write-Host ''
         Write-Host '正在启动 Dart API（使用预编译 QuickJS，不进行前端 build）...' -ForegroundColor Cyan
         $api = $services.Start(
@@ -417,7 +443,7 @@ function Start-Services([hashtable]$Tools, [int]$WebPort, [int]$ApiPort) {
         Wait-Ready $api "http://127.0.0.1:$ApiPort/api/health" $true
         Write-Host '正在启动 Vite 开发服务...' -ForegroundColor Cyan
         $arguments = (Quote-Argument (Join-Path $root 'node_modules\vite\bin\vite.js')) +
-            " --host 127.0.0.1 --port $WebPort --strictPort"
+            " --port $WebPort --strictPort"
         $web = $services.Start($Tools.node.path, $arguments, $root)
         Wait-Ready $web "http://127.0.0.1:$WebPort/" $false
         return @{ group = $services; api = $api; web = $web }
@@ -540,9 +566,10 @@ function Start-Portable {
         }
         $configuredPort = $env:SIMPLE_LIVE_WEB_PORT
         if (-not $configuredPort) { $configuredPort = $env:PORT }
-        $port = Select-Port $configuredPort 23236 @()
+        $port = Select-Port $configuredPort 23236 @() $true
         $env:PORT = "$port"
         $env:SIMPLE_LIVE_SERVE_STATIC = '1'
+        $env:SIMPLE_LIVE_LISTEN_LAN = '1'
         Initialize-ProcessGroup
         $services = New-Object SimpleLiveProcessGroup
         $api = $services.Start(
@@ -554,6 +581,7 @@ function Start-Portable {
         Wait-Ready $api "$url/" $false
         Write-Host ''
         Write-Host "网页访问地址：$url" -ForegroundColor Green
+        Show-LanAddresses $port
         Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
         Show-RunInstructions
         if (-not $NoBrowser) { Open-WebPage $url }
@@ -618,7 +646,7 @@ try {
         Write-Host '仅检查环境，未下载、安装、获取依赖或启动服务。'
         exit 0
     }
-    $webPort = Select-Port $env:SIMPLE_LIVE_WEB_PORT 23236 @()
+    $webPort = Select-Port $env:SIMPLE_LIVE_WEB_PORT 23236 @() $true
     $apiPort = Select-Port $env:PORT 23238 @($webPort)
     [Console]::WriteLine('使用现有环境直接启动，不下载或安装工具。')
     try {
@@ -676,6 +704,7 @@ try {
     }
     Write-Host ''
     Write-Host "网页访问地址：http://127.0.0.1:$webPort" -ForegroundColor Green
+    Show-LanAddresses $webPort
     Write-Host "API 地址：http://127.0.0.1:$apiPort （不是网页入口）"
     Write-Host "本机数据目录：$(if ($env:SIMPLE_LIVE_DATA_DIR) { $env:SIMPLE_LIVE_DATA_DIR } else { Join-Path $env:APPDATA 'simple-live-web' })"
     Show-RunInstructions

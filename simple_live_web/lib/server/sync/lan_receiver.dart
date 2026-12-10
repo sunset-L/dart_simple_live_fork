@@ -7,6 +7,7 @@ import 'package:simple_live_core/simple_live_core.dart';
 import '../accounts/account_service.dart';
 import '../accounts/douyin_authorization.dart';
 import '../library/library_service.dart';
+import '../lan_addresses.dart';
 import 'douyin_account_sync_store.dart';
 
 class LanSyncReceiver {
@@ -44,16 +45,31 @@ class LanSyncReceiver {
       await _stop();
       return {'status': false};
     }
+    List<String> addresses;
+    try {
+      addresses = await localLanAddresses();
+    } catch (_) {
+      await _stop();
+      rethrow;
+    }
+    if (addresses.isEmpty) {
+      await _stop();
+      throw const FormatException('未检测到可用的物理局域网 IPv4 地址，请连接有线网络或 Wi-Fi 后重试');
+    }
     return {
       'status': true,
       'port': server.port,
-      'addresses': await _localAddresses(),
+      'addresses': addresses,
       'expiresAt': expiresAt.millisecondsSinceEpoch,
     };
   }
 
   Future<Map<String, dynamic>> _start() async {
     await _stop();
+    final addresses = await localLanAddresses();
+    if (addresses.isEmpty) {
+      throw const FormatException('未检测到可用的物理局域网 IPv4 地址，请连接有线网络或 Wi-Fi 后重试');
+    }
     HttpServer? server;
     for (var port = 23239; port <= 23248; port++) {
       try {
@@ -73,11 +89,6 @@ class LanSyncReceiver {
       if (identical(_server, server)) unawaited(_stop());
     });
     unawaited(_serve(server));
-    final addresses = await _localAddresses();
-    if (addresses.isEmpty) {
-      await _stop();
-      throw const FormatException('未检测到局域网 IPv4 地址，请连接网络后重试');
-    }
 
     return {
       'status': true,
@@ -94,27 +105,6 @@ class LanSyncReceiver {
     final server = _server;
     _server = null;
     await server?.close(force: true);
-  }
-
-  Future<List<String>> _localAddresses() async {
-    final result = <String>{};
-    for (final interface in await NetworkInterface.list()) {
-      for (final address in interface.addresses) {
-        if (_isPrivateV4(address) && !address.isLoopback) {
-          result.add(address.address);
-        }
-      }
-    }
-    return result.toList()..sort();
-  }
-
-  bool _isPrivateV4(InternetAddress address) {
-    if (address.type != InternetAddressType.IPv4) return false;
-    if (address.isLoopback) return true;
-    final bytes = address.rawAddress;
-    return bytes[0] == 10 ||
-        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-        (bytes[0] == 192 && bytes[1] == 168);
   }
 
   Future<void> _serve(HttpServer server) async {
@@ -134,7 +124,7 @@ class LanSyncReceiver {
         throw const _ReceiverError(HttpStatus.gone, '接收服务已关闭');
       }
       final remote = request.connectionInfo?.remoteAddress;
-      if (remote == null || !_isPrivateV4(remote)) {
+      if (remote == null || (!remote.isLoopback && !isPrivateIPv4(remote))) {
         throw const _ReceiverError(HttpStatus.forbidden, '仅允许局域网连接');
       }
       if (request.method == 'GET' && request.uri.path == '/info') {
@@ -143,7 +133,7 @@ class LanSyncReceiver {
           'type': 'web',
           'name': 'Simple Live Web',
           'version': '1',
-          'address': (await _localAddresses()).join(';'),
+          'address': (await localLanAddresses()).join(';'),
           'port': server.port,
           'supportsDouyinAccount': true,
           'supportsKuaishouAccount': true,

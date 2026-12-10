@@ -8,6 +8,7 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'accounts/account_service.dart';
 import 'danmaku/danmaku_service.dart';
 import 'library/library_service.dart';
+import 'lan_addresses.dart';
 import 'playback/playback_service.dart';
 import 'routes/catalog_routes.dart';
 import 'routes/douyin_search_sessions.dart';
@@ -37,6 +38,53 @@ final preferences = PreferencesService();
 final liveStatuses = LiveStatusRoutes(sites);
 final lanSyncReceiver = LanSyncReceiver(library, accounts);
 final serverInstance = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+Set<String> _localHosts = {'127.0.0.1', 'localhost'};
+DateTime? _hostsUpdated;
+
+Future<bool> _allowsRequest(HttpRequest request) async {
+  final peer = request.connectionInfo?.remoteAddress;
+  if (peer == null || (!peer.isLoopback && !isPrivateIPv4(peer))) {
+    return false;
+  }
+  final now = DateTime.now();
+  // Refresh on demand so DHCP changes do not require a periodic timer.
+  if (_hostsUpdated == null ||
+      now.difference(_hostsUpdated!) > const Duration(seconds: 15)) {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+    );
+    _localHosts = {
+      '127.0.0.1',
+      'localhost',
+      for (final interface in interfaces)
+        for (final address in interface.addresses)
+          if (isPrivateIPv4(address)) address.address,
+    };
+    _hostsUpdated = now;
+  }
+  final host = request.headers.value('host');
+  if (host == null) return false;
+  final target = Uri.tryParse('http://$host');
+  if (target == null ||
+      !_localHosts.contains(target.host) ||
+      target.userInfo.isNotEmpty ||
+      target.path.isNotEmpty ||
+      target.hasQuery ||
+      target.hasFragment) {
+    return false;
+  }
+  final origin = request.headers.value('origin');
+  if (origin == null) return true;
+  final source = Uri.tryParse(origin);
+  return source != null &&
+      source.scheme == 'http' &&
+      source.userInfo.isEmpty &&
+      source.path.isEmpty &&
+      !source.hasQuery &&
+      !source.hasFragment &&
+      source.host == target.host &&
+      source.port == target.port;
+}
 
 Future<void> main() async {
   CoreLog.enableLog = false;
@@ -57,7 +105,12 @@ Future<void> main() async {
   } catch (_) {
     stderr.writeln('账号数据读取失败，请在账号管理中检查本地数据文件');
   }
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+  final server = await HttpServer.bind(
+    Platform.environment['SIMPLE_LIVE_LISTEN_LAN'] == '1'
+        ? InternetAddress.anyIPv4
+        : InternetAddress.loopbackIPv4,
+    port,
+  );
   stdout.writeln('Simple Live Web: http://127.0.0.1:${server.port}');
   await for (final request in server) {
     unawaited(handle(request));
@@ -71,19 +124,12 @@ Future<void> handle(HttpRequest request) async {
   response.headers.set('Referrer-Policy', 'no-referrer');
   response.headers.set('Cache-Control', 'no-store');
   try {
-    // Loopback binding alone does not prevent DNS rebinding or cross-site writes.
-    final host = request.headers.value('host')?.split(':').first;
-    if (host != '127.0.0.1' && host != 'localhost') {
-      throw const HttpException('不允许的访问来源');
-    }
-    final origin = request.headers.value('origin');
-    if (origin != null) {
-      final uri = Uri.tryParse(origin);
-      if (uri == null ||
-          !['127.0.0.1', 'localhost'].contains(uri.host) ||
-          uri.scheme != 'http') {
-        throw const HttpException('不允许跨站访问本地服务');
-      }
+    // Proxies preserve the browser's Host and Origin, including its entry port.
+    if (!await _allowsRequest(request)) {
+      response.statusCode = HttpStatus.forbidden;
+      response.headers.contentType = ContentType.json;
+      response.write(jsonEncode({'error': '仅允许本机或局域网同源访问'}));
+      return;
     }
     if (!request.uri.path.startsWith('/api/')) {
       if (request.uri.path == '/ws/activity') {

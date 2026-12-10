@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import '../network.dart';
+import '../lan_addresses.dart';
 import '../accounts/account_service.dart';
 import 'lan_receiver.dart';
 
@@ -130,11 +131,7 @@ Future<Object> device(
   if (address == null || address.type != InternetAddressType.IPv4) {
     throw const FormatException('请输入设备的 IPv4 地址');
   }
-  final octets = address.rawAddress;
-  if (!(octets[0] == 10 ||
-      octets[0] == 127 ||
-      (octets[0] == 192 && octets[1] == 168) ||
-      (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31))) {
+  if (!address.isLoopback && !isPrivateIPv4(address)) {
     throw const FormatException('仅支持本机或局域网设备');
   }
   final kind = body['kind'];

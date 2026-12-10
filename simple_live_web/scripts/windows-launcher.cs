@@ -7,6 +7,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Pipes;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Reflection;
@@ -193,6 +194,9 @@ internal sealed class LauncherWindow : Form
     private Button openButton;
     private Label status;
     private Label address;
+    private ComboBox lanAddresses;
+    private Button copyLanButton;
+    private Button openLanButton;
     private string statusText = "正在启动";
     private Color statusColor = Color.FromArgb(50, 132, 217);
     private readonly ConcurrentQueue<string> pending = new ConcurrentQueue<string>();
@@ -247,6 +251,7 @@ internal sealed class LauncherWindow : Form
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += delegate { ShowOutput(); };
         FormClosing += OnWindowClosing;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         KeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.Control && e.KeyCode == Keys.C &&
                     (output == null || !output.Focused || output.SelectionLength == 0))
@@ -277,6 +282,9 @@ internal sealed class LauncherWindow : Form
         openButton = new Button();
         status = new Label();
         address = new Label();
+        lanAddresses = new ComboBox();
+        copyLanButton = new Button();
+        openLanButton = new Button();
         logTimeFont = OwnPanelFont(new Font("Consolas", 9F));
         logLevelFont = OwnPanelFont(new Font("Microsoft YaHei UI", 9F, FontStyle.Bold));
         Font = OwnPanelFont(new Font("Microsoft YaHei UI", 9F));
@@ -294,7 +302,7 @@ internal sealed class LauncherWindow : Form
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 108));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -330,13 +338,16 @@ internal sealed class LauncherWindow : Form
             Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(16, 10, 10, 10)
         };
         var connection = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2,
             BackColor = Color.White, Margin = Padding.Empty, Padding = Padding.Empty
         };
+        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68));
         connection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+        connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
         // Explicit row sizing keeps centered text and buttons within the card at high DPI.
-        connection.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        connection.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        connection.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         address.Text = "等待服务就绪后显示访问地址";
         address.Dock = DockStyle.Fill;
         address.TextAlign = ContentAlignment.MiddleLeft;
@@ -346,11 +357,33 @@ internal sealed class LauncherWindow : Form
         address.AccessibleName = "服务访问地址";
         StyleButton(openButton, "打开网页", true);
         openButton.Dock = DockStyle.Fill;
-        openButton.Margin = Padding.Empty;
+        openButton.Margin = new Padding(6, 3, 0, 3);
         openButton.Enabled = false;
         openButton.Click += delegate { OpenPage(); };
         connection.Controls.Add(address, 0, 0);
-        connection.Controls.Add(openButton, 1, 0);
+        connection.SetColumnSpan(address, 3);
+        connection.Controls.Add(openButton, 3, 0);
+        connection.Controls.Add(new Label {
+            Text = "局域网", Dock = DockStyle.Fill, Margin = Padding.Empty,
+            TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(123, 132, 145)
+        }, 0, 1);
+        lanAddresses.Dock = DockStyle.None;
+        lanAddresses.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        lanAddresses.Margin = new Padding(0, 3, 0, 3);
+        lanAddresses.DropDownStyle = ComboBoxStyle.DropDownList;
+        lanAddresses.DropDownWidth = 440;
+        lanAddresses.AccessibleName = "局域网访问地址";
+        connection.Controls.Add(lanAddresses, 1, 1);
+        StyleButton(copyLanButton, "复制地址", false);
+        copyLanButton.Dock = DockStyle.Fill;
+        copyLanButton.Margin = new Padding(6, 3, 0, 3);
+        copyLanButton.Click += delegate { CopyLanAddress(); };
+        connection.Controls.Add(copyLanButton, 2, 1);
+        StyleButton(openLanButton, "打开", false);
+        openLanButton.Dock = DockStyle.Fill;
+        openLanButton.Margin = new Padding(6, 3, 0, 3);
+        openLanButton.Click += delegate { OpenPage(lanAddresses.SelectedItem as string); };
+        connection.Controls.Add(openLanButton, 3, 1);
         connectionCard.Controls.Add(connection);
         layout.Controls.Add(connectionCard, 0, 1);
 
@@ -596,6 +629,9 @@ internal sealed class LauncherWindow : Form
         openButton = null;
         status = null;
         address = null;
+        lanAddresses = null;
+        copyLanButton = null;
+        openLanButton = null;
         logTimeFont = null;
         logLevelFont = null;
         logCount = 0;
@@ -825,8 +861,96 @@ internal sealed class LauncherWindow : Form
         openItem.Enabled = webUrl != null && !ended;
         if (openButton == null) return;
         openButton.Enabled = openItem.Enabled;
-        address.Text = webUrl == null ? "等待服务就绪后显示访问地址" : "访问地址  ·  " + webUrl;
+        address.Text = webUrl == null ? "等待服务就绪后显示访问地址" : "本机访问  ·  " + webUrl;
         address.ForeColor = webUrl == null ? Color.FromArgb(123, 132, 145) : ForeColor;
+        string selected = lanAddresses.SelectedItem as string;
+        var urls = new List<string>();
+        string unavailable = ended ? "服务已停止" : "等待服务就绪后显示局域网地址";
+        if (openItem.Enabled) {
+            try {
+                urls = FindLanUrls(new Uri(webUrl));
+                unavailable = "未检测到局域网地址，请连接 Wi-Fi 或网线";
+            } catch (NetworkInformationException) {
+                unavailable = "无法读取局域网地址，请检查网络连接";
+            }
+        }
+        lanAddresses.BeginUpdate();
+        try {
+            lanAddresses.Items.Clear();
+            if (urls.Count == 0) {
+                lanAddresses.Items.Add(unavailable);
+                lanAddresses.SelectedIndex = 0;
+            } else {
+                foreach (string url in urls) lanAddresses.Items.Add(url);
+                lanAddresses.SelectedIndex = Math.Max(0, urls.IndexOf(selected));
+            }
+        } finally { lanAddresses.EndUpdate(); }
+        lanAddresses.Enabled = urls.Count > 0;
+        copyLanButton.Enabled = lanAddresses.Enabled;
+        openLanButton.Enabled = lanAddresses.Enabled;
+        lanAddresses.AccessibleDescription = urls.Count == 0 ? unavailable :
+            "同一局域网内的设备可使用此地址访问；多网卡时可切换地址";
+    }
+
+    private static List<string> FindLanUrls(Uri localUrl)
+    {
+        var candidates = new List<KeyValuePair<int, string>>();
+        foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces()) {
+            if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+            NetworkInterfaceType type = adapter.NetworkInterfaceType;
+            if (type != NetworkInterfaceType.Ethernet && type != NetworkInterfaceType.Wireless80211 &&
+                    type != NetworkInterfaceType.GigabitEthernet && type != NetworkInterfaceType.FastEthernetFx &&
+                    type != NetworkInterfaceType.FastEthernetT) continue;
+            if (Regex.IsMatch(adapter.Name + " " + adapter.Description,
+                    @"virtual|vmware|vbox|hyper-v|vethernet|wsl|docker|vpn|wireguard|tailscale|zerotier|loopback|pseudo|tunnel|tap-windows|tun[0-9 ]",
+                    RegexOptions.IgnoreCase)) continue;
+            try {
+                IPInterfaceProperties properties = adapter.GetIPProperties();
+                bool gateway = false;
+                foreach (GatewayIPAddressInformation item in properties.GatewayAddresses) {
+                    if (item.Address.AddressFamily == AddressFamily.InterNetwork &&
+                            !item.Address.Equals(IPAddress.Any)) gateway = true;
+                }
+                foreach (UnicastIPAddressInformation item in properties.UnicastAddresses) {
+                    if (item.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    byte[] bytes = item.Address.GetAddressBytes();
+                    bool privateAddress = bytes[0] == 10 ||
+                        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                        (bytes[0] == 192 && bytes[1] == 168);
+                    if (!privateAddress || item.DuplicateAddressDetectionState != DuplicateAddressDetectionState.Preferred)
+                        continue;
+                    var url = new UriBuilder(localUrl) { Host = item.Address.ToString() };
+                    // Default-gateway interfaces take priority over disconnected local segments.
+                    int priority = (gateway ? 0 : 10) + (bytes[0] == 192 ? 0 : 1);
+                    candidates.Add(new KeyValuePair<int, string>(priority, url.Uri.AbsoluteUri));
+                }
+            } catch (NetworkInformationException) { }
+        }
+        candidates.Sort(delegate(KeyValuePair<int, string> left, KeyValuePair<int, string> right) {
+            int priority = left.Key.CompareTo(right.Key);
+            return priority != 0 ? priority : String.CompareOrdinal(left.Value, right.Value);
+        });
+        var result = new List<string>();
+        foreach (var candidate in candidates)
+            if (!result.Contains(candidate.Value)) result.Add(candidate.Value);
+        return result;
+    }
+
+    private void OnNetworkAddressChanged(object sender, EventArgs e)
+    {
+        PostToUi(UpdateConnection);
+    }
+
+    private void CopyLanAddress()
+    {
+        if (lanAddresses == null || !lanAddresses.Enabled) return;
+        string url = lanAddresses.SelectedItem as string;
+        if (String.IsNullOrEmpty(url)) return;
+        try { Clipboard.SetText(url); }
+        catch (ExternalException) {
+            MessageBox.Show(this, "剪贴板正被占用，请稍后重试。", "复制地址",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void ServerExited()
@@ -875,10 +999,16 @@ internal sealed class LauncherWindow : Form
     private void OpenPage()
     {
         if (webUrl == null) { ShowOutput(); return; }
-        try { Process.Start(new ProcessStartInfo(webUrl) { UseShellExecute = true }); }
+        OpenPage(webUrl);
+    }
+
+    private void OpenPage(string url)
+    {
+        if (String.IsNullOrEmpty(url) || ended) return;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception error) {
             ShowOutput();
-            MessageBox.Show(this, "无法打开浏览器，请手动访问：" + webUrl + "\r\n" + error.Message,
+            MessageBox.Show(this, "无法打开浏览器，请手动访问：" + url + "\r\n" + error.Message,
                 "Simple Live Web", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
@@ -901,6 +1031,7 @@ internal sealed class LauncherWindow : Form
         if (stopping || disposed || IsDisposed || Disposing) return;
         bool wasBackground = !captureOutput;
         EnsurePanel();
+        UpdateConnection();
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
@@ -1054,6 +1185,7 @@ internal sealed class LauncherWindow : Form
         if (disposing && !disposed)
         {
             disposed = true;
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             captureOutput = false;
             StopServer();
             tray.Dispose();

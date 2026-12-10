@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-// Keeps the public loopback address alive while the Dart backend is asleep.
+// Keeps local and LAN entry addresses alive while the Dart backend is asleep.
 internal sealed class WindowsPortableHost : IDisposable
 {
     private const int IdleMilliseconds = 60000;
@@ -69,7 +70,7 @@ internal sealed class WindowsPortableHost : IDisposable
                 (!Int32.TryParse(configured, out preferred) || preferred < 1024 || preferred > 65535))
             throw new InvalidOperationException("端口必须是 1024 至 65535 之间的整数");
         for (int port = preferred; port <= Math.Min(65535, preferred + 100); port++) {
-            var candidate = new TcpListener(IPAddress.Loopback, port);
+            var candidate = new TcpListener(IPAddress.Any, port);
             candidate.ExclusiveAddressUse = true;
             try { candidate.Start(64); listener = candidate; break; }
             catch (SocketException) { candidate.Stop(); }
@@ -102,6 +103,7 @@ internal sealed class WindowsPortableHost : IDisposable
                 };
                 info.EnvironmentVariables["PORT"] = "0";
                 info.EnvironmentVariables["SIMPLE_LIVE_SERVE_STATIC"] = "1";
+                info.EnvironmentVariables["SIMPLE_LIVE_LISTEN_LAN"] = "0";
                 info.EnvironmentVariables["NO_COLOR"] = "1";
                 info.EnvironmentVariables.Remove("FORCE_COLOR");
                 current.Process = current.Group.StartRedirected(info, out stdout, out stderr);
@@ -169,6 +171,54 @@ internal sealed class WindowsPortableHost : IDisposable
         internal int BodyCount;
     }
 
+    private static bool IsPrivateIPv4(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+        byte[] bytes = address.GetAddressBytes();
+        return bytes[0] == 10 || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+            (bytes[0] == 192 && bytes[1] == 168);
+    }
+
+    private static bool IsLocalHost(string host)
+    {
+        if (host == "127.0.0.1" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces()) {
+            if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+            foreach (UnicastIPAddressInformation entry in adapter.GetIPProperties().UnicastAddresses)
+                if (IsPrivateIPv4(entry.Address) && entry.Address.ToString() == host) return true;
+        }
+        return false;
+    }
+
+    private static void ValidateRequest(TcpClient client, string[] lines)
+    {
+        string host = null, origin = null;
+        foreach (string line in lines) {
+            if (line.StartsWith("Host:", StringComparison.OrdinalIgnoreCase)) {
+                if (host != null) throw new UnauthorizedAccessException();
+                host = line.Substring(5).Trim();
+            }
+            if (line.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) {
+                if (origin != null) throw new UnauthorizedAccessException();
+                origin = line.Substring(7).Trim();
+            }
+        }
+        Uri target;
+        if (String.IsNullOrEmpty(host) || !Uri.TryCreate("http://" + host, UriKind.Absolute, out target) ||
+                !IsLocalHost(target.Host) || target.UserInfo.Length != 0 || target.AbsolutePath != "/" ||
+                target.Query.Length != 0 || target.Fragment.Length != 0 ||
+                target.Port != ((IPEndPoint)client.Client.LocalEndPoint).Port)
+            throw new UnauthorizedAccessException();
+        if (origin == null) return;
+        Uri source;
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out source) || source.Scheme != "http" ||
+                source.UserInfo.Length != 0 || source.AbsolutePath != "/" ||
+                source.Query.Length != 0 || source.Fragment.Length != 0 ||
+                !source.Host.Equals(target.Host, StringComparison.OrdinalIgnoreCase) || source.Port != target.Port)
+            throw new UnauthorizedAccessException();
+    }
+
     private async Task<RequestPacket> ReadRequest(TcpClient client)
     {
         byte[] buffer = new byte[32768];
@@ -195,7 +245,8 @@ internal sealed class WindowsPortableHost : IDisposable
         string[] request = lines[0].Split(' ');
         if (request.Length != 3 || !request[1].StartsWith("/", StringComparison.Ordinal) ||
                 (request[2] != "HTTP/1.1" && request[2] != "HTTP/1.0"))
-            throw new InvalidDataException("无效的本机 HTTP 请求");
+            throw new InvalidDataException("无效的 HTTP 请求");
+        ValidateRequest(client, lines);
         bool websocket = false;
         foreach (string line in lines)
             if (line.StartsWith("Upgrade:", StringComparison.OrdinalIgnoreCase) &&
@@ -220,6 +271,9 @@ internal sealed class WindowsPortableHost : IDisposable
         Exception failure = null;
         bool counted = false, forwarding = false;
         try {
+            var peer = ((IPEndPoint)client.Client.RemoteEndPoint).Address;
+            if (!IPAddress.IsLoopback(peer) && !IsPrivateIPv4(peer))
+                throw new UnauthorizedAccessException();
             client.NoDelay = true;
             RequestPacket packet = await ReadRequest(client).ConfigureAwait(false);
             if (packet != null) {
@@ -261,11 +315,13 @@ internal sealed class WindowsPortableHost : IDisposable
         // Keep awaits outside catch/finally for the system C# 5 compiler.
         if (failure != null && !disposed) {
             if (!(failure is IOException) && !(failure is SocketException) &&
-                    !(failure is ObjectDisposedException) && !(failure is OperationCanceledException))
-                log("本机请求未完成：" + failure.Message);
+                    !(failure is ObjectDisposedException) && !(failure is OperationCanceledException) &&
+                    !(failure is UnauthorizedAccessException))
+                log("请求未完成：" + failure.Message);
             if (!forwarding) {
                 try {
-                    byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    string status = failure is UnauthorizedAccessException ? "403 Forbidden" : "503 Service Unavailable";
+                    byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     await client.GetStream().WriteAsync(response, 0, response.Length, shutdown.Token).ConfigureAwait(false);
                 } catch (Exception) { }
             }

@@ -115,11 +115,15 @@ set "PORT=23238"
 npm run dev -- --port 23236 --strictPort
 ```
 
-打开 `http://127.0.0.1:23236`；`/api` 和 `/ws` 转发到本机 Dart 服务。PowerShell 中设置环境变量使用 `$env:PORT='23238'`，其他系统按对应 shell 设置即可。Vite 不指定前端端口时默认 5173，手动服务不指定 `PORT` 时 API 默认 23236。手动模式由各终端独立负责进程，不等同于 BAT 的整组清理；Windows 推荐用 `start.bat`。
+打开 `http://127.0.0.1:23236`；同一局域网设备可使用本机实际私网 IPv4 地址与同一网页端口访问，例如 `http://192.168.1.8:23236`。`/api` 和 `/ws` 转发到本机 Dart 服务。PowerShell 中设置环境变量使用 `$env:PORT='23238'`，其他系统按对应 shell 设置即可。Vite 不指定前端端口时默认 5173，手动服务不指定 `PORT` 时 API 默认 23236。手动模式由各终端独立负责进程，不等同于 BAT 的整组清理；Windows 推荐用 `start.bat`。
 
 开发时前端修改默认由 Vite 热更新，不执行 `npm run build`；Dart 后端或服务配置改动只有在确实需要重新加载时才重启对应服务。Dart 服务默认只提供 API，不会因为目录里残留 `dist` 就提供旧网页。
 
-`scripts/serve.mjs` 优先使用 `DART_EXECUTABLE` 指定的 Dart 可执行文件，其次使用仓库 `.task-cache/fvm/versions/3.47.1` 内的 SDK，最后查找 PATH 中的 `dart`。`PORT` 可修改监听端口。服务仅绑定本机 IPv4，不应直接部署到公网或解除来源校验。
+`scripts/serve.mjs` 优先使用 `DART_EXECUTABLE` 指定的 Dart 可执行文件，其次使用仓库 `.task-cache/fvm/versions/3.47.1` 内的 SDK，最后查找 PATH 中的 `dart`。`PORT` 可修改监听端口。开发版通过 Vite 网页入口开放局域网，Dart API 保持本机监听；便携版 GUI 通过轻量入口转发到本机后端，`-NoTray` 排障模式则直接由 Dart 提供网页与 API。
+
+启动器面板显示本机地址和实际局域网地址，纯命令行模式也会输出局域网地址。仅接受回环或 RFC1918 私网 IPv4 客户端；Host 须为本机回环地址或实际私网网卡地址，带 Origin 的 HTTP/WebSocket 请求须与访问的网页完全同源（含端口）。保留来源校验，不用于公网部署。局域网设备共用运行电脑上的关注、设置和账号数据，请只在可信局域网运行。程序不自动修改防火墙；若本机可访问、其他设备仍无法连接，检查系统防火墙是否允许实际网页端口及路由器是否隔离客户端。
+
+局域网同步的接收地址与启动器一样排除 VMware、Hyper-V、Docker、VPN 等虚拟网卡，仅显示可用的物理网卡私网 IPv4，优先具有默认网关的地址。Windows 后端按需调用系统自带 PowerShell/.NET 读取网卡类型与描述，结果短时缓存，无后台轮询；与当前实际地址核对后展示。没有可用地址时提示连接有线网络或 Wi-Fi，不回退展示虚拟地址。
 
 若更改 API 端口，为两个终端设置相同的 `PORT` 环境变量。前端开发端口可用 `npm run dev -- --port 23237` 指定；升级旧版时可先复用原网页端口，以便自动迁移该地址下的旧浏览器数据。
 
