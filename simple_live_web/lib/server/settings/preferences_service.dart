@@ -116,6 +116,7 @@ Map<String, dynamic> _validateWebdav(Map<String, dynamic> value) {
 }
 
 Map<String, dynamic> _validatePlayer(Map<String, dynamic> value) {
+  const switches = {'enabled', 'fortune', 'antiOverlap', 'mergeDuplicates'};
   const limits = {
     'opacity': (0.1, 1.0),
     'size': (8.0, 48.0),
@@ -126,9 +127,10 @@ Map<String, dynamic> _validatePlayer(Map<String, dynamic> value) {
     'topMargin': (0.0, 48.0),
     'verticalGap': (0.0, 40.0),
     'horizontalGap': (0.0, 100.0),
+    'mergeWindowSeconds': (1.0, 10.0),
   };
   for (final entry in value.entries) {
-    if (['enabled', 'fortune', 'antiOverlap'].contains(entry.key)) {
+    if (switches.contains(entry.key)) {
       if (entry.value is bool) continue;
     } else {
       final limit = limits[entry.key];

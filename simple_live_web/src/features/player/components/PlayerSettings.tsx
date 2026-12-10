@@ -32,6 +32,16 @@ export const danmakuFields = [
     unit: "px",
   },
 ] as const;
+
+const mergeWindowField = {
+  key: "mergeWindowSeconds",
+  label: "合并时间",
+  min: 1,
+  max: 10,
+  step: 1,
+  unit: "秒",
+} as const;
+
 export function PlayerSettings({
   value,
   onChange,
@@ -39,6 +49,10 @@ export function PlayerSettings({
   value: Settings;
   onChange: (patch: Partial<Settings>) => void;
 }) {
+  const fields = value.mergeDuplicates
+    ? [mergeWindowField, ...danmakuFields]
+    : danmakuFields;
+
   return (
     <section className="player-settings settings-grid">
       <h3>弹幕设置</h3>
@@ -66,7 +80,15 @@ export function PlayerSettings({
           onChange={(fortune) => onChange({ fortune })}
         />
       </div>
-      {danmakuFields.map(({ key, label, min, max, step, unit }) => (
+      <div className="danmaku-setting-row">
+        <span>合并重复弹幕</span>
+        <Switch
+          aria-label="合并重复弹幕"
+          checked={value.mergeDuplicates}
+          onChange={(mergeDuplicates) => onChange({ mergeDuplicates })}
+        />
+      </div>
+      {fields.map(({ key, label, min, max, step, unit }) => (
         <div className="danmaku-slider-row" key={key}>
           <span>
             {label} ·{" "}

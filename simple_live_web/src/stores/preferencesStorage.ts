@@ -22,6 +22,8 @@ export const playerDefaults = {
   horizontalGap: 16,
   fortune: false,
   antiOverlap: true,
+  mergeDuplicates: false,
+  mergeWindowSeconds: 3,
 };
 export type PlayerSettings = typeof playerDefaults;
 interface WebdavSettings {

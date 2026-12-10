@@ -255,6 +255,13 @@ html:has(.playback-page)::-webkit-scrollbar-thumb,
   height: 1em;
   vertical-align: -0.125em;
 }
+.stage-danmaku .danmaku-repeat-count {
+  display: inline-block;
+  margin-inline-start: 0.2em;
+  transform-origin: left center;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
 .art-video-player.art-fullscreen-web {
   --art-control-height: 46px;
   --art-control-icon-scale: 1.1;

@@ -2,22 +2,42 @@ import type Artplayer from "artplayer";
 import type { DanmakuMessage } from "../../types/playback";
 import type { PlayerSettings } from "../../stores/playerSettings";
 import { normalizeDanmakuColor } from "../danmaku/color";
-import { appendMessage, parseMessage } from "../danmaku/emotes";
+import { appendMessage, parseMessage, type MessagePart } from "../danmaku/emotes";
+
+const lineHeight = 1.125;
+const countScale = 1.28;
+const countPulseMs = 280;
 
 interface Box {
   width: number;
   height: number;
 }
 
+interface MessageBox extends Box {
+  lastLineWidth: number;
+}
+
+interface DanmakuBox extends Box {
+  verticalGap: number;
+  countRight: number;
+  contentRight: number;
+}
+
 interface QueuedDanmaku {
   message: DanmakuMessage;
   progress: number;
+  parts?: MessagePart[];
+  repeat?: { key: string; expiresAt: number; count: number; pulse: boolean };
+  active?: ActiveDanmaku;
 }
 
-interface ActiveDanmaku extends Box {
-  message: DanmakuMessage;
+interface ActiveDanmaku extends DanmakuBox {
+  queued: QueuedDanmaku;
   element: HTMLDivElement;
   animation?: Animation;
+  countElement?: HTMLSpanElement;
+  countAnimation?: Animation;
+  countStartsAt?: number;
   top: number;
   startX: number;
   startedAt: number;
@@ -41,7 +61,9 @@ export function createLiveDanmakuRenderer(
   const fontFamily = 'SimHei, "Microsoft JhengHei", Arial, Helvetica, sans-serif';
   const video = art.video;
   const context = document.createElement("canvas").getContext("2d");
-  const measurements = new Map<string, Box>();
+  const measurements = new Map<string, MessageBox>();
+  const countMeasurements = new Map<string, { width: number; pulseWidth: number }>();
+  const repeatGroups = new Map<string, QueuedDanmaku>();
   const active = new Set<ActiveDanmaku>();
   let pending: QueuedDanmaku[] = [];
   let pendingIndex = 0;
@@ -87,7 +109,7 @@ export function createLiveDanmakuRenderer(
     layer.style.fontFamily = fontFamily;
     layer.style.fontSize = `${fontSize}px`;
     layer.style.fontWeight = String(settings.weight * 100);
-    layer.style.lineHeight = "1.125";
+    layer.style.lineHeight = String(lineHeight);
     layer.style.opacity = "1";
     for (const item of active) item.element.style.opacity = String(settings.opacity);
     layer.style.visibility = settings.enabled ? "visible" : "hidden";
@@ -101,16 +123,34 @@ export function createLiveDanmakuRenderer(
     if (context)
       context.font = `${settings.weight * 100} ${fontSize}px ${fontFamily}`;
     measurements.clear();
+    countMeasurements.clear();
   }
 
-  function measure(message: DanmakuMessage): Box {
+  function messageParts(queued: QueuedDanmaku) {
+    const { message } = queued;
+    return queued.parts ??= parseMessage(message.siteId, message.message);
+  }
+
+  function measurementProbe() {
+    if (!probe) {
+      probe = document.createElement("div");
+      probe.style.visibility = "hidden";
+      probe.style.willChange = "auto";
+      layer.append(probe);
+    }
+    return probe;
+  }
+
+  function measureMessage(queued: QueuedDanmaku): MessageBox {
+    const { message } = queued;
     const key = JSON.stringify([message.siteId, message.message]);
     const cached = measurements.get(key);
     if (cached) return cached;
     const text = message.message;
-    const parts = parseMessage(message.siteId, text);
+    const parts = messageParts(queued);
     const lines = text.split(/\r\n?|\n/);
     let textWidth = 0;
+    let lastLineWidth = 0;
     if (context) {
       let lineWidth = 0;
       for (const part of parts) {
@@ -128,21 +168,22 @@ export function createLiveDanmakuRenderer(
         }
       }
       textWidth = Math.max(textWidth, lineWidth);
+      lastLineWidth = lineWidth;
     } else {
       // Canvas may be unavailable in a restricted browser. This fallback is
       // measured once per distinct text, never from moving on-screen items.
-      if (!probe) {
-        probe = document.createElement("div");
-        probe.style.visibility = "hidden";
-        probe.style.willChange = "auto";
-        layer.append(probe);
-      }
-      appendMessage(probe, parts);
-      textWidth = probe.clientWidth - settings.horizontalGap;
+      const temporary = measurementProbe();
+      appendMessage(temporary, parts);
+      const end = document.createElement("span");
+      end.style.display = "inline-block";
+      temporary.append(end);
+      textWidth = temporary.clientWidth - settings.horizontalGap;
+      lastLineWidth = end.offsetLeft - settings.horizontalGap / 2;
     }
     const result = {
-      width: Math.ceil(textWidth) + settings.horizontalGap,
-      height: lines.length * fontSize * 1.125 + settings.verticalGap,
+      width: Math.ceil(textWidth),
+      height: lines.length * fontSize * lineHeight,
+      lastLineWidth: Math.ceil(lastLineWidth),
     };
     if (measurements.size >= 1024)
       measurements.delete(measurements.keys().next().value!);
@@ -150,20 +191,126 @@ export function createLiveDanmakuRenderer(
     return result;
   }
 
-  function remove(item: ActiveDanmaku) {
+  function measureCount(label: string) {
+    const cached = countMeasurements.get(label);
+    if (cached) return cached;
+    let textWidth: number;
+    if (context) textWidth = context.measureText(label).width;
+    else {
+      const temporary = measurementProbe();
+      temporary.textContent = label;
+      textWidth = temporary.clientWidth - settings.horizontalGap;
+    }
+    // Include the left margin of the inline count and room for its outline.
+    const padding = fontSize * 0.2 + settings.strokeWidth;
+    const measured = {
+      width: Math.ceil(textWidth) + padding,
+      pulseWidth: Math.ceil(textWidth * countScale) + padding,
+    };
+    if (countMeasurements.size >= 128) countMeasurements.clear();
+    countMeasurements.set(label, measured);
+    return measured;
+  }
+
+  function measure(queued: QueuedDanmaku): DanmakuBox {
+    const body = measureMessage(queued);
+    const repeat = queued.repeat;
+    const canGrow = repeat && repeatGroups.get(repeat.key) === queued &&
+      repeat.expiresAt > performance.now();
+    const count = repeat && repeat.count > 1 ? measureCount(`×${repeat.count}`) : undefined;
+    const reserve = Math.max(count?.pulseWidth ?? 0, canGrow ? measureCount("×888").pulseWidth : 0);
+    const inset = settings.horizontalGap / 2;
+    const verticalGap = Math.max(settings.verticalGap, reserve > 0
+      ? (fontSize * lineHeight + 2 * settings.strokeWidth) * (countScale - 1)
+      : 0,
+    );
+    return {
+      width: Math.max(body.width, reserve > 0 ? body.lastLineWidth + reserve : 0) +
+        settings.horizontalGap,
+      height: body.height + verticalGap,
+      verticalGap,
+      countRight: count ? body.lastLineWidth + count.pulseWidth + inset : 0,
+      contentRight: inset + Math.max(
+        body.width + settings.strokeWidth / 2,
+        count ? body.lastLineWidth + count.width : 0,
+      ),
+    };
+  }
+
+  function cancelMotion(item: ActiveDanmaku) {
     if (item.animation) {
       item.animation.onfinish = null;
       item.animation.cancel();
     }
+  }
+
+  function cancelCountAnimation(item: ActiveDanmaku) {
+    if (item.countAnimation) {
+      item.countAnimation.onfinish = null;
+      item.countAnimation.cancel();
+    }
+    item.countAnimation = undefined;
+    item.countStartsAt = undefined;
+  }
+
+  function forgetGroup(queued: QueuedDanmaku) {
+    const repeat = queued.repeat;
+    if (repeat && repeatGroups.get(repeat.key) === queued)
+      repeatGroups.delete(repeat.key);
+  }
+
+  function positionX(item: ActiveDanmaku, time: number) {
+    return item.startX - (time - item.startedAt) * item.speed;
+  }
+
+  function remove(item: ActiveDanmaku) {
+    cancelMotion(item);
+    cancelCountAnimation(item);
     item.element.remove();
     active.delete(item);
+    item.queued.active = undefined;
+    forgetGroup(item.queued);
+  }
+
+  function updateCount(item: ActiveDanmaku, time: number) {
+    const repeat = item.queued.repeat;
+    if (!repeat || repeat.count === 1) return;
+    let badge = item.countElement;
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "danmaku-repeat-count";
+      item.countElement = badge;
+      item.element.append(badge);
+    }
+    const label = `×${repeat.count}`;
+    if (badge.textContent !== label) badge.textContent = label;
+    if (!repeat.pulse) return;
+    repeat.pulse = false;
+    cancelCountAnimation(item);
+
+    // Let the whole count enter the viewport before starting its pulse.
+    const delay = Math.max(0, (positionX(item, time) + item.countRight - width) / item.speed);
+    const animation = badge.animate(
+      [
+        { transform: "scale(1)", easing: "ease-out" },
+        { transform: `scale(${countScale})`, offset: 0.3, easing: "ease-out" },
+        { transform: "scale(1)" },
+      ],
+      { delay, duration: countPulseMs },
+    );
+    item.countAnimation = animation;
+    item.countStartsAt = time + delay;
+    animation.currentTime = Math.max(0, clock() - time);
+    if (!running) animation.pause();
+    animation.onfinish = () => {
+      if (item.countAnimation !== animation) return;
+      item.countAnimation = undefined;
+      item.countStartsAt = undefined;
+    };
   }
 
   function animate(item: ActiveDanmaku, x: number, time: number) {
-    if (item.animation) {
-      item.animation.onfinish = null;
-      item.animation.cancel();
-    }
+    cancelMotion(item);
     item.startX = x;
     item.startedAt = time;
     item.speed = (width + item.width) / (settings.duration * 1000);
@@ -171,7 +318,9 @@ export function createLiveDanmakuRenderer(
     item.endsAt = time + remaining;
     item.element.style.top = `${item.top}px`;
     item.element.style.width = `${item.width - settings.horizontalGap}px`;
-    item.element.style.height = `${item.height - settings.verticalGap}px`;
+    item.element.style.height = `${item.height - item.verticalGap}px`;
+    item.element.style.paddingBlock = item.verticalGap === settings.verticalGap
+      ? "" : `${item.verticalGap / 2}px`;
     item.animation = item.element.animate(
       [
         { transform: `translate3d(${x}px, 0, 0)` },
@@ -231,7 +380,7 @@ export function createLiveDanmakuRenderer(
           candidate >= item.top + item.height ||
           candidate + box.height <= item.top
         ) continue;
-        const left = item.startX - (time - item.startedAt) * item.speed;
+        const left = positionX(item, time);
         const right = left + item.width;
         // Keep both the current boxes and their remaining paths disjoint.
         // The second case lets resized, partly visible text stay ahead.
@@ -264,7 +413,7 @@ export function createLiveDanmakuRenderer(
     const deadline = performance.now() + 4;
     while (pendingIndex < pending.length) {
       const queued = pending[pendingIndex];
-      const box = measure(queued.message);
+      const box = measure(queued);
       const x = width - queued.progress * (width + box.width);
       const startedAt = clock();
       const position = placement(box, startedAt, x);
@@ -275,15 +424,13 @@ export function createLiveDanmakuRenderer(
         return;
       }
       const element = document.createElement("div");
-      appendMessage(
-        element, parseMessage(queued.message.siteId, queued.message.message),
-      );
+      appendMessage(element, messageParts(queued));
       element.style.color = normalizeDanmakuColor(queued.message.color);
       element.style.opacity = String(settings.opacity);
       layer.append(element);
       const item: ActiveDanmaku = {
         ...box,
-        message: queued.message,
+        queued,
         element,
         top: position.top,
         startX: x,
@@ -291,8 +438,10 @@ export function createLiveDanmakuRenderer(
         speed: 0,
         endsAt: 0,
       };
+      queued.active = item;
       active.add(item);
       animate(item, x, startedAt);
+      updateCount(item, startedAt);
       pendingIndex++;
       if (pendingIndex === pending.length) {
         pending = [];
@@ -314,16 +463,21 @@ export function createLiveDanmakuRenderer(
       running = true;
       const time = clock();
       for (const item of active) {
-        if (!item.animation) continue;
-        item.animation.currentTime = Math.max(0, time - item.startedAt);
-        item.animation.play();
+        if (item.animation) {
+          item.animation.currentTime = Math.max(0, time - item.startedAt);
+          item.animation.play();
+        }
+        item.countAnimation?.play();
       }
       schedule();
     } else {
       elapsed = clock();
       running = false;
       cancelScheduled();
-      for (const item of active) item.animation?.pause();
+      for (const item of active) {
+        item.animation?.pause();
+        item.countAnimation?.pause();
+      }
     }
   }
 
@@ -335,17 +489,11 @@ export function createLiveDanmakuRenderer(
         1,
         Math.max(
           0,
-          (width - item.startX + (time - item.startedAt) * item.speed) /
-            (width + item.width),
+          (width - positionX(item, time)) / (width + item.width),
         ),
       ),
     }));
-    for (const { item } of positions) {
-      if (item.animation) {
-        item.animation.onfinish = null;
-        item.animation.cancel();
-      }
-    }
+    for (const { item } of positions) cancelMotion(item);
     active.clear();
     width = nextWidth;
     height = nextHeight;
@@ -354,23 +502,31 @@ export function createLiveDanmakuRenderer(
     const deferred: QueuedDanmaku[] = [];
     for (const { item, progress } of positions) {
       if (progress >= 1) {
-        item.element.remove();
+        remove(item);
         continue;
       }
-      const box = measure(item.message);
+      const { queued } = item;
+      if (item.countStartsAt !== undefined && item.countStartsAt > time) {
+        if (queued.repeat) queued.repeat.pulse = true;
+        cancelCountAnimation(item);
+      }
+      const box = measure(queued);
       const x = width - progress * (width + box.width);
       const position = placement(box, time, x, item.top);
       if (!width || !height || position.top === undefined) {
+        cancelCountAnimation(item);
         item.element.remove();
-        deferred.push({ message: item.message, progress });
+        queued.active = undefined;
+        queued.progress = progress;
+        deferred.push(queued);
         continue;
       }
-      item.width = box.width;
-      item.height = box.height;
+      Object.assign(item, box);
       item.top = position.top;
       item.element.style.opacity = String(settings.opacity);
       active.add(item);
       animate(item, x, time);
+      updateCount(item, time);
     }
     // Preserve the traversed path for rows that no longer fit after resizing;
     // resume them in a safe lane without deleting or replaying their text.
@@ -387,8 +543,12 @@ export function createLiveDanmakuRenderer(
     playing = false;
     syncPlayback();
   };
-  const onEmptied = () => {
+  const onEnded = () => {
     onPause();
+    repeatGroups.clear();
+  };
+  const onEmptied = () => {
+    onEnded();
     pending = [];
     pendingIndex = 0;
     for (const item of active) remove(item);
@@ -397,7 +557,7 @@ export function createLiveDanmakuRenderer(
   art.on("video:playing", onPlaying);
   art.on("video:pause", onPause);
   art.on("video:waiting", onPause);
-  art.on("video:ended", onPause);
+  art.on("video:ended", onEnded);
   art.on("video:emptied", onEmptied);
   document.addEventListener("visibilitychange", syncPlayback);
   const observer = new ResizeObserver(([entry]) => {
@@ -416,7 +576,13 @@ export function createLiveDanmakuRenderer(
       const layoutChanged = ([
         "size", "weight", "duration", "area", "topMargin", "verticalGap",
         "horizontalGap", "antiOverlap",
-      ] as const).some((key) => settings[key] !== nextSettings[key]);
+      ] as const).some((key) => settings[key] !== nextSettings[key]) ||
+        (settings.strokeWidth !== nextSettings.strokeWidth &&
+          [...active].some((item) => item.queued.repeat !== undefined));
+      if (!nextSettings.enabled || settings.mergeDuplicates !== nextSettings.mergeDuplicates ||
+        settings.mergeWindowSeconds !== nextSettings.mergeWindowSeconds) {
+        repeatGroups.clear();
+      }
       settings = nextSettings;
       if (layoutChanged) reflow();
       else updateTypography();
@@ -425,8 +591,52 @@ export function createLiveDanmakuRenderer(
     },
     emit(messages) {
       if (destroyed || !settings.enabled || document.hidden) return;
-      for (const message of messages)
-        if (message.message.trim()) pending.push({ message, progress: 0 });
+      const windowMs = settings.mergeDuplicates && !video.ended
+        ? settings.mergeWindowSeconds * 1000 : 0;
+      const receivedAt = windowMs > 0 ? performance.now() : 0;
+      const time = clock();
+      if (windowMs > 0) {
+        // Expiration order matches insertion order until the settings change.
+        for (const [key, queued] of repeatGroups) {
+          if (queued.repeat && queued.repeat.expiresAt > receivedAt) break;
+          repeatGroups.delete(key);
+        }
+      }
+      let updated: Set<ActiveDanmaku> | undefined;
+      for (const message of messages) {
+        if (!message.message.trim()) continue;
+        const queued: QueuedDanmaku = { message, progress: 0 };
+        if (windowMs > 0) {
+          const key = JSON.stringify(messageParts(queued).map((part) =>
+            part.type === "emote" ? ["emote", part.src] : ["text", part.text],
+          ));
+          const existing = repeatGroups.get(key);
+          if (existing?.repeat) {
+            const item = existing.active;
+            if (!item || positionX(item, time) + item.contentRight > 0) {
+              existing.repeat.count++;
+              existing.repeat.pulse = true;
+              if (item) (updated ??= new Set()).add(item);
+              continue;
+            }
+            forgetGroup(existing);
+          }
+          queued.repeat = { key, expiresAt: receivedAt + windowMs, count: 1, pulse: false };
+          repeatGroups.set(key, queued);
+        }
+        pending.push(queued);
+      }
+      if (updated) {
+        let needsReflow = false;
+        for (const item of updated) {
+          const box = measure(item.queued);
+          item.countRight = box.countRight;
+          item.contentRight = box.contentRight;
+          needsReflow ||= box.width > item.width || box.height > item.height;
+        }
+        if (needsReflow) reflow();
+        else for (const item of updated) updateCount(item, time);
+      }
       schedule();
     },
     destroy() {
@@ -436,13 +646,15 @@ export function createLiveDanmakuRenderer(
       art.off("video:playing", onPlaying);
       art.off("video:pause", onPause);
       art.off("video:waiting", onPause);
-      art.off("video:ended", onPause);
+      art.off("video:ended", onEnded);
       art.off("video:emptied", onEmptied);
       document.removeEventListener("visibilitychange", syncPlayback);
       pending = [];
       pendingIndex = 0;
       for (const item of active) remove(item);
+      repeatGroups.clear();
       measurements.clear();
+      countMeasurements.clear();
       probe?.remove();
     },
   };

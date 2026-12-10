@@ -11,6 +11,7 @@ import {
   type Room,
 } from "../../services/libraryData";
 import { AnchorCard } from "./AnchorCard";
+import { DouyinCategoryIcon } from "./DouyinCategoryIcon";
 import { LiveCard } from "../../components/LiveCard";
 import { Picture } from "../../components/Picture";
 import {
@@ -242,7 +243,11 @@ export function Catalog({
                       className="category-card"
                       onClick={() => setCategory(item)}
                     >
-                      <Picture src={item.pic} />
+                      {site === "douyin" ? (
+                        <DouyinCategoryIcon name={item.name} pic={item.pic} />
+                      ) : (
+                        <Picture src={item.pic} />
+                      )}
                       <span>{item.name}</span>
                     </button>
                   ))}

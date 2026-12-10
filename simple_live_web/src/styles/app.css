@@ -742,6 +742,12 @@ nav button.active,
 .category-card svg {
   color: var(--muted);
 }
+.category-card-icon-placeholder {
+  flex: 0 0 35px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-soft);
+}
 .filter-bar {
   display: flex;
   gap: 18px;
