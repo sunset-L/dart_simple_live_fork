@@ -15,6 +15,7 @@ class PageGridView extends StatelessWidget {
   final IndexedWidgetBuilder itemBuilder;
   final EdgeInsets? padding;
   final bool firstRefresh;
+  final bool enableInfiniteLoad;
   final Function()? onLoginSuccess;
   final bool showPageLoadding;
   final double crossAxisSpacing, mainAxisSpacing;
@@ -25,6 +26,7 @@ class PageGridView extends StatelessWidget {
     required this.pageController,
     this.padding,
     this.firstRefresh = false,
+    this.enableInfiniteLoad = true,
     this.showPageLoadding = false,
     this.onLoginSuccess,
     this.crossAxisSpacing = 0.0,
@@ -45,6 +47,7 @@ class PageGridView extends StatelessWidget {
             ),
             footer: MaterialFooter(
               completeDuration: const Duration(milliseconds: 400),
+              enableInfiniteLoad: enableInfiniteLoad,
             ),
             scrollController: pageController.scrollController,
             controller: pageController.easyRefreshController,

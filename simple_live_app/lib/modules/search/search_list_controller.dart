@@ -11,17 +11,23 @@ class SearchListController extends BasePageController {
   String keyword = '';
 
   /// 搜索模式，0=直播间，1=主播
-  var searchMode = 0.obs;
+  final int searchMode;
   final openingAccount = false.obs;
   final Site site;
-  bool _hasMore = true;
+  final bool Function() _isActive;
+  bool _searchStarted = false;
+  bool _hasMore = false;
   int _queryRevision = 0;
   int? _refreshRevision;
   Future<void>? _refreshFuture;
 
   Worker? _authorizationWorker;
 
-  SearchListController(this.site);
+  SearchListController(
+    this.site, {
+    required this.searchMode,
+    required bool Function() isActive,
+  }) : _isActive = isActive;
 
   bool get needsSearchAuthorization =>
       site.id == Constant.kDouyin || site.id == Constant.kKuaishou;
@@ -60,15 +66,26 @@ class SearchListController extends BasePageController {
   }
 
   void _refreshForAuthorization(Object? _) {
-    // 账号变更后废弃旧结果和分页请求。
+    // 账号变更后清理各模式，仅刷新当前可见的列表。
     clear();
-    if (keyword.isNotEmpty) refreshData();
+    if (_isActive()) searchIfNeeded();
+  }
+
+  void setKeyword(String value) {
+    if (keyword == value) return;
+    keyword = value;
+    clear();
+  }
+
+  void searchIfNeeded() {
+    if (!_searchStarted) refreshData();
   }
 
   @override
   Future refreshData() {
-    if (keyword.isEmpty) return Future<void>.value();
-    // 同一轮搜索的刷新共用在途请求；切换关键词、模式或账号后允许新请求。
+    if (keyword.isEmpty || isClosed) return Future<void>.value();
+    _searchStarted = true;
+    // 同一列表的刷新共用在途请求，切换关键词或账号后允许新请求。
     if (_refreshRevision == _queryRevision && _refreshFuture != null) {
       return _refreshFuture!;
     }
@@ -95,7 +112,7 @@ class SearchListController extends BasePageController {
 
   @override
   Future loadData() async {
-    if (!_hasMore) return;
+    if (isClosed || !_isActive() || !_hasMore) return;
     final revision = _queryRevision;
     await super.loadData();
     if (revision == _queryRevision && !isClosed) {
@@ -124,7 +141,7 @@ class SearchListController extends BasePageController {
     if (keyword.isEmpty) return [];
     if (page > 1 && !_hasMore) return [];
     final revision = _queryRevision;
-    if (searchMode.value == 1) {
+    if (searchMode == 1) {
       final result = await site.liveSite.searchAnchors(keyword, page: page);
       if (revision == _queryRevision) {
         _hasMore = _hasNextSearchPage(result.hasMore, result.items);
@@ -144,7 +161,9 @@ class SearchListController extends BasePageController {
       _hasMore = false;
       canLoadMore.value = false;
     }
-    super.handleError(exception, showPageError: showPageError);
+    if (showPageError || _isActive()) {
+      super.handleError(exception, showPageError: showPageError);
+    }
   }
 
   @override
@@ -171,7 +190,9 @@ class SearchListController extends BasePageController {
   void clear() {
     _queryRevision++;
     invalidatePageRequests();
+    _searchStarted = false;
     _hasMore = false;
+    currentPage = 1;
     pageEmpty.value = false;
     pageError.value = false;
     canLoadMore.value = false;
@@ -180,7 +201,10 @@ class SearchListController extends BasePageController {
 
   @override
   void onClose() {
+    _queryRevision++;
     _authorizationWorker?.dispose();
     super.onClose();
+    easyRefreshController.dispose();
+    scrollController.dispose();
   }
 }

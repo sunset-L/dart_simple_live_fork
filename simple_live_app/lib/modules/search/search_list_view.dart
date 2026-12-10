@@ -13,10 +13,8 @@ import 'package:simple_live_app/widgets/page_grid_view.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 class SearchListView extends StatelessWidget {
-  final String tag;
-  const SearchListView(this.tag, {Key? key}) : super(key: key);
-  SearchListController get controller =>
-      Get.find<SearchListController>(tag: tag);
+  final SearchListController controller;
+  const SearchListView(this.controller, {super.key});
   @override
   Widget build(BuildContext context) {
     var roomRowCount = MediaQuery.of(context).size.width ~/ 200;
@@ -24,111 +22,109 @@ class SearchListView extends StatelessWidget {
 
     var userRowCount = MediaQuery.of(context).size.width ~/ 500;
     if (userRowCount < 1) userRowCount = 1;
-    final results = Obx(
-      () => controller.searchMode.value == 0
-          ? PageGridView(
-              pageController: controller,
-              padding: AppStyle.edgeInsetsA12,
-              firstRefresh: false,
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              crossAxisCount: roomRowCount,
-              showPageLoadding: true,
-              itemBuilder: (_, i) {
-                var item = controller.list[i] as LiveRoomItem;
-                return LiveRoomCard(controller.site, item);
-              },
-            )
-          : PageGridView(
-              crossAxisSpacing: 12,
-              crossAxisCount: userRowCount,
-              pageController: controller,
-              firstRefresh: !controller.needsSearchAuthorization,
-              showPageLoadding: controller.needsSearchAuthorization,
-              itemBuilder: (_, i) {
-                var item = controller.list[i] as LiveAnchorItem;
+    final results = controller.searchMode == 0
+        ? PageGridView(
+            pageController: controller,
+            padding: AppStyle.edgeInsetsA12,
+            enableInfiniteLoad: false,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            crossAxisCount: roomRowCount,
+            showPageLoadding: true,
+            itemBuilder: (_, i) {
+              var item = controller.list[i] as LiveRoomItem;
+              return LiveRoomCard(controller.site, item);
+            },
+          )
+        : PageGridView(
+            crossAxisSpacing: 12,
+            crossAxisCount: userRowCount,
+            pageController: controller,
+            enableInfiniteLoad: false,
+            showPageLoadding: controller.needsSearchAuthorization,
+            itemBuilder: (_, i) {
+              var item = controller.list[i] as LiveAnchorItem;
 
-                return ListTile(
-                  leading: NetImage(
-                    item.avatar,
-                    width: 48,
-                    height: 48,
-                    borderRadius: 24,
-                  ),
-                  title: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          item.userName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+              return ListTile(
+                leading: NetImage(
+                  item.avatar,
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                ),
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        item.userName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      if (item.online > 0) ...[
-                        AppStyle.hGap8,
-                        Semantics(
-                          label: '热度 ${Utils.onlineToString(item.online)}',
-                          excludeSemantics: true,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Remix.fire_fill,
-                                size: 14,
+                    ),
+                    if (item.online > 0) ...[
+                      AppStyle.hGap8,
+                      Semantics(
+                        label: '热度 ${Utils.onlineToString(item.online)}',
+                        excludeSemantics: true,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Remix.fire_fill,
+                              size: 14,
+                              color: Colors.grey,
+                            ),
+                            AppStyle.hGap4,
+                            Text(
+                              Utils.onlineToString(item.online),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.normal,
                                 color: Colors.grey,
                               ),
-                              AppStyle.hGap4,
-                              Text(
-                                Utils.onlineToString(item.online),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.normal,
-                                  color: Colors.grey,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  subtitle: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: item.liveStatus ? Colors.green : Colors.grey,
-                          borderRadius: AppStyle.radius12,
-                        ),
-                      ),
-                      AppStyle.hGap4,
-                      Text(
-                        item.liveStatus ? "直播中" : "未开播",
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.normal,
-                          color: item.liveStatus ? null : Colors.grey,
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                  onLongPress: () => AppNavigator.toLiveRoomDetail(
+                  ],
+                ),
+                subtitle: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: item.liveStatus ? Colors.green : Colors.grey,
+                        borderRadius: AppStyle.radius12,
+                      ),
+                    ),
+                    AppStyle.hGap4,
+                    Text(
+                      item.liveStatus ? "直播中" : "未开播",
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.normal,
+                        color: item.liveStatus ? null : Colors.grey,
+                      ),
+                    ),
+                  ],
+                ),
+                onLongPress: () => AppNavigator.toLiveRoomDetail(
+                  site: controller.site,
+                  roomId: item.roomId,
+                  preferFloating: true,
+                ),
+                onTap: () {
+                  AppNavigator.toLiveRoomDetail(
                     site: controller.site,
                     roomId: item.roomId,
-                    preferFloating: true,
-                  ),
-                  onTap: () {
-                    AppNavigator.toLiveRoomDetail(
-                      site: controller.site,
-                      roomId: item.roomId,
-                    );
-                  },
-                );
-              },
-            ),
-    );
+                  );
+                },
+              );
+            },
+          );
     return KeepAliveWrapper(
       child: controller.needsSearchAuthorization
           ? Column(
