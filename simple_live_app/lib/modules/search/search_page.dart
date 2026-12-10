@@ -10,101 +10,106 @@ class SearchPage extends GetView<AppSearchController> {
 
   @override
   Widget build(BuildContext context) {
-    final sites = controller.sites;
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: TextField(
-          controller: controller.searchController,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: "搜点什么吧",
-            border: OutlineInputBorder(
-              borderRadius: AppStyle.radius24,
-            ),
-            contentPadding: AppStyle.edgeInsetsH12,
-            prefixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  onPressed: Get.back,
-                  icon: const Icon(Icons.arrow_back),
-                ),
-                Obx(
-                  () => DropdownButton<int>(
-                    underline: const SizedBox(),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 0,
-                        child: Text("房间"),
-                      ),
-                      DropdownMenuItem(
-                        value: 1,
-                        child: Text("主播"),
-                      ),
-                    ],
-                    value: controller.searchMode.value,
-                    onChanged: (e) {
-                      controller.searchMode.value = e ?? 0;
-                      controller.doSearch();
-                    },
+    return Obx(() {
+      final sites = controller.sites;
+      return Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          title: TextField(
+            controller: controller.searchController,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: "搜点什么吧",
+              border: OutlineInputBorder(
+                borderRadius: AppStyle.radius24,
+              ),
+              contentPadding: AppStyle.edgeInsetsH12,
+              prefixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    onPressed: Get.back,
+                    icon: const Icon(Icons.arrow_back),
                   ),
-                ),
-                AppStyle.hGap8,
-              ],
-            ),
-            suffixIcon: IconButton(
-              onPressed: controller.doSearch,
-              icon: const Icon(Icons.search),
-            ),
-          ),
-          onSubmitted: (e) {
-            controller.doSearch();
-          },
-        ),
-        bottom: TabBar(
-          controller: controller.tabController,
-          padding: EdgeInsets.zero,
-          tabAlignment: TabAlignment.center,
-          tabs: sites.map(
-            (e) {
-              final index = sites.indexOf(e);
-              final siteId = e.id;
-              return DoubleTapToTop(
-                onDoubleTap: () => controller.scrollToTop(
-                  index: index,
-                  siteId: siteId,
-                ),
-                child: Padding(
-                  padding: AppStyle.edgeInsetsH20,
-                  child: Tab(
-                    //text: e.name,
-                    child: Row(
-                      children: [
-                        Image.asset(
-                          e.logo,
-                          width: 24,
+                  Obx(
+                    () => DropdownButton<int>(
+                      underline: const SizedBox(),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 0,
+                          child: Text("房间"),
                         ),
-                        AppStyle.hGap8,
-                        Text(e.name),
+                        DropdownMenuItem(
+                          value: 1,
+                          child: Text("主播"),
+                        ),
                       ],
+                      value: controller.searchMode.value,
+                      onChanged: (e) {
+                        controller.searchMode.value = e ?? 0;
+                        controller.doSearch();
+                      },
                     ),
                   ),
-                ),
-              );
+                  AppStyle.hGap8,
+                ],
+              ),
+              suffixIcon: IconButton(
+                onPressed: controller.doSearch,
+                icon: const Icon(Icons.search),
+              ),
+            ),
+            onSubmitted: (e) {
+              controller.doSearch();
             },
-          ).toList(),
-          labelPadding: EdgeInsets.zero,
-          indicatorPadding: AppStyle.edgeInsetsH20,
-          isScrollable: true,
-          indicatorSize: TabBarIndicatorSize.label,
+          ),
+          bottom: TabBar(
+            controller: controller.tabController,
+            padding: EdgeInsets.zero,
+            tabAlignment: TabAlignment.center,
+            tabs: sites.map(
+              (e) {
+                final index = sites.indexOf(e);
+                final siteId = e.id;
+                return DoubleTapToTop(
+                  onDoubleTap: () => controller.scrollToTop(
+                    index: index,
+                    siteId: siteId,
+                  ),
+                  child: Padding(
+                    padding: AppStyle.edgeInsetsH20,
+                    child: Tab(
+                      //text: e.name,
+                      child: Row(
+                        children: [
+                          Image.asset(
+                            e.logo,
+                            width: 24,
+                          ),
+                          AppStyle.hGap8,
+                          Text(e.name),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ).toList(),
+            labelPadding: EdgeInsets.zero,
+            indicatorPadding: AppStyle.edgeInsetsH20,
+            isScrollable: true,
+            indicatorSize: TabBarIndicatorSize.label,
+          ),
         ),
-      ),
-      body: TabBarView(
-        physics: const NeverScrollableScrollPhysics(),
-        controller: controller.tabController,
-        children: sites.map((e) => SearchListView(e.id)).toList(),
-      ),
-    );
+        body: TabBarView(
+          physics: const NeverScrollableScrollPhysics(),
+          controller: controller.tabController,
+          children: sites
+              .map((e) =>
+                  SearchListView(e.id, key: PageStorageKey('search-${e.id}')))
+              .toList(),
+        ),
+      );
+    });
   }
 }
