@@ -1,3 +1,4 @@
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/log.dart';
@@ -12,16 +13,30 @@ class DouyuAccountService extends GetxService {
   static const storageKeys = {
     LocalStorageService.kDouyuAuth,
     LocalStorageService.kDouyuAuthorization,
+    LocalStorageService.kDouyuRenewalCredentials,
   };
   static const _cookieNames = {
     'dy_auth',
     ...DouyuProjectionSession.requiredCookies,
   };
+  static const _renewalCookieNames = {'LTP0', 'dy_did'};
+  static const _renewalWindow = Duration(minutes: 1);
+  static const _renewSuccessBackoff = Duration(minutes: 1);
+  static const _renewFailureBackoff = Duration(minutes: 5);
+  static final _uidPattern = RegExp(r'^[1-9][0-9]*$');
+  static final _invalidCookieValue = RegExp(r'[\x00-\x20\x7f-\uffff;,\\]');
+
   Map<String, dynamic> _authorization = {};
+  Map<String, dynamic> _renewalCredentials = {};
+  Future<bool>? _renewalInFlight;
+  DateTime? _renewalCooldownUntil;
   Future<void> _accountWrite = Future<void>.value();
   int _pendingAccountWrites = 0;
   final hasProjectionAuthorization = false.obs;
   int authorizationRevision = 0;
+
+  /// 用户修改、换号或退出时递增，同一账号自动续期沿用原值。
+  int accountEpoch = 0;
 
   /// dy_auth 票据原文
   var auth = "";
@@ -50,6 +65,11 @@ class DouyuAccountService extends GetxService {
         _authorization = {};
       }
     }
+    final renewal = LocalStorageService.instance
+        .getValue<dynamic>(LocalStorageService.kDouyuRenewalCredentials, null);
+    if (renewal is Map) {
+      _renewalCredentials = _validatedRenewal(renewal, auth, _authorization);
+    }
     hasAuth.value = auth.isNotEmpty;
     hasProjectionAuthorization.value = projectionAuthorizationIssue == null;
     _applyToSite();
@@ -62,6 +82,13 @@ class DouyuAccountService extends GetxService {
       final site = Sites.allSites[Constant.kDouyu]?.liveSite;
       if (site is DouyuSite) {
         site.dyAuth = auth;
+        site.onBeforePlayback = ensureFreshAuthorization;
+        site.playbackAccountEpoch = () => accountEpoch;
+        site.onAuthExpired = (rejectedAuth) async {
+          final epoch = accountEpoch;
+          final renewed = await renewAuthorization(rejectedAuth: rejectedAuth);
+          return renewed && epoch == accountEpoch ? auth : null;
+        };
       }
     } catch (e) {
       Log.logPrint(e);
@@ -70,7 +97,11 @@ class DouyuAccountService extends GetxService {
 
   /// 保存普通播放票据，整行 Cookie 同时保留独立直链授权字段。
   /// 纯 dy_auth 输入用于兼容旧配置，并清除此前的直链授权快照。
-  Future<void> setAuth(String value) async {
+  Future<void> setAuth(String value) =>
+      _setAuth(value, readRenewalCookies: true);
+
+  Future<void> _setAuth(String value,
+      {required bool readRenewalCookies}) async {
     final parsed = parseAuth(value);
     if (value.trim().isNotEmpty && parsed.isEmpty) {
       throw const FormatException('未识别到 dy_auth，请检查输入内容');
@@ -80,7 +111,10 @@ class DouyuAccountService extends GetxService {
         .trim()
         .replaceFirst(RegExp(r'^cookie\s*:\s*', caseSensitive: false), ''));
     if (cookieValue(normalized, 'dy_auth').isNotEmpty) {
-      for (final name in _cookieNames) {
+      for (final name in {
+        ..._cookieNames,
+        if (readRenewalCookies) ..._renewalCookieNames,
+      }) {
         final cookie = cookieValue(normalized, name);
         if (cookie.isNotEmpty) records.add({'name': name, 'value': cookie});
       }
@@ -93,7 +127,10 @@ class DouyuAccountService extends GetxService {
             'savedAt': DateTime.now().millisecondsSinceEpoch,
             'cookies': records,
           }, parsed);
-    await _saveAccount(parsed, saved);
+    final renewal =
+        _renewalFromRecords(records, parsed, _authorizationUid(saved));
+    await _saveAccount(parsed, saved,
+        renewal: renewal.isNotEmpty ? renewal : null);
   }
 
   Future<void> clearAuth() => _saveAccount('', {});
@@ -109,14 +146,19 @@ class DouyuAccountService extends GetxService {
   static Map<String, String> _usableCookies(Map authorization) {
     final now = DateTime.now().millisecondsSinceEpoch;
     return {
-      for (final record in (authorization['cookies'] as List? ?? const []))
-        if (record is Map &&
-            (record['expiresDate'] is! num ||
-                record['expiresDate'] <= 0 ||
-                record['expiresDate'] > now))
+      for (final record in _cookieRecords(authorization))
+        if (record['name'] is String &&
+            record['value'] is String &&
+            !_expiresBy(record['expiresDate'], now))
           record['name'] as String: record['value'] as String,
     };
   }
+
+  static Iterable<Map> _cookieRecords(Map authorization) =>
+      (authorization['cookies'] as List? ?? const []).whereType<Map>();
+
+  static bool _expiresBy(Object? expiration, int deadline) =>
+      expiration is num && expiration > 0 && expiration <= deadline;
 
   String? get projectionAuthorizationIssue =>
       DouyuProjectionSession.fromCookies(_usableCookies(_authorization))
@@ -136,19 +178,29 @@ class DouyuAccountService extends GetxService {
     return session;
   }
 
-  Future<void> _saveAccount(
-      String nextAuth, Map<String, dynamic> authorization) {
+  Future<void> _saveAccount(String nextAuth, Map<String, dynamic> authorization,
+      {Map<String, dynamic>? renewal, int? expectedEpoch}) {
+    if (expectedEpoch == null) {
+      accountEpoch++;
+      _renewalInFlight = null;
+      _renewalCooldownUntil = null;
+    }
     authorizationRevision++;
     _pendingAccountWrites++;
     // 按调用顺序落盘，后续失败时仍保留最近一次成功保存的账号。
     final operation = _accountWrite.then((_) async {
       try {
+        if (expectedEpoch != null && expectedEpoch != accountEpoch) return;
+        final credentials =
+            renewal ?? _retainedRenewal(nextAuth, authorization);
         await LocalStorageService.instance.settingsBox.putAll({
           LocalStorageService.kDouyuAuth: nextAuth,
           LocalStorageService.kDouyuAuthorization: authorization,
+          LocalStorageService.kDouyuRenewalCredentials: credentials,
         });
         auth = nextAuth;
         _authorization = authorization;
+        _renewalCredentials = credentials;
         hasAuth.value = auth.isNotEmpty;
         authInvalid.value = false;
         hasProjectionAuthorization.value = projectionAuthorizationIssue == null;
@@ -170,11 +222,9 @@ class DouyuAccountService extends GetxService {
         if (_cookieNames.contains(cookie['name']))
           Map<String, dynamic>.from(cookie),
     ];
-    final values = {
-      for (final cookie in selected) cookie['name']: cookie['value'],
-    };
+    final values = _usableCookies({'cookies': selected});
     final nextAuth = values['dy_auth'];
-    if (nextAuth is! String || nextAuth.isEmpty) {
+    if (nextAuth == null || nextAuth.isEmpty) {
       throw CoreError('尚未读取到斗鱼登录票据，请完成登录后重试');
     }
     final saved = _validatedAuthorization({
@@ -188,7 +238,9 @@ class DouyuAccountService extends GetxService {
         null) {
       throw CoreError('直链授权字段尚未齐全，请完成斗鱼网页登录后重试');
     }
-    await _saveAccount(nextAuth, saved);
+    final renewal = _renewalFromRecords(cookies, nextAuth, values['acf_uid']);
+    await _saveAccount(nextAuth, saved,
+        renewal: renewal.isNotEmpty ? renewal : null);
   }
 
   Map<String, dynamic> exportAccount() => {
@@ -200,7 +252,10 @@ class DouyuAccountService extends GetxService {
       };
 
   static Map<String, dynamic>? accountFromSettings(Map settings) {
-    if (!storageKeys.any(settings.containsKey)) return null;
+    if (!settings.containsKey(LocalStorageService.kDouyuAuth) &&
+        !settings.containsKey(LocalStorageService.kDouyuAuthorization)) {
+      return null;
+    }
     return {
       'version': 1,
       'auth': settings[LocalStorageService.kDouyuAuth] ?? '',
@@ -218,14 +273,14 @@ class DouyuAccountService extends GetxService {
     }
     final saved = data['authorization'];
     if (saved == null) {
-      await setAuth(nextAuth);
+      await _setAuth(nextAuth, readRenewalCookies: false);
       return;
     }
     if (saved is! Map) {
       throw const FormatException('斗鱼直链授权格式不正确');
     }
     if (saved.isEmpty) {
-      await setAuth(nextAuth);
+      await _setAuth(nextAuth, readRenewalCookies: false);
       return;
     }
     final authorization = _validatedAuthorization(saved, nextAuth);
@@ -264,6 +319,283 @@ class DouyuAccountService extends GetxService {
       'savedAt': saved['savedAt'],
       'cookies': records,
     };
+  }
+
+  static Map<String, dynamic> _renewalFromRecords(
+      Iterable<Map> records, String expectedAuth, String? uid) {
+    if (!_validCookieValue(expectedAuth) ||
+        uid == null ||
+        !_uidPattern.hasMatch(uid)) {
+      return {};
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final selected = <String, Map<String, dynamic>>{};
+    for (final record in records) {
+      final name = record['name'];
+      if (name is! String || !_renewalCookieNames.contains(name)) continue;
+      final value = record['value'];
+      final expiration = record['expiresDate'];
+      if (selected.containsKey(name) ||
+          value is! String ||
+          !_validCookieValue(value) ||
+          (expiration != null &&
+              (expiration is! num || !expiration.isFinite)) ||
+          _expiresBy(expiration, now)) {
+        return {};
+      }
+      selected[name] = {
+        'name': name,
+        'value': value,
+        if (expiration != null) 'expiresDate': expiration,
+      };
+    }
+    if (selected.length != _renewalCookieNames.length) return {};
+    return {
+      'version': 1,
+      'auth': expectedAuth,
+      'uid': uid,
+      for (final entry in selected.entries) entry.key: entry.value['value'],
+      'cookies': selected.values.toList(),
+    };
+  }
+
+  static bool _validCookieValue(String value) =>
+      value.isNotEmpty && !_invalidCookieValue.hasMatch(value);
+
+  // 过期的旧 UID 仍可绑定本机已有账号。取流仍使用有效期检查后的字段。
+  static String? _authorizationUid(Map authorization) {
+    final uid = _cookieRecords(authorization)
+        .where((record) => record['name'] == 'acf_uid')
+        .firstOrNull?['value'];
+    return uid is String && _uidPattern.hasMatch(uid) ? uid : null;
+  }
+
+  static Map<String, dynamic> _validatedRenewal(
+      Map saved, String expectedAuth, Map authorization) {
+    final uid = _authorizationUid(authorization);
+    if (saved['version'] != 1 ||
+        saved['auth'] != expectedAuth ||
+        saved['uid'] != uid ||
+        saved['cookies'] is! List) {
+      return {};
+    }
+    final credentials =
+        _renewalFromRecords(_cookieRecords(saved), expectedAuth, uid);
+    if (_renewalCookieNames.any((name) => credentials[name] != saved[name])) {
+      return {};
+    }
+    return credentials;
+  }
+
+  Map<String, dynamic> _retainedRenewal(String nextAuth, Map authorization) {
+    final local = _validatedRenewal(_renewalCredentials, auth, _authorization);
+    return _validatedRenewal(
+        {...local, 'auth': nextAuth}, nextAuth, authorization);
+  }
+
+  /// 续期时从旧版 WebView 读取与本机账号匹配的单份 Cookie 快照。
+  Future<Map<String, dynamic>> _readRenewalFromWebView(int epoch) async {
+    final expectedAuth = auth;
+    final expectedUid = _authorizationUid(_authorization);
+    final cookieManager = CookieManager.instance();
+    for (final url in const [
+      'https://www.douyu.com/',
+      'https://m.douyu.com/',
+      'https://douyu.com/',
+      'https://passport.douyu.com/',
+    ]) {
+      if (epoch != accountEpoch) return {};
+      List<Cookie> cookies;
+      try {
+        cookies = await cookieManager.getCookies(url: WebUri(url));
+      } catch (_) {
+        continue;
+      }
+      if (epoch != accountEpoch) return {};
+      final records = [
+        for (final cookie in cookies)
+          if (cookie.value is String) cookie.toJson(),
+      ];
+      final values = _usableCookies({'cookies': records});
+      final uid = values['acf_uid'];
+      if (records.where((record) => record['name'] == 'acf_uid').length != 1) {
+        continue;
+      }
+      if (expectedUid != null) {
+        if (uid != expectedUid) continue;
+      } else if (values['dy_auth'] != expectedAuth ||
+          records.where((record) => record['name'] == 'dy_auth').length != 1) {
+        continue;
+      }
+      final credentials = _renewalFromRecords(records, expectedAuth, uid);
+      if (credentials.isNotEmpty) return credentials;
+    }
+    return {};
+  }
+
+  /// 在清晰度请求前刷新已知过期授权，避免原画档位先因旧票据消失。
+  Future<void> ensureFreshAuthorization() async {
+    final epoch = accountEpoch;
+    if (_pendingAccountWrites > 0) await _accountWrite;
+    if (epoch != accountEpoch ||
+        LiveRequestScope.currentCancelToken?.isCancelled == true) {
+      return;
+    }
+    await _renewIfNeeded(forProjection: false);
+  }
+
+  Future<bool> _renewIfNeeded({required bool forProjection}) async {
+    if (auth.isEmpty) return false;
+    final deadline =
+        DateTime.now().millisecondsSinceEpoch + _renewalWindow.inMilliseconds;
+    final knownExpiry = _cookieRecords(_authorization).any((record) =>
+        (forProjection || record['name'] == 'dy_auth') &&
+        _expiresBy(record['expiresDate'], deadline));
+    if (authInvalid.value ||
+        knownExpiry ||
+        (forProjection && projectionAuthorizationIssue != null)) {
+      await renewAuthorization();
+      return true;
+    }
+    return false;
+  }
+
+  Future<DouyuProjectionSession> prepareProjectionSession() async =>
+      (await _prepareProjectionSession(accountEpoch)).session;
+
+  Future<
+      ({
+        DouyuProjectionSession session,
+        Map<String, dynamic> authorization,
+        String auth,
+        bool attemptedRenewal,
+      })> _prepareProjectionSession(int epoch) async {
+    _checkProjectionRequest(epoch);
+    final attempted = await _renewIfNeeded(forProjection: true);
+    _checkProjectionRequest(epoch);
+    return (
+      session: requireProjectionSession(),
+      authorization: _authorization,
+      auth: auth,
+      attemptedRenewal: attempted,
+    );
+  }
+
+  void _checkProjectionRequest(int epoch) {
+    if (LiveRequestScope.currentCancelToken?.isCancelled == true) {
+      throw CoreError('请求已取消');
+    }
+    if (epoch != accountEpoch) {
+      throw CoreError('斗鱼账号已变化，请重新获取直链');
+    }
+  }
+
+  Future<LivePlayUrl> getProjectionPlayUrls(
+      {required String roomId, required LivePlayQuality quality}) async {
+    final epoch = accountEpoch;
+    final prepared = await _prepareProjectionSession(epoch);
+    final site = DouyuSite();
+    Future<LivePlayUrl> request(DouyuProjectionSession session) async {
+      _checkProjectionRequest(epoch);
+      final result = await site.getProjectionPlayUrlsByRoomId(
+          roomId: roomId, quality: quality, session: session);
+      _checkProjectionRequest(epoch);
+      return result;
+    }
+
+    try {
+      return await request(prepared.session);
+    } on DouyuProjectionAuthorizationError {
+      _checkProjectionRequest(epoch);
+      if (identical(prepared.authorization, _authorization) &&
+          (prepared.attemptedRenewal ||
+              !await renewAuthorization(rejectedAuth: prepared.auth))) {
+        rethrow;
+      }
+      _checkProjectionRequest(epoch);
+      return request(requireProjectionSession());
+    }
+  }
+
+  /// 并发取流共用一次换票，完成后短暂冷却以限制重复请求。
+  Future<bool> renewAuthorization({String? rejectedAuth}) async {
+    if (auth.isEmpty || (rejectedAuth != null && rejectedAuth != auth)) {
+      return false;
+    }
+    final running = _renewalInFlight;
+    if (running != null) return running;
+    final cooldownUntil = _renewalCooldownUntil;
+    if (_pendingAccountWrites > 0 ||
+        (cooldownUntil != null && DateTime.now().isBefore(cooldownUntil))) {
+      return false;
+    }
+    final operation = _performRenewal(accountEpoch);
+    _renewalInFlight = operation;
+    try {
+      return await operation;
+    } finally {
+      if (identical(_renewalInFlight, operation)) _renewalInFlight = null;
+    }
+  }
+
+  Future<bool> _performRenewal(int epoch) async {
+    var renewed = false;
+    try {
+      var credentials =
+          _validatedRenewal(_renewalCredentials, auth, _authorization);
+      if (credentials.isEmpty) {
+        credentials = await _readRenewalFromWebView(epoch);
+      }
+      if (epoch != accountEpoch || credentials.isEmpty) return false;
+      final response = await DouyuAuthRenewal.renew(
+          ltp0: credentials['LTP0'] as String,
+          dyDid: credentials['dy_did'] as String,
+          expectedUid: credentials['uid'] as String);
+      if (epoch != accountEpoch || _pendingAccountWrites > 0) return false;
+
+      final records = response.cookies;
+      final values = _usableCookies({'cookies': records});
+      final nextAuth = values['dy_auth'];
+      final session = DouyuProjectionSession.fromCookies(values);
+      if (nextAuth == null ||
+          !_validCookieValue(nextAuth) ||
+          session.uid != credentials['uid'] ||
+          session.validationIssue != null) {
+        return false;
+      }
+      final saved = _validatedAuthorization({
+        'version': 1,
+        'auth': nextAuth,
+        'savedAt': DateTime.now().millisecondsSinceEpoch,
+        'cookies': [
+          for (final record in records)
+            if (_cookieNames.contains(record['name'])) record,
+        ],
+      }, nextAuth);
+      final longCookies = <String, Map>{
+        for (final record in _cookieRecords(credentials))
+          record['name'] as String: record,
+        for (final record in records)
+          if (_renewalCookieNames.contains(record['name']))
+            record['name'] as String: record,
+      }..removeWhere((name, _) => response.revokedLongCookies.contains(name));
+      final renewal =
+          _renewalFromRecords(longCookies.values, nextAuth, session.uid);
+      await _saveAccount(nextAuth, saved,
+          renewal: renewal, expectedEpoch: epoch);
+      if (epoch != accountEpoch) return false;
+      Log.d('斗鱼播放与直链授权已自动续期');
+      renewed = true;
+      return true;
+    } catch (_) {
+      Log.d('斗鱼自动续期未完成，保留原授权');
+      return false;
+    } finally {
+      if (epoch == accountEpoch) {
+        _renewalCooldownUntil = DateTime.now()
+            .add(renewed ? _renewSuccessBackoff : _renewFailureBackoff);
+      }
+    }
   }
 
   /// 标记票据失效（取流侧发现降档时调用）

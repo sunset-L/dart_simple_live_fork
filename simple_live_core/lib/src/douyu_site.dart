@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/core_log.dart';
+import 'package:simple_live_core/src/common/custom_interceptor.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/common/live_request_scope.dart';
 import 'package:simple_live_core/src/danmaku/douyu_danmaku.dart';
@@ -45,6 +47,70 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   /// 注意：这是完整登录票据，等同账号凭证，只存在本地且可随时清除。
   String dyAuth = "";
 
+  /// 客户端可选注入账号续期；未注入时保留原有匿名回退行为。
+  Future<void> Function()? onBeforePlayback;
+  Future<String?> Function(String rejectedAuth)? onAuthExpired;
+
+  /// 只在用户换号、重新授权或退出时变化，同账号自动续期沿用现有值。
+  int Function()? playbackAccountEpoch;
+  final _authRenewals = <(int?, String), Future<String?>>{};
+  static const _originalProbeInterval = Duration(minutes: 5);
+  ({int? accountEpoch, String auth, Stopwatch elapsed})? _lastOriginalProbe;
+
+  void _checkPlaybackContext(int? accountEpoch, {String? auth}) {
+    if (LiveRequestScope.currentCancelToken?.isCancelled == true) {
+      throw CoreError('请求已取消');
+    }
+    if (playbackAccountEpoch?.call() != accountEpoch ||
+        (accountEpoch == null && auth != null && dyAuth != auth)) {
+      throw CoreError('斗鱼授权已变化，请重新获取播放地址');
+    }
+  }
+
+  Future<int?> _preparePlayback() async {
+    final accountEpoch = playbackAccountEpoch?.call();
+    _checkPlaybackContext(accountEpoch);
+    await onBeforePlayback?.call();
+    _checkPlaybackContext(accountEpoch);
+    return accountEpoch;
+  }
+
+  Future<String?> _renewRejectedAuth(
+    String rejectedAuth,
+    int? accountEpoch,
+  ) async {
+    final renew = onAuthExpired;
+    if (renew == null || rejectedAuth.isEmpty) return null;
+    _checkPlaybackContext(accountEpoch, auth: rejectedAuth);
+    if (dyAuth != rejectedAuth) return dyAuth.isEmpty ? null : dyAuth;
+
+    final key = (accountEpoch, rejectedAuth);
+    final operation = _authRenewals.putIfAbsent(key, () async {
+      try {
+        return await renew(rejectedAuth);
+      } catch (_) {
+        // 换票失败仍由原来的线路重试、匿名回退处理。
+        return null;
+      }
+    });
+    String? renewed;
+    try {
+      renewed = await operation;
+    } finally {
+      if (identical(_authRenewals[key], operation)) _authRenewals.remove(key);
+    }
+    _checkPlaybackContext(accountEpoch);
+    final nextAuth = renewed?.isNotEmpty == true ? renewed : null;
+    if (nextAuth != null && dyAuth == rejectedAuth) {
+      dyAuth = nextAuth;
+    }
+    _checkPlaybackContext(accountEpoch, auth: nextAuth ?? rejectedAuth);
+    if (dyAuth.isEmpty || (nextAuth == null && dyAuth == rejectedAuth)) {
+      return null;
+    }
+    return dyAuth;
+  }
+
   /// 取流时统一使用移动端 h5 的 referer / UA
   static const String kUserAgent =
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43";
@@ -61,18 +127,18 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   /// 这个 cookie 是**完整登录态**，不要再拼其它字段：
   /// 实测拼接非 HttpOnly 字段（document.cookie 那一堆）
   /// 后反而 120 组对照零效果，徒增泄露面。
-  Map<String, dynamic> _playHeaders(String roomId) {
+  Map<String, dynamic> _playHeaders(String roomId, String auth) {
     final headers = <String, dynamic>{
       'referer': 'https://www.douyu.com/$roomId',
       'user-agent': kUserAgent,
     };
-    if (dyAuth.isNotEmpty) {
+    if (auth.isNotEmpty) {
       // dy_auth 是 base64 风格的票据，值里可能带 `+` / `=` / `.`。
       // cookie 头的值不允许出现分号、逗号、空格等分隔符，
       // 用户从 DevTools 复制时也可能带上前后的空格或引号 ——
       // 这些都会让服务端解析不到 dy_auth（表现为「明明填了却没效果」）。
       // 这里只做最小清洗：去掉会破坏 cookie 语法的字符，不改变有效内容。
-      var value = dyAuth.trim();
+      var value = auth.trim();
       if (value.endsWith(";")) {
         value = value.substring(0, value.length - 1).trim();
       }
@@ -166,23 +232,75 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   Future<List<LivePlayQuality>> getPlayQualites({
     required LiveRoomDetail detail,
   }) async {
-    var data = detail.data.toString();
-    // 清晰度列表请求保持原样（`cdn=&rate=-1`）：
-    // `rate=-1` 表示「不指定档位」，可以让服务端把完整 multirates 列出来。
-    // 这里**不要**改成 `rate=0` —— 指定档位后返回的 multirates
-    // 可能只剩该档及其以下，反而让用户看不到其它可选清晰度。
-    // 唯一的新增就是带上 Cookie: dy_auth（见 _playHeaders）。
-    data += "&cdn=&rate=-1&ver=Douyu_223061205&iar=1&hevc=0&fa=0";
-    List<LivePlayQuality> qualities = [];
-    var result = await HttpClient.instance.postJson(
-      "https://www.douyu.com/lapi/live/getH5Play/${detail.roomId}",
-      data: data,
-      header: _playHeaders(detail.roomId),
-      formUrlEncoded: true,
+    final accountEpoch = await _preparePlayback();
+    final auth = dyAuth;
+    final roomId = detail.roomId;
+    final args = detail.data.toString();
+    final canRenew = auth.isNotEmpty && onAuthExpired != null;
+    Future<List<LivePlayQuality>> request(String requestAuth) async {
+      _checkPlaybackContext(accountEpoch, auth: requestAuth);
+      final qualities = await _requestQualities(roomId, args, requestAuth);
+      _checkPlaybackContext(accountEpoch, auth: requestAuth);
+      return qualities;
+    }
+
+    List<LivePlayQuality> qualities;
+    try {
+      qualities = await request(auth);
+    } on CoreError catch (error) {
+      if (!canRenew || error.statusCode != 401) rethrow;
+      final renewed = await _renewRejectedAuth(auth, accountEpoch);
+      if (renewed == null) rethrow;
+      return request(renewed);
+    }
+
+    // 缺少原画也可能是房间自身的限制。只有当前房间按原画取流时
+    // 明确被拒绝或下发降档地址，才尝试换票并重新读取画质列表。
+    if (!canRenew || !detail.status || qualities.isEmpty) return qualities;
+    final available = qualities.map((quality) => quality.data as DouyuPlayData);
+    if (available.any((data) => data.rate == 0)) return qualities;
+    final cdns = available.first.cdns;
+    if (cdns.isEmpty) return qualities;
+    final previous = _lastOriginalProbe;
+    if (previous != null &&
+        previous.accountEpoch == accountEpoch &&
+        previous.auth == auth &&
+        previous.elapsed.elapsed < _originalProbeInterval) {
+      return qualities;
+    }
+    _lastOriginalProbe = (
+      accountEpoch: accountEpoch,
+      auth: auth,
+      elapsed: Stopwatch()..start(),
     );
+    final line = await _requestPlayLine(roomId, args, 0, cdns.first, auth);
+    _checkPlaybackContext(accountEpoch, auth: auth);
+    if (line.authRejected || _originalDowngradeLabel(line.url) != null) {
+      final renewed = await _renewRejectedAuth(auth, accountEpoch);
+      if (renewed != null) return request(renewed);
+    }
+    return qualities;
+  }
+
+  Future<List<LivePlayQuality>> _requestQualities(
+    String roomId,
+    String args,
+    String auth,
+  ) async {
+    final result = await _requestH5Play(
+      roomId,
+      '$args&cdn=&rate=-1&ver=Douyu_223061205&iar=1&hevc=0&fa=0',
+      auth,
+    );
+    final data = result['data'];
+    if (data is! Map ||
+        data['cdnsWithName'] is! List ||
+        data['multirates'] is! List) {
+      throw CoreError('斗鱼未返回可用画质，请稍后重试');
+    }
 
     var cdns = <String>[];
-    for (var item in result["data"]["cdnsWithName"]) {
+    for (var item in data['cdnsWithName']) {
       cdns.add(item["cdn"].toString());
     }
 
@@ -203,30 +321,19 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
       return 0;
     });
 
-    for (var item in result["data"]["multirates"]) {
-      qualities.add(
+    return [
+      for (final item in data['multirates'])
         LivePlayQuality(
           quality: item["name"].toString(),
           data: DouyuPlayData(item["rate"], cdns),
         ),
-      );
-    }
-
-    // 这里刻意**不根据 multirates 判断授权是否生效**。
-    // 文档明确警告：multirates 不可靠（master m3u8 的 BANDWIDTH 严重失真、
-    // rate 字段也可能被服务端改写），唯一可信的是 rtmp_live 的流名后缀。
-    // 而清晰度列表这一步拿不到可用的流名（rate=-1 时返回的 rtmp_live
-    // 未必是最终播放地址），据此推断容易误报，
-    // 所以「票据是否生效」统一交给取流流程与 verifyAuth() 判断。
-
-    return qualities;
+    ];
   }
 
   /// 上次取流时 `dy_auth` 是否被服务端拒绝
   ///
-  /// 取流失败后会自动去掉 cookie 再试一次（回退到原有取流方式），
-  /// 只要发生过这种回退就把这里置 true，上层据此提示用户「授权已失效」。
-  /// 每次调用 [getPlayUrls] 开头都会重置，所以读到的永远是「本次」的结论。
+  /// 注入续期的客户端以取流接口的明确鉴权拒绝为准。
+  /// 其他客户端沿用匿名回退成功时的提示。
   bool lastAuthRejected = false;
 
   /// 上次取流是否被服务端**静默降档**
@@ -270,37 +377,43 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     required LiveRoomDetail detail,
     required LivePlayQuality quality,
   }) async {
-    lastAuthRejected = false;
-    lastQualityDowngraded = false;
-    lastDowngradeLabel = "";
-    var data = quality.data as DouyuPlayData;
+    final accountEpoch = await _preparePlayback();
+    final data = quality.data as DouyuPlayData;
     final args = detail.data.toString();
-
-    var urls = await _fetchUrls(detail.roomId, args, data);
-
-    // 带了 dy_auth 却一条线路都取不到：先怀疑票据失效，
-    // 回退到「原有取流方式」（不带 cookie）再试一次，
-    // 至少让用户还能看，而不是直接黑屏。
-    if (urls.isEmpty && dyAuth.isNotEmpty) {
+    final auth = dyAuth;
+    final canRenew = onAuthExpired != null;
+    final attempt = await _fetchUrls(
+      detail.roomId,
+      args,
+      data,
+      auth,
+      accountEpoch,
+      tryRenewal: canRenew && auth.isNotEmpty,
+    );
+    var urls = attempt.urls;
+    var authRejected = false;
+    var downgradeLabel = attempt.downgradeLabel;
+    if (urls.isEmpty && attempt.auth.isNotEmpty) {
       CoreLog.d("斗鱼：带 dy_auth 取流失败，回退到普通方式重试");
-      lastAuthRejected = true;
-      final saved = dyAuth;
-      dyAuth = "";
-      try {
-        urls = await _fetchUrls(detail.roomId, args, data);
-      } finally {
-        dyAuth = saved;
-      }
-      // 回退也没取到，说明是签名(detail.data)过期或房间状态问题，
-      // 不是票据的锅，撤销这个标记避免误报。
-      if (urls.isEmpty) {
-        lastAuthRejected = false;
-      }
+      final fallback = await _fetchUrls(
+        detail.roomId,
+        args,
+        data,
+        attempt.auth,
+        accountEpoch,
+        anonymous: true,
+      );
+      urls = fallback.urls;
+      authRejected = urls.isNotEmpty && (attempt.authRejected || !canRenew);
+      if (authRejected) downgradeLabel = fallback.downgradeLabel;
     }
 
-    // 一条线路都没拿到，多半是签名（detail.data）已经过期。
-    // 这里抛出明确异常，交给上层重新拉取房间详情后再取流，
-    // 而不是返回空列表让界面陷入「无法读取播放地址」的死循环。
+    _checkPlaybackContext(accountEpoch, auth: attempt.auth);
+    final ticketIsCurrent = dyAuth == attempt.auth;
+    _recordPlaybackOutcome(
+      authRejected: ticketIsCurrent && authRejected,
+      downgradeLabel: ticketIsCurrent ? downgradeLabel : null,
+    );
     if (urls.isEmpty) {
       throw CoreError("斗鱼取流失败：未获取到任何可用线路");
     }
@@ -314,27 +427,27 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   /// 不能将其视为用户所选画质，也不据此修改普通播放的降档判断。
   /// Cookie 仅用于官方 API 请求，返回地址不附带播放器请求头。
   Future<LivePlayUrl> getHlsPlayUrlsByRoomId({required String roomId}) async {
+    final auth = dyAuth;
     final args = await _getFreshPlaySign(roomId);
     final headers = <String, dynamic>{
-      ..._playHeaders(roomId),
+      ..._playHeaders(roomId, auth),
       'referer': 'https://m.douyu.com/$roomId',
       'user-agent':
           'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
           '(KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36',
     };
-    dynamic result;
+    final Map result;
     try {
-      result = await HttpClient.instance.postJson(
+      result = await _postPlayJson(
         'https://m.douyu.com/hgapi/livenc/room/getStreamUrl',
-        data: '$args&ver=Douyu_22011191&rid=$roomId&rate=-1',
-        header: headers,
-        formUrlEncoded: true,
+        '$args&ver=Douyu_22011191&rid=$roomId&rate=-1',
+        headers,
       );
     } catch (_) {
       // 不向调用者传播响应正文、签名参数或登录票据。
       throw CoreError('斗鱼 HLS 取流失败，请稍后重试');
     }
-    if (result is! Map || result['error']?.toString() != '0') {
+    if (result['error']?.toString() != '0') {
       throw CoreError('斗鱼 HLS 取流失败，请稍后重试');
     }
     final data = result['data'];
@@ -418,20 +531,32 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
           ),
         )
         .toString();
-    final result = await HttpClient.instance.getJson(
-      'https://playclient.douyucdn.cn/lapi/live/projection/stream',
-      queryParameters: query,
-      header: {
-        'channel': '94',
-        'User-Agent': 'okhttp/3.14.9',
-        'aid': aid,
-        'time': time,
-        'auth': auth,
-        'User-Device':
-            'MTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE1MTF8djguMi42LjA=',
-      },
-      sensitive: true,
-    );
+    final dynamic result;
+    try {
+      final response = await HttpClient.instance.dio.get<dynamic>(
+        'https://playclient.douyucdn.cn/lapi/live/projection/stream',
+        queryParameters: query,
+        options: _sensitivePlayOptions({
+          'channel': '94',
+          'User-Agent': 'okhttp/3.14.9',
+          'aid': aid,
+          'time': time,
+          'auth': auth,
+          'User-Device':
+              'MTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE1MTF8djguMi42LjA=',
+        }),
+        cancelToken: LiveRequestScope.currentCancelToken,
+      );
+      result = response.data;
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        throw DouyuProjectionAuthorizationError();
+      }
+      if (error.type == DioExceptionType.cancel) {
+        throw CoreError('请求已取消');
+      }
+      throw CoreError('取流请求失败，请稍后重试');
+    }
     if (result is! Map || result['error']?.toString() != '0') {
       throw CoreError('斗鱼投屏取流失败，请检查登录授权或稍后重试');
     }
@@ -488,21 +613,29 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     required String roomId,
     required LivePlayQuality quality,
   }) async {
-    lastAuthRejected = false;
-    lastQualityDowngraded = false;
-    lastDowngradeLabel = '';
     final data = quality.data;
     if (data is! DouyuPlayData || data.cdns.isEmpty) {
       throw CoreError('当前画质没有可用的斗鱼 FLV 线路');
     }
+    final auth = dyAuth;
     final args = await _getFreshPlaySign(roomId);
     for (final cdn in data.cdns) {
-      final url = await getPlayUrl(roomId, args, data.rate, cdn);
+      final url = await getPlayUrl(
+        roomId,
+        args,
+        data.rate,
+        cdn,
+        authOverride: auth,
+      );
       if (url.isNotEmpty) {
-        _checkDowngraded(url, data.rate);
+        _recordPlaybackOutcome(
+          authRejected: false,
+          downgradeLabel: data.rate == 0 ? _originalDowngradeLabel(url) : null,
+        );
         return LivePlayUrl(urls: [url]);
       }
     }
+    _recordPlaybackOutcome(authRejected: false);
     throw CoreError('斗鱼 FLV 取流失败，请稍后重试');
   }
 
@@ -516,7 +649,7 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
       final response = await HttpClient.instance.getText(
         'https://www.douyu.com/swf_api/homeH5Enc',
         queryParameters: {'rids': roomId},
-        header: _playHeaders(roomId),
+        header: _playHeaders(roomId, ''),
       );
       result = json.decode(response);
     } catch (_) {
@@ -542,29 +675,54 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     return args;
   }
 
-  Future<List<String>> _fetchUrls(
+  Future<_DouyuPlayAttempt> _fetchUrls(
     String roomId,
     String args,
     DouyuPlayData data,
-  ) async {
+    String auth,
+    int? accountEpoch, {
+    bool tryRenewal = false,
+    bool anonymous = false,
+  }) async {
+    _checkPlaybackContext(accountEpoch, auth: auth);
     final urls = <String>[];
-    // 按「hw-h5 优先、scdn 最后」的顺序取流。
-    // cdns 列表来自 getPlayQualites，那里已经排过一次，
-    // 但列表内容可能不含 hw-h5（服务端按地域下发），
-    // 此时顺序不变，仍然按原列表逐条尝试。
-    for (var cdn in data.cdns) {
-      final url = await getPlayUrl(roomId, args, data.rate, cdn);
-      if (url.isNotEmpty && !urls.contains(url)) {
-        urls.add(url);
-        // 第一条拿到的地址就足以说明服务端实际授予了什么画质，
-        // 后面的 cdn 只是同一份授权的不同线路，结论必然相同，
-        // 所以只判定一次，不多花开销。
-        if (urls.length == 1) {
-          _checkDowngraded(url, data.rate);
+    String? downgradeLabel;
+    var authRejected = false;
+    // 沿用清晰度列表的 CDN 顺序，只从首条可用地址读取画质。
+    for (final cdn in data.cdns) {
+      final line = await _requestPlayLine(
+        roomId,
+        args,
+        data.rate,
+        cdn,
+        anonymous ? '' : auth,
+      );
+      _checkPlaybackContext(accountEpoch, auth: auth);
+      authRejected = authRejected || line.authRejected;
+      if (line.url.isNotEmpty && !urls.contains(line.url)) {
+        if (urls.isEmpty && data.rate == 0) {
+          downgradeLabel = _originalDowngradeLabel(line.url);
+        }
+        urls.add(line.url);
+      }
+
+      final hasRequestedQuality = urls.isNotEmpty && downgradeLabel == null;
+      if (tryRenewal &&
+          !hasRequestedQuality &&
+          (line.authRejected || downgradeLabel != null)) {
+        tryRenewal = false;
+        final renewed = await _renewRejectedAuth(auth, accountEpoch);
+        if (renewed != null) {
+          return _fetchUrls(roomId, args, data, renewed, accountEpoch);
         }
       }
     }
-    return urls;
+    return (
+      urls: urls,
+      auth: auth,
+      authRejected: authRejected,
+      downgradeLabel: downgradeLabel,
+    );
   }
 
   /// 判断服务端是否把我们**静默降档**了
@@ -577,32 +735,27 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   /// 流名后缀 `_4000 / _2000 / _900` 就是 CDN 真正要校验的那段码率，
   /// 比 multirates 和返回 JSON 里的 rate 字段都可靠（后者会被服务端改写）。
   ///
-  /// 只在请求了 `rate=0`（用户要的是原画）时才判断：
-  /// 用户主动选了低档，那本来就不是降档。
-  void _checkDowngraded(String url, int requestedRate) {
-    if (requestedRate != 0) {
-      return;
+  /// 仅用于指定 `rate=0` 的取流响应，空字符串表示无法确定档位名称。
+  String? _originalDowngradeLabel(String url) {
+    if (url.isEmpty) return null;
+    final pathSegments = Uri.tryParse(url)?.pathSegments;
+    if (pathSegments != null && pathSegments.isNotEmpty) {
+      final suffix = RegExp(
+        r'_(\d+)\.(?:flv|m3u8)$',
+        caseSensitive: false,
+      ).firstMatch(pathSegments.last);
+      if (suffix != null) return _rateSuffixLabel(suffix.group(1)!);
     }
-    final fileName = Uri.decodeComponent(url.split('?').first.split('/').last);
-    final suffix = RegExp(r'_(\d+)\.(?:flv|m3u8)$').firstMatch(fileName);
-    if (suffix != null) {
-      lastQualityDowngraded = true;
-      lastDowngradeLabel = _rateSuffixLabel(suffix.group(1)!);
-      CoreLog.d(
-        "斗鱼：请求原画(rate=0)，服务端实际下发 $fileName"
-        "（判定为未登录/票据失效导致的降档）",
-      );
-      return;
-    }
-    // 无后缀也不一定就是原画：匿名取原画必然 expire=300，
-    // 只有 expire=0 才是真正的「永不过期的原画地址」。
-    final expire = _parseExpire(url);
-    if (expire != null && expire > 0) {
-      lastQualityDowngraded = true;
-      // 没有后缀就无从得知具体是哪一档，文案交给上层用泛化措辞
-      lastDowngradeLabel = "";
-      CoreLog.d("斗鱼：请求原画(rate=0)，返回地址 expire=$expire（判定为降档）");
-    }
+    return (_parseExpire(url) ?? 0) > 0 ? '' : null;
+  }
+
+  void _recordPlaybackOutcome({
+    required bool authRejected,
+    String? downgradeLabel,
+  }) {
+    lastAuthRejected = authRejected;
+    lastQualityDowngraded = downgradeLabel != null;
+    lastDowngradeLabel = downgradeLabel ?? '';
   }
 
   /// 把流名后缀的数字换成用户看得懂的档位名
@@ -646,31 +799,98 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     String roomId,
     String args,
     int rate,
+    String cdn, {
+    String? authOverride,
+  }) async => (await _requestPlayLine(
+    roomId,
+    args,
+    rate,
+    cdn,
+    authOverride ?? dyAuth,
+  )).url;
+
+  Future<({String url, bool authRejected})> _requestPlayLine(
+    String roomId,
+    String args,
+    int rate,
     String cdn,
+    String auth,
   ) async {
     try {
-      final query = StringBuffer("$args&cdn=$cdn&rate=$rate");
-      var result = await HttpClient.instance.postJson(
-        "https://www.douyu.com/lapi/live/getH5Play/$roomId",
-        data: query.toString(),
-        header: _playHeaders(roomId),
-        formUrlEncoded: true,
+      final result = await _requestH5Play(
+        roomId,
+        '$args&cdn=$cdn&rate=$rate',
+        auth,
+      );
+      final data = result['data'];
+      if (data is Map) {
+        final rtmpUrl = data['rtmp_url']?.toString() ?? '';
+        final rtmpLive = data['rtmp_live']?.toString() ?? '';
+        if (rtmpUrl.isNotEmpty && rtmpLive.isNotEmpty) {
+          return (
+            url: '$rtmpUrl/${HtmlUnescape().convert(rtmpLive)}',
+            authRejected: false,
+          );
+        }
+      }
+    } on CoreError catch (error) {
+      return (
+        url: '',
+        authRejected: error.statusCode == 401 && auth.isNotEmpty,
+      );
+    } catch (_) {
+      return (url: '', authRejected: false);
+    }
+    return (url: '', authRejected: false);
+  }
+
+  Future<Map> _requestH5Play(String roomId, String form, String auth) =>
+      _postPlayJson(
+        'https://www.douyu.com/lapi/live/getH5Play/$roomId',
+        form,
+        _playHeaders(roomId, auth),
       );
 
-      final data = result["data"];
-      if (data is! Map) {
-        return "";
+  Future<Map> _postPlayJson(
+    String url,
+    String form,
+    Map<String, dynamic> headers,
+  ) async {
+    try {
+      final response = await HttpClient.instance.dio.post<dynamic>(
+        url,
+        data: form,
+        options: _sensitivePlayOptions(
+          headers,
+          contentType: Headers.formUrlEncodedContentType,
+        ),
+        cancelToken: LiveRequestScope.currentCancelToken,
+      );
+      final result = response.data;
+      if (result is Map) return result;
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel) {
+        throw CoreError('请求已取消');
       }
-      final rtmpUrl = data["rtmp_url"]?.toString() ?? "";
-      final rtmpLive = data["rtmp_live"]?.toString() ?? "";
-      if (rtmpUrl.isEmpty || rtmpLive.isEmpty) {
-        return "";
-      }
-      return "$rtmpUrl/${HtmlUnescape().convert(rtmpLive)}";
-    } catch (_) {
-      return "";
+      throw CoreError(
+        '斗鱼取流失败，请稍后重试',
+        statusCode: error.response?.statusCode ?? 0,
+      );
     }
+    throw CoreError('斗鱼取流失败，请稍后重试');
   }
+
+  Options _sensitivePlayOptions(
+    Map<String, dynamic> headers, {
+    String? contentType,
+  }) => Options(
+    responseType: ResponseType.json,
+    receiveDataWhenStatusError: false,
+    followRedirects: false,
+    headers: headers,
+    contentType: contentType,
+    extra: {CustomInterceptor.sensitiveRequestKey: true},
+  );
 
   /// 校验 `dy_auth` 是否真的有效（用于账号页/登录页的即时反馈）
   ///
@@ -691,48 +911,30 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
   ///
   /// 返回：`true` 明确有效 / `false` 明确无效 / `null` 无法判断。
   Future<bool?> verifyAuth(String roomId, {String args = ""}) async {
-    if (dyAuth.isEmpty) {
-      return false;
-    }
+    final auth = dyAuth;
+    if (auth.isEmpty) return false;
     try {
-      var result = await HttpClient.instance.postJson(
-        "https://www.douyu.com/lapi/live/getH5Play/$roomId",
-        data: "$args&cdn=$kPreferredCdn&rate=0",
-        header: _playHeaders(roomId),
-        formUrlEncoded: true,
+      final result = await _requestH5Play(
+        roomId,
+        '$args&cdn=$kPreferredCdn&rate=0',
+        auth,
       );
-      final data = result["data"];
-      if (data is! Map) {
-        // 接口没给 data：可能是房间没开播 / 参数不对，
-        // 这不构成「票据无效」的证据，判为无法判断。
-        return null;
-      }
-      final rtmpLive = data["rtmp_live"]?.toString() ?? "";
-      if (rtmpLive.isEmpty) {
-        // 同上：可能房间未开播，不能据此断定票据失效
-        return null;
-      }
-      // 流名后缀就是服务端真正授予的码率，比 multirates / rate 字段更可靠
-      // 无后缀 = 原画；_4000 / _2000 / _900 = 被降档
-      final fileName = Uri.decodeComponent(
-        rtmpLive.split('?').first.split('/').last,
-      );
-      final hasRateSuffix = RegExp(r'_\d+\.(flv|m3u8)$').hasMatch(fileName);
-      if (hasRateSuffix) {
-        return false;
-      }
-      // expire 必须为 0 才算完整生效（否则照样会 300 秒断一次）
-      final expire = _parseExpire(rtmpLive);
-      if (expire != null && expire > 0) {
-        return false;
-      }
-      // 「无后缀 + expire=0」：只有房间存在多档画质时，
-      // 这个组合才能真正证明登录态生效（匿名多档必被降到 rate=4）。
-      final multirates = data["multirates"];
-      if (multirates is List && multirates.length > 1) {
+      if (dyAuth != auth) return null;
+      final data = result['data'];
+      if (data is! Map) return null;
+      final rtmpLive = data['rtmp_live']?.toString() ?? '';
+      if (rtmpLive.isEmpty) return null;
+      final stream = HtmlUnescape().convert(rtmpLive);
+      if (_originalDowngradeLabel(stream) != null) return false;
+      final multirates = data['multirates'];
+      if (_parseExpire(stream) == 0 &&
+          multirates is List &&
+          multirates.length > 1) {
         return true;
       }
       return null;
+    } on CoreError catch (error) {
+      return dyAuth == auth && error.statusCode == 401 ? false : null;
     } catch (_) {
       return null;
     }
@@ -1042,6 +1244,18 @@ class DouyuSite implements LiveSite, LiveSitePlaybackFastPath {
     return Future.value([]);
   }
 }
+
+/// 官方投屏接口在 HTTP 层明确拒绝登录授权。
+class DouyuProjectionAuthorizationError extends CoreError {
+  DouyuProjectionAuthorizationError() : super('斗鱼直链登录授权已失效，请重新登录授权');
+}
+
+typedef _DouyuPlayAttempt = ({
+  List<String> urls,
+  String auth,
+  bool authRejected,
+  String? downgradeLabel,
+});
 
 class DouyuPlayData {
   final int rate;

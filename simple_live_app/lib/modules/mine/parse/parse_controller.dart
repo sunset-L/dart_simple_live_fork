@@ -110,15 +110,14 @@ class ParseController extends GetxController {
     final page = Get.currentRoute;
     final scope = LiveRequestScope();
     _urlScope = scope;
-    int? authorizationRevision;
+    int? douyuAccountEpoch;
     bool isCurrent() =>
         !_closed &&
         !isClosed &&
         identical(_urlScope, scope) &&
         Get.currentRoute == page &&
-        (authorizationRevision == null ||
-            authorizationRevision ==
-                DouyuAccountService.instance.authorizationRevision);
+        (douyuAccountEpoch == null ||
+            douyuAccountEpoch == DouyuAccountService.instance.accountEpoch);
     try {
       final parseResult = await parse(e).timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
@@ -130,14 +129,16 @@ class ParseController extends GetxController {
       }
       final site = parseResult[1] as Site;
       final liveSite = site.liveSite;
-      final session = liveSite is DouyuSite
-          ? DouyuAccountService.instance.requireProjectionSession()
-          : null;
-      if (liveSite is DouyuSite) {
-        authorizationRevision =
-            DouyuAccountService.instance.authorizationRevision;
-      }
+      final douyuAccount =
+          liveSite is DouyuSite ? DouyuAccountService.instance : null;
       _setUrlLoading(true);
+      if (douyuAccount != null) {
+        douyuAccountEpoch = douyuAccount.accountEpoch;
+        await scope
+            .run(douyuAccount.prepareProjectionSession)
+            .timeout(const Duration(seconds: 20));
+        if (!isCurrent()) return;
+      }
       final detail = await scope
           .run(() => site.liveSite.getRoomDetail(roomId: parseResult.first))
           .timeout(const Duration(seconds: 20));
@@ -169,11 +170,11 @@ class ParseController extends GetxController {
           .run(() => liveSite is BiliBiliSite
               ? liveSite.getCastPlayUrlsByRoomId(
                   roomId: detail.roomId, quality: quality)
-              : liveSite is DouyuSite
-                  ? DouyuSite().getProjectionPlayUrlsByRoomId(
+              : douyuAccount != null
+                  ? douyuAccount.getProjectionPlayUrls(
                       roomId: detail.roomId,
                       quality: quality,
-                      session: session!)
+                    )
                   : liveSite.getPlayUrls(detail: detail, quality: quality))
           .timeout(const Duration(seconds: 20));
       _setUrlLoading(false);

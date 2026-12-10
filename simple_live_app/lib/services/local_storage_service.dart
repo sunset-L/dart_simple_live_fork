@@ -164,6 +164,9 @@ class LocalStorageService extends GetxService {
   static const String kDouyuAuth = "DouyuAuth";
   static const String kDouyuAuthorization = "DouyuAuthorization";
 
+  /// 当前斗鱼账号的本机续期凭据。
+  static const String kDouyuRenewalCredentials = "DouyuRenewalCredentials";
+
   ///主题色
   static const String kStyleColor = "kStyleColor";
 

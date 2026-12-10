@@ -401,14 +401,13 @@ class RemoteSyncWebDAVController extends BaseController {
         try {
           final box = LocalStorageService.instance.settingsBox;
           final settings = Map<dynamic, dynamic>.from(jsonData);
-          for (final key in {
+          final accountKeys = {
             ...DouyinAccountService.storageKeys,
             ...DouyuAccountService.storageKeys,
-          }) {
-            settings.remove(key);
-            if (box.containsKey(key)) settings[key] = box.get(key);
-          }
-          await box.clear();
+          };
+          settings.removeWhere((key, _) => accountKeys.contains(key));
+          await box.deleteAll(
+              box.keys.where((key) => !accountKeys.contains(key)).toList());
           await box.putAll(settings);
           Log.i('已同步用户设置');
         } catch (e) {

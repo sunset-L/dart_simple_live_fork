@@ -203,22 +203,17 @@ class OtherSettingsController extends BaseController {
       }
       stage = "准备还原配置";
       final storage = LocalStorageService.instance;
-      final currentAccountSettings = {
-        for (final key in {
-          ...DouyinAccountService.storageKeys,
-          ...DouyuAccountService.storageKeys,
-        })
-          if (storage.settingsBox.containsKey(key))
-            key: storage.settingsBox.get(key),
+      final accountKeys = {
+        ...DouyinAccountService.storageKeys,
+        ...DouyuAccountService.storageKeys,
       };
       // 普通设置不直接覆盖账号，由账号服务统一校验、持久化并更新运行态。
-      config.removeWhere((key, _) =>
-          DouyinAccountService.storageKeys.contains(key) ||
-          DouyuAccountService.storageKeys.contains(key));
-      config.addAll(currentAccountSettings);
+      config.removeWhere((key, _) => accountKeys.contains(key));
       stage = "还原普通设置";
       restoreStarted = true;
-      await storage.settingsBox.clear();
+      await storage.settingsBox.deleteAll(storage.settingsBox.keys
+          .where((key) => !accountKeys.contains(key))
+          .toList());
       await storage.settingsBox.putAll(config);
       stage = "还原弹幕屏蔽配置";
       await storage.shieldBox.clear();
@@ -247,14 +242,18 @@ class OtherSettingsController extends BaseController {
     }
   }
 
-  void resetDefaultConfig() {
-    Utils.showAlertDialog("是否重置所有配置为默认值?").then((value) {
-      if (value) {
-        LocalStorageService.instance.settingsBox.clear();
-        LocalStorageService.instance.shieldBox.clear();
-        SmartDialog.showToast("重置成功,重启生效");
-      }
-    });
+  Future<void> resetDefaultConfig() async {
+    if (!await Utils.showAlertDialog("是否重置所有配置为默认值?")) return;
+    try {
+      final storage = LocalStorageService.instance;
+      await DouyuAccountService.instance.clearAuth();
+      await storage.settingsBox.clear();
+      await storage.shieldBox.clear();
+      SmartDialog.showToast("重置成功，重启生效");
+    } catch (e) {
+      Log.logPrint("重置配置失败（${e.runtimeType}）");
+      SmartDialog.showToast("重置配置失败，请重试");
+    }
   }
 }
 

@@ -202,7 +202,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             : null;
     final roomDetail = detail.value;
     final liveSite = site.liveSite;
-    int? authorizationRevision;
+    int? douyuAccountEpoch;
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         !_disposed &&
@@ -214,9 +214,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         (selectedQuality == null ||
             (selectedQualityIndex < qualites.length &&
                 identical(qualites[selectedQualityIndex], selectedQuality))) &&
-        (authorizationRevision == null ||
-            authorizationRevision ==
-                DouyuAccountService.instance.authorizationRevision);
+        (douyuAccountEpoch == null ||
+            douyuAccountEpoch == DouyuAccountService.instance.accountEpoch);
     const changed = {'error': '直播间、画质或线路已变化，请重新打开投屏'};
     final scope = LiveRequestScope();
     final parentCancellation = LiveRequestScope.currentCancelToken;
@@ -249,27 +248,24 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
               'platform': 'bilibili',
             };
           } else if (liveSite is DouyuSite) {
-            // 外部取流隔离普通播放的授权诊断状态，不复用本机已连接的 FLV。
-            final castSite = DouyuSite()..dyAuth = liveSite.dyAuth;
             final originalStream = arguments['originalStream'] == true;
             // 最高档沿用官方列表首项，rate=0 在部分房间仅为 1080P。
             final castQuality =
                 originalStream ? qualites.first : selectedQuality;
             final account = DouyuAccountService.instance;
             if (originalStream) {
-              authorizationRevision = account.authorizationRevision;
+              douyuAccountEpoch = account.accountEpoch;
             }
             final sources = originalStream
-                ? await castSite.getProjectionPlayUrlsByRoomId(
+                ? await account.getProjectionPlayUrls(
                     roomId: roomDetail.roomId,
                     quality: castQuality,
-                    session: account.requireProjectionSession(),
                   )
-                : await castSite.getHlsPlayUrlsByRoomId(
+                : await (DouyuSite()..dyAuth = liveSite.dyAuth)
+                    .getHlsPlayUrlsByRoomId(
                     roomId: roomDetail.roomId,
                   );
-            if (originalStream &&
-                authorizationRevision != account.authorizationRevision) {
+            if (originalStream && douyuAccountEpoch != account.accountEpoch) {
               return {'error': '斗鱼账号授权已变化，请重新投屏'};
             }
             result = {
@@ -2826,7 +2822,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     final scope = LiveRequestScope();
     _directLinkScope = scope;
     final account = DouyuAccountService.instance;
-    final authorizationRevision = account.authorizationRevision;
+    final douyuAccountEpoch = account.accountEpoch;
     bool isCurrent() =>
         _isPlaybackCurrent(generation) &&
         !_disposed &&
@@ -2836,7 +2832,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         identical(site, selectedSite) &&
         roomId == selectedRoom &&
         (selectedSite.liveSite is! DouyuSite ||
-            authorizationRevision == account.authorizationRevision);
+            douyuAccountEpoch == account.accountEpoch);
     var copying = false;
     try {
       final sourceUrl = await nativePlayer.getCurrentUrl();
@@ -2848,7 +2844,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       final liveSite = selectedSite.liveSite;
       if (liveSite is DouyuSite) {
-        final session = account.requireProjectionSession();
+        if (!account.hasAuth.value) account.requireProjectionSession();
         final qualities =
             qualites.where((item) => item.data is DouyuPlayData).toList();
         if (qualities.isEmpty) {
@@ -2862,10 +2858,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         if (!isCurrent() || quality == null) return;
         _showToast('正在获取${quality.quality}直链…');
         final playUrl = await scope
-            .run(() => DouyuSite().getProjectionPlayUrlsByRoomId(
+            .run(() => account.getProjectionPlayUrls(
                   roomId: roomDetail.roomId,
                   quality: quality,
-                  session: session,
                 ))
             .timeout(const Duration(seconds: 20));
         if (!isCurrent()) return;
