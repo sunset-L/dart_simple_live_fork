@@ -47,6 +47,10 @@ class DouyinAccountService extends GetxService {
     'sid_tt',
   };
   Map<String, List<Map<String, dynamic>>> _cookies = {};
+  bool _manualAuthorization = false;
+
+  // 一个接口在本次授权期间共用同一次读取结果，分页沿用首屏的会话。
+  final _webSearchCookies = <Uri, Future<List<Map<String, dynamic>>>>{};
 
   bool get searchAuthorizationReady =>
       hasAuthorization.value &&
@@ -76,6 +80,7 @@ class DouyinAccountService extends GetxService {
     hasCookie.value = cookie.isNotEmpty;
     final saved =
         storage.getValue<Map>(LocalStorageService.kDouyinAuthorization, {});
+    _manualAuthorization = saved['source'] == 'manual';
     final savedCookies = saved['cookies'];
     if (savedCookies is Map) {
       for (final entry in savedCookies.entries) {
@@ -186,6 +191,7 @@ class DouyinAccountService extends GetxService {
     await LocalStorageService.instance
         .setValue(LocalStorageService.kDouyinAuthorization, savedAuthorization);
     _cookies = snapshot;
+    _manualAuthorization = savedAuthorization['source'] == 'manual';
     _updateAuthorizationState();
     await setCookie(manualCookie);
     final disabled = <String>[];
@@ -213,8 +219,7 @@ class DouyinAccountService extends GetxService {
         ? _authorizedCookie(DouyinAuthorizationUse.danmaku)
         : '';
     site.searchCookieProvider = () async => requireSearchAuthorization();
-    site.searchCookieProviderForUrl =
-        (url) async => requireSearchAuthorization(url: url);
+    site.searchCookieProviderForUrl = _searchCookieForUrl;
   }
 
   static bool _usable(Map<String, dynamic> cookie) {
@@ -229,12 +234,22 @@ class DouyinAccountService extends GetxService {
         expires > DateTime.now().millisecondsSinceEpoch;
   }
 
+  static bool _isSessionCookie(Map<String, dynamic> cookie) =>
+      _sessionNames.contains(cookie['name']) && _usable(cookie);
+
   static bool _hasSession(Iterable<Map<String, dynamic>> cookies) =>
-      cookies.any(
-        (cookie) => _usable(cookie) && _sessionNames.contains(cookie['name']),
-      );
+      cookies.any(_isSessionCookie);
+
+  static List<(String, String)> _sessionCookies(
+          Iterable<Map<String, dynamic>> cookies) =>
+      [
+        for (final cookie in cookies)
+          if (_isSessionCookie(cookie))
+            (cookie['name'] as String, cookie['value'] as String),
+      ];
 
   void _updateAuthorizationState() {
+    _webSearchCookies.clear();
     hasAuthorization.value = _hasSession([
       ...?_cookies['https://www.douyin.com/'],
       ...?_cookies['https://live.douyin.com/'],
@@ -289,33 +304,77 @@ class DouyinAccountService extends GetxService {
     return issues.isEmpty ? null : issues.join('；');
   }
 
-  String _authorizedCookie(DouyinAuthorizationUse use) {
+  List<Map<String, dynamic>> _authorizedCookies(DouyinAuthorizationUse use) {
     final issue = _authorizationIssue(use);
     if (issue != null) {
       throw CoreError(
           '${_authorizationLabel(use)}不可用：Cookie $issue。请到账号管理更新 Cookie');
     }
-    return _cookieHeader(_cookies[_authorizationUrl(use)] ?? []);
+    return _cookies[_authorizationUrl(use)] ?? [];
   }
+
+  String _authorizedCookie(DouyinAuthorizationUse use) =>
+      _cookieHeader(_authorizedCookies(use));
 
   String _cookieHeader(Iterable<Map<String, dynamic>> cookies) => cookies
       .where(_usable)
       .map((cookie) => '${cookie['name']}=${cookie['value']}')
       .join('; ');
 
-  String requireSearchAuthorization({Uri? url}) {
+  String requireSearchAuthorization({Uri? url}) =>
+      _cookieHeader(_savedSearchCookies(url).cookies);
+
+  ({List<Map<String, dynamic>> cookies, String source}) _savedSearchCookies(
+      Uri? url) {
     if (!searchAuthEnabled.value) {
       throw CoreError('请到账号管理的“抖音直播”完成网页登录授权，并启用搜索授权');
     }
     final endpointCookies = _cookies[url?.toString()];
-    final (header, source) =
-        endpointCookies != null && _hasSession(endpointCookies)
-            ? (_cookieHeader(endpointCookies), '接口')
-            : (_authorizedCookie(DouyinAuthorizationUse.search), '首页');
-    if (url?.path.endsWith('/search/') == true) {
+    return endpointCookies != null && _hasSession(endpointCookies)
+        ? (cookies: endpointCookies, source: '接口')
+        : (
+            cookies: _authorizedCookies(DouyinAuthorizationUse.search),
+            source: '首页'
+          );
+  }
+
+  Future<String> _searchCookieForUrl(Uri url) async {
+    var current = const <Map<String, dynamic>>[];
+    if (searchAuthEnabled.value &&
+        !_manualAuthorization &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        authorizationUrls.contains(url.toString())) {
+      final snapshot = _cookies;
+      final cookies =
+          await (_webSearchCookies[url] ??= _readWebSearchCookies(url));
+      if (identical(snapshot, _cookies)) current = cookies;
+    }
+
+    final saved = _savedSearchCookies(url);
+    final savedHeader = _cookieHeader(saved.cookies);
+    final savedSession = _sessionCookies(saved.cookies);
+    final useCurrent = savedSession.isNotEmpty &&
+        listEquals(savedSession, _sessionCookies(current));
+    final header = useCurrent ? _cookieHeader(current) : savedHeader;
+    if (url.path.endsWith('/search/')) {
+      final source = useCurrent
+          ? '本机网页登录（${header == savedHeader ? '与保存一致' : '有更新'}）'
+          : saved.source;
       debugPrint('[抖音搜索] 授权快照=$source');
     }
     return header;
+  }
+
+  Future<List<Map<String, dynamic>>> _readWebSearchCookies(Uri url) async {
+    try {
+      final cookies = await CookieManager.instance()
+          .getCookies(url: WebUri(url.toString()))
+          .timeout(const Duration(seconds: 2));
+      return [for (final cookie in cookies) cookie.toJson()];
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// 保存完整 Cookie 及来源浏览器信息，保存动作不会自动打开任何用途开关。
@@ -332,7 +391,9 @@ class DouyinAccountService extends GetxService {
   }
 
   Future<void> _saveAuthorizationCookies(
-      Map<String, List<Cookie>> cookies) async {
+    Map<String, List<Cookie>> cookies, {
+    bool manual = false,
+  }) async {
     final snapshot = <String, List<Map<String, dynamic>>>{
       for (final entry in cookies.entries)
         if (authorizationUrls.contains(entry.key))
@@ -342,10 +403,12 @@ class DouyinAccountService extends GetxService {
         .setValue(LocalStorageService.kDouyinAuthorization, {
       'version': 1,
       'userAgent': DouyinSite.kDefaultUserAgent,
+      'source': manual ? 'manual' : 'webview',
       'savedAt': DateTime.now().millisecondsSinceEpoch,
       'cookies': snapshot,
     });
     _cookies = snapshot;
+    _manualAuthorization = manual;
     _updateAuthorizationState();
     // 更换为不完整 Cookie 时，不能留下已开启但实际无效的用途开关。
     for (final use in DouyinAuthorizationUse.values) {
@@ -380,7 +443,9 @@ class DouyinAccountService extends GetxService {
     }
     if (cookies.isEmpty) throw CoreError('未找到有效的 Cookie 字段，请检查输入内容');
     await _saveAuthorizationCookies(
-        {for (final url in authorizationUrls) url: cookies});
+      {for (final url in authorizationUrls) url: cookies},
+      manual: true,
+    );
     final ttwid = cookieValue(normalized, 'ttwid');
     await setCookie(ttwid.isEmpty ? '' : 'ttwid=$ttwid');
     return hasAuthorization.value;
@@ -427,6 +492,7 @@ class DouyinAccountService extends GetxService {
     await LocalStorageService.instance
         .removeValue(LocalStorageService.kDouyinAuthorization);
     _cookies = {};
+    _manualAuthorization = false;
     _updateAuthorizationState();
     authorizationRevision.value++;
     await setCookie('');
