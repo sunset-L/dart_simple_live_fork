@@ -22,7 +22,9 @@ import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 
 class RemoteSyncWebDAVController extends BaseController {
   // ui
@@ -34,6 +36,7 @@ class RemoteSyncWebDAVController extends BaseController {
   var isSyncBilibiliAccount = true.obs;
   var isSyncDouyuAccount = true.obs;
   var isSyncDouyinAccount = true.obs;
+  var isSyncKuaishouAccount = true.obs;
 
   late DAVClient davClient;
   var user = "--".obs;
@@ -46,6 +49,7 @@ class RemoteSyncWebDAVController extends BaseController {
   final _userBilibiliAccountJsonName = 'SimpleLive_bilibili_account.json';
   final _userDouyuAccountJsonName = 'SimpleLive_douyu_account.json';
   final _userDouyinAccountJsonName = 'SimpleLive_douyin_account.json';
+  final _userKuaishouAccountJsonName = 'SimpleLive_kuaishou_account.json';
   final _userSettingsJsonName = 'SimpleLive_Settings.json';
 
   @override
@@ -139,8 +143,16 @@ class RemoteSyncWebDAVController extends BaseController {
 
   // webDAV上传到云端
   Future<void> doWebDAVUpload() async {
+    final kuaishou = isSyncKuaishouAccount.value
+        ? KuaishouAccountService.instance.authorization
+        : const KuaishouAuthorization();
+    final issue = kuaishou.hasData ? kuaishou.issue : null;
+    if (issue != null) {
+      SmartDialog.showToast(issue);
+      return;
+    }
     SmartDialog.showLoading(msg: "正在上传到云端");
-    _backupData().then((value) async {
+    _backupData(kuaishou).then((value) async {
       SmartDialog.dismiss();
       if (value.isNotEmpty) {
         var result = await davClient.backup(Uint8List.fromList(value));
@@ -162,7 +174,7 @@ class RemoteSyncWebDAVController extends BaseController {
   }
 
   // 备份所有数据
-  Future<List<int>> _backupData() async {
+  Future<List<int>> _backupData(KuaishouAuthorization kuaishou) async {
     final archive = Archive();
     List<int> zipBytes = [];
     // 获取本地备份路径
@@ -211,7 +223,8 @@ class RemoteSyncWebDAVController extends BaseController {
       var settingList = LocalStorageService.instance.settingsBox.toMap()
         ..removeWhere((key, _) =>
             DouyinAccountService.storageKeys.contains(key) ||
-            DouyuAccountService.storageKeys.contains(key));
+            DouyuAccountService.storageKeys.contains(key) ||
+            KuaishouAccountService.storageKeys.contains(key));
       var dataSettingListMap = {'data': settingList};
       final settingJsonFile = File(join(profile.path, _userSettingsJsonName));
       await settingJsonFile.writeAsString(jsonEncode(dataSettingListMap));
@@ -242,6 +255,11 @@ class RemoteSyncWebDAVController extends BaseController {
         archive.addFile(
             ArchiveFile(_userDouyinAccountJsonName, bytes.length, bytes));
       }
+      if (kuaishou.hasData) {
+        final bytes = utf8.encode(jsonEncode({'data': kuaishou.toJson()}));
+        archive.addFile(
+            ArchiveFile(_userKuaishouAccountJsonName, bytes.length, bytes));
+      }
       final zipEncoder = ZipEncoder();
       zipBytes = zipEncoder.encode(archive);
       profile.clearSync();
@@ -265,6 +283,8 @@ class RemoteSyncWebDAVController extends BaseController {
       Map<String, dynamic>? legacyDouyin;
       ArchiveFile? douyuFile;
       Map<String, dynamic>? legacyDouyu;
+      ArchiveFile? kuaishouFile;
+      Map<String, Object?>? legacyKuaishou;
       for (final file in archive) {
         if (!file.isFile) continue;
         if (file.name == _userDouyinAccountJsonName) {
@@ -273,6 +293,10 @@ class RemoteSyncWebDAVController extends BaseController {
         }
         if (file.name == _userDouyuAccountJsonName) {
           douyuFile = file;
+          continue;
+        }
+        if (file.name == _userKuaishouAccountJsonName) {
+          kuaishouFile = file;
           continue;
         }
         if (file.name == _userSettingsJsonName) {
@@ -284,8 +308,33 @@ class RemoteSyncWebDAVController extends BaseController {
             if (isSyncDouyuAccount.value) {
               legacyDouyu = DouyuAccountService.accountFromSettings(settings);
             }
+            if (isSyncKuaishouAccount.value) {
+              legacyKuaishou =
+                  KuaishouAccountService.accountFromSettings(settings);
+            }
           }
         }
+      }
+
+      var kuaishou = const KuaishouAuthorization();
+      if (isSyncKuaishouAccount.value &&
+          (kuaishouFile != null || legacyKuaishou != null)) {
+        final account = kuaishouFile == null
+            ? legacyKuaishou
+            : _readArchiveData(kuaishouFile);
+        if (account is! Map) {
+          SmartDialog.showToast('快手账号备份格式不正确');
+          return;
+        }
+        kuaishou = KuaishouAuthorization.fromJson(account);
+        final issue = kuaishou.hasData ? kuaishou.issue : null;
+        if (issue != null) {
+          SmartDialog.showToast(issue);
+          return;
+        }
+      }
+
+      for (final file in archive) {
         await _recovery(file);
       }
       final disabled = <String>[];
@@ -313,6 +362,10 @@ class RemoteSyncWebDAVController extends BaseController {
               .importAccount(Map<String, dynamic>.from(account));
           Log.i('已恢复斗鱼账号');
         }
+      }
+      if (kuaishou.hasData) {
+        await KuaishouAccountService.instance.saveAuthorization(kuaishou);
+        Log.i('已恢复快手账号');
       }
       DateTime recoverTime = DateTime.now();
       lastRecoverTime.value = Utils.parseTime(recoverTime);
@@ -404,6 +457,7 @@ class RemoteSyncWebDAVController extends BaseController {
           final accountKeys = {
             ...DouyinAccountService.storageKeys,
             ...DouyuAccountService.storageKeys,
+            ...KuaishouAccountService.storageKeys,
           };
           settings.removeWhere((key, _) => accountKeys.contains(key));
           await box.deleteAll(
@@ -448,5 +502,9 @@ class RemoteSyncWebDAVController extends BaseController {
 
   void changeIsSyncDouyinAccount() {
     isSyncDouyinAccount.value = !isSyncDouyinAccount.value;
+  }
+
+  void changeIsSyncKuaishouAccount() {
+    isSyncKuaishouAccount.value = !isSyncKuaishouAccount.value;
   }
 }

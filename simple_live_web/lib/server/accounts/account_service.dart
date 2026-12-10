@@ -9,10 +9,10 @@ import 'package:simple_live_core/simple_live_core.dart';
 import '../library/library_service.dart';
 import '../storage/data_directory.dart';
 import '../sync/douyin_account_sync_store.dart';
+import 'browser_login.dart';
 import 'douyin_authorization.dart';
-import 'douyin_browser_login.dart';
 
-const accountSites = ['bilibili', 'douyu', 'douyin'];
+const accountSites = ['bilibili', 'douyu', 'douyin', 'kuaishou'];
 
 Map<String, dynamic> normalizeAccounts(Object? value) {
   if (value is! Map<String, dynamic>) {
@@ -25,6 +25,25 @@ Map<String, dynamic> normalizeAccounts(Object? value) {
     }
     if (entry.key == 'douyin') {
       result[entry.key] = normalizeDouyinAccount(entry.value);
+      continue;
+    }
+    if (entry.key == 'kuaishou') {
+      final raw = entry.value;
+      if (raw == '') {
+        result[entry.key] = const KuaishouAuthorization().toJson();
+        continue;
+      }
+      if (raw is! Map ||
+          raw['cookie'] is! String ||
+          raw['kww'] is! String ||
+          raw['cookieExpiresAt'] is! int) {
+        throw const FormatException('快手账号数据格式无效');
+      }
+      final account = KuaishouAuthorization.fromJson(raw);
+      if (!account.hasValidFormat) {
+        throw const FormatException('快手账号数据格式无效');
+      }
+      result[entry.key] = account.toJson();
       continue;
     }
     if (entry.value is! String || (entry.value as String).length > 50000) {
@@ -74,15 +93,16 @@ class AccountService {
   Map<String, dynamic> _data = normalizeAccounts({
     for (final site in accountSites) site: '',
   });
-  final _browserLogin = DouyinBrowserLogin();
-  String? _douyinLoginId;
-  String? _douyinLoginRevision;
+  final _browserLogins = {
+    for (final site in BrowserLoginSite.values) site: BrowserLogin(site),
+  };
+  final _browserSessions = <BrowserLoginSite, ({String id, String revision})>{};
   final _states = <String, Map<String, dynamic>>{};
   final _qr = <String, ({String key, String revision, DateTime expires})>{};
   final _polling = <String>{};
 
   bool get hasPendingLogin =>
-      _browserLogin.pending ||
+      _browserLogins.values.any((login) => login.pending) ||
       _polling.isNotEmpty ||
       _qr.values.any((session) => session.expires.isAfter(DateTime.now()));
 
@@ -153,43 +173,83 @@ class AccountService {
       ..streamCookieProvider = (() async => _douyin.cookieFor('stream'))
       ..searchCookieProvider = (() async => _douyin.cookieFor('search'))
       ..danmakuCookieProvider = (() async => _douyin.cookieFor('danmaku'));
+    final kuaishou = _kuaishou;
+    sites['kuaishou'] = KuaishouSite()..authorizationProvider = () => kuaishou;
     onChanged();
   });
 
   DouyinAuthorization get _douyin =>
       DouyinAuthorization(_data['douyin'] as Map<String, dynamic>);
+  KuaishouAuthorization get _kuaishou =>
+      KuaishouAuthorization.fromJson(_data['kuaishou']);
 
-  Map<String, dynamic> _summary() => {
-    'revision': _revision ?? '',
-    'douyin': _douyin.summary(browserLoginSupported: _browserLogin.supported),
-    'items': [
-      for (final site in [...accountSites, 'huya'])
-        {
-          'site': site,
-          'configured': site == 'douyin'
-              ? _douyin.hasData
-              : (_data[site] as String? ?? '').isNotEmpty,
-          'state': site == 'huya'
-              ? 'default'
-              : site == 'douyin'
-              ? (_douyin.hasAuthorization
+  Map<String, dynamic> _summary() {
+    final douyin = _douyin;
+    final kuaishou = _kuaishou;
+    final kuaishouIssue = kuaishouAuthorizationIssue;
+    final browserLoginSupported =
+        _browserLogins[BrowserLoginSite.douyin]!.supported;
+    return {
+      'revision': _revision ?? '',
+      'douyin': douyin.summary(browserLoginSupported: browserLoginSupported),
+      'kuaishou': {
+        'hasAuthorization': kuaishouIssue == null,
+        'issue': kuaishouIssue,
+        'cookieExpiresAt': kuaishou.cookieExpiresAt,
+        'browserLoginSupported': browserLoginSupported,
+      },
+      'items': [
+        for (final site in [...accountSites, 'huya'])
+          {
+            'site': site,
+            'configured': switch (site) {
+              'douyin' => douyin.hasData,
+              'kuaishou' => kuaishou.hasData,
+              _ => (_data[site] as String? ?? '').isNotEmpty,
+            },
+            'state': switch (site) {
+              'huya' => 'default',
+              'douyin' =>
+                douyin.hasAuthorization
                     ? 'valid'
-                    : _douyin.hasData
+                    : douyin.hasData
                     ? 'saved'
-                    : 'default')
-              : (_data[site] as String).isEmpty
-              ? 'empty'
-              : 'saved',
-          if (site == 'douyin')
-            'message': _douyin.hasAuthorization
-                ? '已保存登录 Cookie · 请按需启用授权用途'
-                : _douyin.hasData
-                ? '已保存 Cookie · 缺少有效登录凭证'
-                : '游客模式',
-          ...?_states[site],
-        },
-    ],
-  };
+                    : 'default',
+              'kuaishou' =>
+                kuaishouIssue == null
+                    ? 'saved'
+                    : kuaishou.hasData
+                    ? 'invalid'
+                    : 'default',
+              _ => (_data[site] as String).isEmpty ? 'empty' : 'saved',
+            },
+            if (site == 'douyin')
+              'message': douyin.hasAuthorization
+                  ? '已保存登录 Cookie · 请按需启用授权用途'
+                  : douyin.hasData
+                  ? '已保存 Cookie · 缺少有效登录凭证'
+                  : '游客模式',
+            if (site == 'kuaishou')
+              'message': kuaishouIssue == null
+                  ? '已保存搜索和弹幕授权'
+                  : kuaishou.hasData
+                  ? kuaishouIssue
+                  : '搜索和弹幕需登录',
+            ...?_states[site],
+          },
+      ],
+    };
+  }
+
+  String? get kuaishouAuthorizationIssue =>
+      _kuaishou.issue?.replaceAll('账号设置', '账号管理');
+
+  void _checkKuaishouBackupAccount(Object? value) {
+    final account = KuaishouAuthorization.fromJson(value);
+    if (!account.hasData) return;
+    final issue = account.issue;
+    if (issue != null) throw FormatException(issue.replaceAll('账号设置', '账号管理'));
+  }
 
   void requireDouyinSearchAuthorization() {
     if (!_douyin.enabled('search')) {
@@ -261,12 +321,15 @@ class AccountService {
         selected.any((site) => !accountSites.contains(site))) {
       throw const FormatException('请选择有效的账号类型');
     }
+    if (selected.contains('kuaishou')) {
+      _checkKuaishouBackupAccount(_data['kuaishou']);
+    }
     return {for (final site in selected) site as String: _data[site]!};
   }
 
   Future<void> _verify(String site) async {
     final revision = _revision;
-    if (site == 'douyin') return;
+    if (site == 'douyin' || site == 'kuaishou') return;
     final credential = _data[site] as String;
     if (credential.isEmpty) return;
     var state = <String, dynamic>{
@@ -319,18 +382,28 @@ class AccountService {
   Future<Object> handle(Map<String, dynamic> body) async {
     await refresh();
     final action = body['action'];
-    if (action is String && action.startsWith('douyin-')) {
-      return _handleDouyin(action, body);
+    if (action is String) {
+      for (final site in BrowserLoginSite.values) {
+        final prefix = '${site.name}-login-';
+        if (action.startsWith(prefix)) {
+          return _handleBrowserLogin(
+            site,
+            action.substring(prefix.length),
+            body,
+          );
+        }
+      }
+      if (action.startsWith('douyin-')) return _handleDouyin(action, body);
+      if (action == 'kuaishou-cookie') return _saveKuaishouCookie(body);
     }
     if (action == 'export') {
       return {'data': await export(body['revision'], body['sites'])};
     }
-    if (action == 'validate') {
-      normalizeAccounts(body['data']);
-      return {'status': true};
-    }
-    if (action == 'restore') {
-      await _save(body['revision'], normalizeAccounts(body['data']));
+    if (action == 'validate' || action == 'restore') {
+      final patch = normalizeAccounts(body['data']);
+      _checkKuaishouBackupAccount(patch['kuaishou']);
+      if (action == 'validate') return {'status': true};
+      await _save(body['revision'], patch);
       return _summary();
     }
     if (['save', 'clear', 'check'].contains(action)) {
@@ -351,10 +424,13 @@ class AccountService {
           };
         }
         await _save(body['revision'], patch);
-        if (site == 'douyin' && action == 'clear') {
-          await _browserLogin.cancel(null);
-          _douyinLoginId = null;
-          _douyinLoginRevision = null;
+        if (action == 'clear') {
+          for (final browserSite in BrowserLoginSite.values) {
+            if (browserSite.name == site) {
+              await _browserLogins[browserSite]!.cancel(null);
+              _browserSessions.remove(browserSite);
+            }
+          }
         }
       }
       if (action != 'clear') await _verify(site as String);
@@ -445,37 +521,83 @@ class AccountService {
     throw const FormatException('未知账号操作');
   }
 
-  Future<Object> _handleDouyin(String action, Map<String, dynamic> body) async {
+  Future<Object> _handleBrowserLogin(
+    BrowserLoginSite site,
+    String action,
+    Map<String, dynamic> body,
+  ) async {
+    final browser = _browserLogins[site]!;
     final sessionId = body['sessionId'];
-    if (action == 'douyin-login-cancel') {
+    if (action == 'cancel') {
       if (sessionId is! String) throw const FormatException('登录会话无效');
-      await _browserLogin.cancel(sessionId);
-      if (_douyinLoginId == sessionId) {
-        _douyinLoginId = null;
-        _douyinLoginRevision = null;
+      await browser.cancel(sessionId);
+      if (_browserSessions[site]?.id == sessionId) {
+        _browserSessions.remove(site);
       }
       return {'status': true};
     }
-    _expect(body['revision']);
-    if (action == 'douyin-login-start') {
-      final session = await _browserLogin.start();
-      if (_douyinLoginId != session['sessionId']) {
-        _douyinLoginId = session['sessionId'] as String;
-        _douyinLoginRevision = body['revision'] as String;
+    final revision = body['revision'];
+    _expect(revision);
+    if (action == 'start') {
+      final session = await browser.start();
+      final id = session['sessionId'] as String;
+      if (_browserSessions[site]?.id != id) {
+        _browserSessions[site] = (id: id, revision: revision as String);
       }
       return session;
     }
-    if (action == 'douyin-login-finish') {
+    if (action == 'finish') {
       if (sessionId is! String) throw const FormatException('登录会话无效');
-      if (_douyinLoginId != sessionId ||
-          _douyinLoginRevision != body['revision']) {
+      final session = _browserSessions[site];
+      if (session == null ||
+          session.id != sessionId ||
+          session.revision != revision) {
         throw LibraryConflict();
       }
-      final account = await _browserLogin.finish(sessionId);
-      await _saveDouyinCookie(body['revision'], account);
-      _douyinLoginId = null;
-      _douyinLoginRevision = null;
-    } else if (action == 'douyin-cookie') {
+      final account = await browser.finish(sessionId);
+      if (_browserSessions[site]?.id == sessionId) {
+        _browserSessions.remove(site);
+      }
+      if (site == BrowserLoginSite.douyin) {
+        await _saveDouyinCookie(revision, account);
+      } else {
+        await _save(revision, {'kuaishou': account});
+      }
+      return _summary();
+    }
+    throw const FormatException('未知网页登录操作');
+  }
+
+  Future<Object> _saveKuaishouCookie(Map<String, dynamic> body) async {
+    final revision = body['revision'];
+    _expect(revision);
+    final input = body['credential'];
+    final kww = body['kww'] ?? '';
+    if (input is! String ||
+        input.length > 16384 ||
+        kww is! String ||
+        kww.length > 4096) {
+      throw const FormatException('快手 Cookie 或弹幕凭证格式无效');
+    }
+    final account = KuaishouAuthorization(
+      cookie: input.trim().replaceFirst(
+        RegExp(r'^cookie\s*:\s*', caseSensitive: false),
+        '',
+      ),
+      kww: kww.trim().replaceFirst(
+        RegExp(r'^kww:\s*', caseSensitive: false),
+        '',
+      ),
+    );
+    final issue = account.issue;
+    if (issue != null) throw FormatException(issue);
+    await _save(revision, {'kuaishou': account.toJson()});
+    return _summary();
+  }
+
+  Future<Object> _handleDouyin(String action, Map<String, dynamic> body) async {
+    _expect(body['revision']);
+    if (action == 'douyin-cookie') {
       final input = body['credential'];
       if (input is! String ||
           input.trim().isEmpty ||

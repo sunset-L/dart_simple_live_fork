@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { Library, Selection, Archive } from "../../types/library";
-import { accountSites, hasAccountData, type AccountCredentials, type DouyinAccount } from "../../types/accounts";
+import { accountSites, hasAccountData, type AccountCredentials, type DouyinAccount, type KuaishouAccount } from "../../types/accounts";
 import {
   emptyLibrary,
   record,
@@ -16,7 +16,9 @@ const accountFiles = {
   bilibili: { name: "SimpleLive_bilibili_account.json", field: "cookie" },
   douyu: { name: "SimpleLive_douyu_account.json", field: "auth" },
   douyin: { name: "SimpleLive_douyin_account.json", field: "cookie" },
+  kuaishou: { name: "SimpleLive_kuaishou_account.json", field: "cookie" },
 } as const;
+const legacySettingsFilename = "SimpleLive_Settings.json";
 
 const limit = 20 * 1024 * 1024;
 
@@ -38,8 +40,11 @@ export function readArchive(bytes: Uint8Array): Archive {
       return true;
     },
   });
-  if (![...Object.values(filenames), ...Object.values(accountFiles).map((file) => file.name)]
-    .some((name) => files[name]))
+  if (![
+    ...Object.values(filenames),
+    ...Object.values(accountFiles).map((file) => file.name),
+    legacySettingsFilename,
+  ].some((name) => files[name]))
     throw new Error("这不是 Simple Live 备份");
   return files;
 }
@@ -87,14 +92,33 @@ function douyinAccount(input: unknown): DouyinAccount {
   return data as unknown as DouyinAccount;
 }
 
+function kuaishouAccount(input: unknown): KuaishouAccount {
+  const { cookie, kww, cookieExpiresAt } = record(input);
+  if (typeof cookie !== "string" || cookie.length > 16384 || /[^\x20-\x7e]/.test(cookie) ||
+    typeof kww !== "string" || kww.length > 4096 || /[^\x20-\x7e]/.test(kww) ||
+    typeof cookieExpiresAt !== "number" || !Number.isSafeInteger(cookieExpiresAt) ||
+    cookieExpiresAt < 0 || cookieExpiresAt > 8640000000000000) throw new Error();
+  return { cookie, kww, cookieExpiresAt };
+}
+
 export function readAccounts(files: Archive, selection: Selection): AccountCredentials {
   const result: AccountCredentials = {};
   for (const site of accountSites) {
+    if (!selection[site]) continue;
     const file = accountFiles[site];
-    if (!selection[site] || !files[file.name]) continue;
+    const legacy = site === "kuaishou" && !files[file.name];
+    const contents = files[legacy ? legacySettingsFilename : file.name];
+    if (!contents) continue;
     try {
-      const data = record(record(JSON.parse(strFromU8(files[file.name]))).data);
-      if (site === "douyin" && (data.version !== undefined || "authorization" in data ||
+      const data = record(record(JSON.parse(strFromU8(contents))).data);
+      if (site === "kuaishou") {
+        const account = kuaishouAccount(legacy ? {
+          cookie: data.KuaishouCookie ?? "",
+          kww: data.KuaishouKww ?? "",
+          cookieExpiresAt: data.KuaishouCookieExpiresAt ?? 0,
+        } : data);
+        if (account.cookie.trim()) result.kuaishou = account;
+      } else if (site === "douyin" && (data.version !== undefined || "authorization" in data ||
         ["streamAuthEnabled", "searchAuthEnabled", "danmakuAuthEnabled"].some((key) => key in data))) {
         result.douyin = douyinAccount(data);
       } else {
@@ -167,17 +191,18 @@ export function makeArchive(
   for (const site of accountSites) {
     if (!selection[site]) continue;
     const value = accounts[site];
-    if (value === undefined || (site !== "douyin" && typeof value !== "string"))
+    if (value === undefined || ((site === "bilibili" || site === "douyu") && typeof value !== "string"))
       throw new Error("账号数据未读取，备份已取消");
     // 默认勾选空账号不能清除云端已有凭据，也不生成空账号备份文件。
     if (!hasAccountData(value)) continue;
     const file = accountFiles[site];
-    let account: DouyinAccount | Record<string, string>;
+    let account: DouyinAccount | KuaishouAccount | Record<string, string>;
     try {
-      account = site === "douyin" && typeof value !== "string"
-        ? douyinAccount(value) : { [file.field]: value as string };
+      if (site === "kuaishou") account = kuaishouAccount(value);
+      else if (typeof value !== "string") account = douyinAccount(value);
+      else account = { [file.field]: value };
     } catch {
-      throw new Error("抖音账号快照格式无效，备份已取消，请刷新账号后重试");
+      throw new Error("账号快照格式无效，备份已取消，请刷新账号后重试");
     }
     files[file.name] = strToU8(JSON.stringify({ data: account }));
   }

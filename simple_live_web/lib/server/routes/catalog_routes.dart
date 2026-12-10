@@ -170,11 +170,20 @@ Future<Object> _readSearch(
     // 其他平台以及未传 session 的旧调用仍使用原站点实例。
     return await search(site);
   } on CoreError catch (error) {
-    throw HttpException(_searchErrorMessage(error));
+    throw HttpException(_searchErrorMessage(error, site.id));
   }
 }
 
-String _searchErrorMessage(CoreError error) {
+String _searchErrorMessage(CoreError error, String site) {
+  if (site == 'kuaishou') {
+    return switch (error.message) {
+      '请先在账号设置中登录快手' ||
+      '快手登录已过期，请在账号设置中重新登录' ||
+      '快手登录失效或需要验证，请在账号设置中重新登录' => error.message.replaceAll('账号设置', '账号管理'),
+      '快手请求过于频繁，请稍后重试' || '请求已取消' => error.message,
+      _ => '快手搜索失败，请稍后重试。若仍失败，请到账号管理更新快手登录授权',
+    };
+  }
   const authorizationHint = '请到“账号管理”的“抖音直播”完成网页登录并启用搜索授权后重试';
   // 只透传已知的固定文案。CoreError 的 message/toString 也可能包含上游正文、
   // URL 或凭证，不能仅凭异常类型或包含中文就原样回显。

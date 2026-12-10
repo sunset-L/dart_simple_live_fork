@@ -1155,9 +1155,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         addSysMsg("当前主播未开播，正在轮播录像");
       }
       if (!isBackground) {
-        addSysMsg("开始连接弹幕服务器");
-        initDanmau();
-        liveDanmaku.start(detail.value?.danmakuData);
+        if (site.id != Constant.kKuaishou || liveStatus.value) {
+          addSysMsg("开始连接弹幕服务器");
+          initDanmau();
+          liveDanmaku.start(detail.value?.danmakuData);
+        }
         startLiveDurationTimer();
       }
     } catch (e) {
@@ -1702,16 +1704,23 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           headers: defaultUrls?.headers ?? webUrls?.headers,
         );
       } else {
-        try {
-          playUrl = await requests.run(() => site.liveSite.getPlayUrls(
-                detail: detail.value!,
-                quality: selectedQuality,
-              ));
-          if (playUrl.urls.isEmpty) throw StateError("直播地址为空");
-        } catch (_) {
+        final liveSite = site.liveSite;
+        LivePlayUrl? urls;
+        // 快手的签名地址来自房间详情，续期时先取得新的详情。
+        if (liveSite is! KuaishouSite) {
+          try {
+            urls = await requests.run(() => liveSite.getPlayUrls(
+                  detail: detail.value!,
+                  quality: selectedQuality,
+                ));
+          } catch (_) {
+            // 旧详情的取流信息可能已失效，重取后再请求一次。
+          }
+        }
+        if (urls == null || urls.urls.isEmpty) {
           if (!isCurrent()) return;
-          final newDetail = await requests
-              .run(() => site.liveSite.getRoomDetail(roomId: roomId));
+          final newDetail =
+              await requests.run(() => liveSite.getRoomDetail(roomId: roomId));
           if (!isCurrent()) return;
           if (!newDetail.status &&
               (!newDetail.isRecord ||
@@ -1720,10 +1729,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             return;
           }
           detail.value = newDetail;
-          playUrl = await requests.run(() => site.liveSite.getPlayUrls(
+          playUrl = await requests.run(() => liveSite.getPlayUrls(
                 detail: newDetail,
                 quality: selectedQuality,
               ));
+        } else {
+          playUrl = urls;
         }
       }
       if (!isCurrent()) return;
@@ -2883,12 +2894,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       final quality = qualites[currentQuality];
       _showToast("\u6b63\u5728\u83b7\u53d6\u64ad\u653e\u76f4\u94fe\u2026");
-      final playUrl = await scope
-          .run(() => liveSite is BiliBiliSite
-              ? liveSite.getCastPlayUrlsByRoomId(
-                  roomId: roomDetail.roomId, quality: quality)
-              : liveSite.getPlayUrls(detail: roomDetail, quality: quality))
-          .timeout(const Duration(seconds: 20));
+      final playUrl = await scope.run(() async {
+        if (liveSite is BiliBiliSite) {
+          return liveSite.getCastPlayUrlsByRoomId(
+              roomId: roomDetail.roomId, quality: quality);
+        }
+        final currentDetail = liveSite is KuaishouSite
+            ? await liveSite.getRoomDetail(roomId: roomDetail.roomId)
+            : roomDetail;
+        return liveSite.getPlayUrls(detail: currentDetail, quality: quality);
+      }).timeout(const Duration(seconds: 20));
       if (!isCurrent()) return;
       if (playUrl.urls.isEmpty) {
         _showToast("\u65e0\u6cd5\u8bfb\u53d6\u64ad\u653e\u5730\u5740");
@@ -2974,7 +2989,21 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void openNaviteAPP() async {
-    if (detail.value == null) {
+    final room = detail.value;
+    if (room == null) return;
+    if (site.id == Constant.kKuaishou) {
+      final url = KuaishouLiveLink.publicRoomUri(room.roomId);
+      if (url != null) {
+        try {
+          if (await launchUrlString(url.toString(),
+              mode: LaunchMode.externalApplication)) {
+            return;
+          }
+        } catch (e) {
+          Log.logPrint(e);
+        }
+      }
+      _showToast("无法打开快手直播间");
       return;
     }
     var naviteUrl = "";
@@ -3325,7 +3354,8 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       await _backgroundDanmakuStop;
       if (!_isPlaybackCurrent(generation) ||
           isBackground ||
-          !detailLoaded.value) {
+          !detailLoaded.value ||
+          (site.id == Constant.kKuaishou && !liveStatus.value)) {
         return;
       }
       initDanmau();

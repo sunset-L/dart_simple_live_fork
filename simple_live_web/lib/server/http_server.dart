@@ -25,6 +25,7 @@ final sites = <String, LiveSite>{
   'douyu': DouyuSite(),
   'huya': HuyaSite(),
   'douyin': DouyinSite(),
+  'kuaishou': KuaishouSite(),
 };
 final douyinSearchSessions = DouyinSearchSessions(sites);
 final playback = PlaybackService(sites);
@@ -97,7 +98,11 @@ Future<void> handle(HttpRequest request) async {
         await accounts.refresh();
         final socket = await WebSocketTransformer.upgrade(request);
         upgraded = true;
-        await danmaku.serve(socket, request.uri);
+        await danmaku.serve(
+          socket,
+          request.uri,
+          kuaishouAuthorizationIssue: accounts.kuaishouAuthorizationIssue,
+        );
         return;
       }
       await serveStatic(request);
@@ -139,9 +144,14 @@ Future<void> handle(HttpRequest request) async {
             .timeout(const Duration(seconds: 90));
       } else {
         await accounts.refresh();
-        if (request.uri.path == '/api/search' &&
-            request.uri.queryParameters['site'] == 'douyin') {
-          accounts.requireDouyinSearchAuthorization();
+        if (request.uri.path == '/api/search') {
+          switch (request.uri.queryParameters['site']) {
+            case 'douyin':
+              accounts.requireDouyinSearchAuthorization();
+            case 'kuaishou':
+              final issue = accounts.kuaishouAuthorizationIssue;
+              if (issue != null) throw HttpException(issue);
+          }
         }
         result = await readCatalogApi(
           request.uri,

@@ -1,4 +1,4 @@
-export const accountSites = ["bilibili", "douyu", "douyin"] as const;
+export const accountSites = ["bilibili", "douyu", "douyin", "kuaishou"] as const;
 export type AccountSite = (typeof accountSites)[number];
 export interface DouyinCookie {
   name: string;
@@ -28,18 +28,26 @@ export interface DouyinAccount {
   searchAuthEnabled: boolean;
   danmakuAuthEnabled: boolean;
 }
+export interface KuaishouAccount {
+  cookie: string;
+  kww: string;
+  cookieExpiresAt: number;
+}
 export interface AccountCredentials {
   bilibili?: string;
   douyu?: string;
   douyin?: string | DouyinAccount;
+  kuaishou?: KuaishouAccount;
 }
 export function hasAccountData(value: AccountCredentials[AccountSite]): boolean {
   if (typeof value === "string") return !!value.trim();
-  return !!value && (!!value.cookie.trim() ||
+  if (!value) return false;
+  if (!("authorization" in value)) return !!(value.cookie || value.kww || value.cookieExpiresAt);
+  return !!value.cookie.trim() ||
     Object.values(value.authorization.cookies ?? {}).some((cookies) =>
-      cookies.some((cookie) => !!cookie.name && !!cookie.value)));
+      cookies.some((cookie) => !!cookie.name && !!cookie.value));
 }
-export interface DouyinLoginSession {
+export interface BrowserLoginSession {
   sessionId: string;
   expiresAt: number;
   startRevision: string;
@@ -54,6 +62,12 @@ export interface DouyinAuthorizationSummary {
   issues: Record<DouyinAuthorizationUse, string | null>;
   browserLoginSupported: boolean;
 }
+export interface KuaishouAuthorizationSummary {
+  hasAuthorization: boolean;
+  issue: string | null;
+  cookieExpiresAt: number;
+  browserLoginSupported: boolean;
+}
 export interface AccountItem {
   site: AccountSite | "huya";
   configured: boolean;
@@ -65,6 +79,7 @@ export interface AccountSummary {
   revision: string;
   items: AccountItem[];
   douyin: DouyinAuthorizationSummary;
+  kuaishou: KuaishouAuthorizationSummary;
 }
 export interface QrSession {
   sessionId: string;

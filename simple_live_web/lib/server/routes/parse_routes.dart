@@ -1,12 +1,19 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:simple_live_core/simple_live_core.dart';
+
 const _roomIdPattern = r'^[A-Za-z0-9_-]{1,100}$';
 
 Future<Map<String, String>> parseLiveLink(Uri requestUri) async {
   final value = requestUri.queryParameters['url']?.trim() ?? '';
   if (value.isEmpty || value.length > 2000) {
     throw const FormatException('直播链接不能为空且长度不能超过 2000 个字符');
+  }
+  if (KuaishouLiveLink.parseHttpUrl(value) != null) {
+    final roomId = await KuaishouLiveLink.resolveRoomId(value);
+    if (roomId == null) throw const FormatException('无法解析快手直播链接');
+    return {'site': 'kuaishou', 'roomId': roomId};
   }
   final direct = _parseDirect(Uri.tryParse(value));
   if (direct != null) return direct;

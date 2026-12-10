@@ -4,8 +4,8 @@ import type {
   AccountCredentials,
   AccountSite,
   AccountSummary,
+  BrowserLoginSession,
   DouyinAuthorizationUse,
-  DouyinLoginSession,
   QrResult,
   QrSession,
 } from "../types/accounts";
@@ -111,64 +111,77 @@ export const qrLogin = {
     post("accounts", { action: "qr-cancel", sessionId }),
 };
 
-// 独立于组件实例串行管理浏览器窗口，避免旧 start 的迟到响应取消重开的会话。
-let browserQueue: Promise<void> = Promise.resolve();
-let browserOwner: {
-  session: DouyinLoginSession;
-  signal?: AbortSignal;
-  onAbort: () => void;
-} | undefined;
-function orderedBrowser<T>(action: () => Promise<T>): Promise<T> {
-  const result = browserQueue.then(action);
-  browserQueue = result.then(() => {}, () => {});
-  return result;
-}
-function releaseBrowser(sessionId: string) {
-  if (browserOwner?.session.sessionId !== sessionId) return;
-  browserOwner.signal?.removeEventListener("abort", browserOwner.onAbort);
-  browserOwner = undefined;
-}
-async function cancelBrowser(sessionId: string) {
-  if (browserOwner && browserOwner.session.sessionId !== sessionId) return;
-  await post("accounts", { action: "douyin-login-cancel", sessionId });
-  releaseBrowser(sessionId);
+// 在组件卸载后也要保留启动响应，才能注销对应会话并安全地重新打开。
+function createBrowserLogin(site: "douyin" | "kuaishou") {
+  let browserQueue: Promise<void> = Promise.resolve();
+  let browserOwner: {
+    session: BrowserLoginSession;
+    signal?: AbortSignal;
+    onAbort: () => void;
+  } | undefined;
+  function orderedBrowser<T>(action: () => Promise<T>): Promise<T> {
+    const result = browserQueue.then(action);
+    browserQueue = result.then(() => {}, () => {});
+    return result;
+  }
+  function releaseBrowser(sessionId: string) {
+    if (browserOwner?.session.sessionId !== sessionId) return;
+    browserOwner.signal?.removeEventListener("abort", browserOwner.onAbort);
+    browserOwner = undefined;
+  }
+  async function cancelBrowser(sessionId: string) {
+    if (browserOwner && browserOwner.session.sessionId !== sessionId) return;
+    await post("accounts", { action: `${site}-login-cancel`, sessionId });
+    releaseBrowser(sessionId);
+  }
+  const cancel = (sessionId: string) => orderedBrowser(() => cancelBrowser(sessionId));
+  return {
+    start: (revision: string, signal?: AbortSignal) => orderedBrowser(async () => {
+      if (signal?.aborted) throw abortedLogin();
+      if (browserOwner) {
+        if (!browserOwner.signal?.aborted) throw new Error("已有网页登录会话，请先取消后再重新打开");
+        await cancelBrowser(browserOwner.session.sessionId);
+      }
+      if (signal?.aborted) throw abortedLogin();
+      const result = await post<Omit<BrowserLoginSession, "startRevision">>("accounts", {
+        action: `${site}-login-start`, revision,
+      });
+      const session: BrowserLoginSession = { ...result, startRevision: revision };
+      const onAbort = () => { void cancel(session.sessionId).catch(() => {}); };
+      browserOwner = { session, signal, onAbort };
+      if (signal?.aborted) {
+        await cancelBrowser(session.sessionId);
+        throw abortedLogin();
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      return session;
+    }),
+    finish: (sessionId: string, revision: string) => orderedBrowser(async () => {
+      const owner = browserOwner;
+      if (!owner || owner.session.sessionId !== sessionId || owner.signal?.aborted)
+        throw new Error("网页登录会话已结束，请重新打开登录窗口");
+      if (owner.session.startRevision !== revision)
+        throw new Error("账号版本已变化，请取消并重新登录");
+      await mutateAccounts({ action: `${site}-login-finish`, sessionId, revision }, () => {
+        // 排队期间也可能关闭弹窗，写入前检查当前会话。
+        if (browserOwner !== owner || owner.signal?.aborted) throw abortedLogin();
+      });
+      releaseBrowser(sessionId);
+    }),
+    cancel,
+  };
 }
 export const douyinLogin = {
-  start: (revision: string, signal?: AbortSignal) => orderedBrowser(async () => {
-    if (signal?.aborted) throw abortedLogin();
-    if (browserOwner) {
-      if (!browserOwner.signal?.aborted) throw new Error("已有网页登录会话，请先取消后再重新打开");
-      await cancelBrowser(browserOwner.session.sessionId);
-    }
-    if (signal?.aborted) throw abortedLogin();
-    const result = await post<Omit<DouyinLoginSession, "startRevision">>("accounts", {
-      action: "douyin-login-start", revision,
-    });
-    const session: DouyinLoginSession = { ...result, startRevision: revision };
-    const onAbort = () => { void douyinLogin.cancel(session.sessionId).catch(() => {}); };
-    browserOwner = { session, signal, onAbort };
-    if (signal?.aborted) {
-      await cancelBrowser(session.sessionId);
-      throw abortedLogin();
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    return session;
-  }),
-  finish: (sessionId: string, revision: string) => orderedBrowser(async () => {
-    const owner = browserOwner;
-    if (!owner || owner.session.sessionId !== sessionId || owner.signal?.aborted)
-      throw new Error("网页登录会话已结束，请重新打开登录窗口");
-    if (owner.session.startRevision !== revision)
-      throw new Error("账号版本已变化，请取消并重新登录");
-    await mutateAccounts({ action: "douyin-login-finish", sessionId, revision }, () => {
-      // 等待其他账号请求期间也可能关闭弹窗，写入前再次检查所属生命周期。
-      if (browserOwner !== owner || owner.signal?.aborted) throw abortedLogin();
-    });
-    releaseBrowser(sessionId);
-  }),
-  cancel: (sessionId: string) => orderedBrowser(() => cancelBrowser(sessionId)),
+  ...createBrowserLogin("douyin"),
   saveCookie: (credential: string, revision: string) =>
     mutateAccounts({ action: "douyin-cookie", credential, revision }),
   authorize: (use: DouyinAuthorizationUse, enabled: boolean, revision: string) =>
     mutateAccounts({ action: "douyin-authorize", use, enabled, revision }),
+};
+export const kuaishouLogin = {
+  ...createBrowserLogin("kuaishou"),
+  saveCookie: (credential: string, kww: string, revision: string, signal: AbortSignal) =>
+    mutateAccounts({ action: "kuaishou-cookie", credential, kww, revision }, () => {
+      if (signal.aborted) throw abortedLogin();
+    }),
 };

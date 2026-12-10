@@ -6,11 +6,14 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/mine/account/douyin/cookie_config_dialog.dart';
+import 'package:simple_live_app/modules/mine/account/kuaishou/cookie_config_dialog.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class AccountController extends GetxController {
   void bilibiliTap() async {
@@ -181,6 +184,74 @@ class AccountController extends GetxController {
   void doDouyinCookieConfig() {
     Get.dialog<void>(const DouyinCookieConfigDialog());
   }
+
+  void kuaishouTap() {
+    final service = KuaishouAccountService.instance;
+    Utils.showCompactBottomSheet(
+      title: '快手账号',
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (Platform.isAndroid || Platform.isIOS)
+              ListTile(
+                leading: const Icon(Icons.login),
+                title: const Text('网页登录授权'),
+                subtitle: const Text('在快手官网登录后保存授权'),
+                onTap: () {
+                  Get.back();
+                  Get.toNamed(RoutePath.kKuaishouWebLogin);
+                },
+              )
+            else
+              ListTile(
+                leading: const Icon(Icons.open_in_browser),
+                title: const Text('在浏览器打开快手'),
+                subtitle: const Text('登录后可返回这里手动填写 Cookie'),
+                onTap: () async {
+                  try {
+                    if (await launchUrl(
+                      Uri.parse(KuaishouAccountService.loginUrl),
+                      mode: LaunchMode.externalApplication,
+                    )) {
+                      return;
+                    }
+                  } catch (_) {}
+                  SmartDialog.showToast('无法打开快手官网，请在浏览器中打开');
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('手动填写 Cookie'),
+              onTap: () {
+                Get.back();
+                Get.dialog<void>(const KuaishouCookieConfigDialog());
+              },
+            ),
+            Obx(() => service.authorization.hasData
+                ? ListTile(
+                    leading: const Icon(Icons.logout),
+                    title: const Text('清除本机授权'),
+                    onTap: () async {
+                      Get.back();
+                      if (!await Utils.showAlertDialog('确定清除本机保存的快手授权吗？')) {
+                        return;
+                      }
+                      try {
+                        await service.clearAuthorization();
+                        SmartDialog.showToast('已清除快手授权');
+                      } catch (_) {
+                        SmartDialog.showToast('清除快手授权失败，请重试');
+                      }
+                    },
+                  )
+                : const SizedBox.shrink()),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ------------------------------------------------------------- 斗鱼账号
 
   /// 斗鱼账号入口

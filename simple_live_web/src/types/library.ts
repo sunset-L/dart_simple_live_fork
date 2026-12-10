@@ -56,6 +56,7 @@ export type Selection = {
   bilibili: boolean;
   douyu: boolean;
   douyin: boolean;
+  kuaishou: boolean;
 };
 
 export type Archive = Record<string, Uint8Array>;

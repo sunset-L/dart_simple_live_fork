@@ -3,11 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
-import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/search/search_list_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
-import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/live_room_card.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
@@ -45,8 +43,8 @@ class SearchListView extends StatelessWidget {
               crossAxisSpacing: 12,
               crossAxisCount: userRowCount,
               pageController: controller,
-              firstRefresh: tag != Constant.kDouyin,
-              showPageLoadding: tag == Constant.kDouyin,
+              firstRefresh: !controller.needsSearchAuthorization,
+              showPageLoadding: controller.needsSearchAuthorization,
               itemBuilder: (_, i) {
                 var item = controller.list[i] as LiveAnchorItem;
 
@@ -132,7 +130,7 @@ class SearchListView extends StatelessWidget {
             ),
     );
     return KeepAliveWrapper(
-      child: tag == Constant.kDouyin
+      child: controller.needsSearchAuthorization
           ? Column(
               children: [
                 Padding(
@@ -141,17 +139,14 @@ class SearchListView extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Obx(() => Text(
-                              DouyinAccountService
-                                      .instance.searchAuthorizationReady
-                                  ? '已启用搜索授权，使用 API 搜索主播和直播间'
-                                  : '请到账号管理完成抖音网页登录授权，并启用搜索授权',
+                              controller.searchAuthorizationHint,
                               style: const TextStyle(fontSize: 12),
                             )),
                       ),
                       Obx(() => TextButton.icon(
                             onPressed: controller.openingAccount.value
                                 ? null
-                                : controller.openDouyinAccount,
+                                : controller.openAccount,
                             icon: const Icon(Icons.manage_accounts_outlined,
                                 size: 18),
                             label: const Text('账号管理'),

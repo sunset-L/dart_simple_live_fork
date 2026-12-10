@@ -8,6 +8,8 @@ import 'package:simple_live_app/widgets/scroll_to_top.dart';
 class ParsePage extends GetView<ParseController> {
   const ParsePage({Key? key}) : super(key: key);
 
+  static const _linkHint = '粘贴哔哩哔哩、虎牙、斗鱼、抖音或快手的直播链接';
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -31,7 +33,7 @@ class ParsePage extends GetView<ParseController> {
                   textInputAction: TextInputAction.go,
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
-                    hintText: "输入或粘贴哔哩哔哩直播/虎牙直播/斗鱼直播/抖音直播的链接",
+                    hintText: _linkHint,
                     contentPadding: AppStyle.edgeInsetsA12,
                     enabledBorder: OutlineInputBorder(
                       borderSide: BorderSide(
@@ -70,7 +72,7 @@ class ParsePage extends GetView<ParseController> {
                   textInputAction: TextInputAction.go,
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
-                    hintText: "输入或粘贴哔哩哔哩直播/虎牙直播/斗鱼直播/抖音直播的链接",
+                    hintText: _linkHint,
                     contentPadding: AppStyle.edgeInsetsA12,
                     enabledBorder: OutlineInputBorder(
                       borderSide: BorderSide(
@@ -109,6 +111,10 @@ https://www.douyu.com/topic/xxx?rid=xxx
 https://v.douyin.com/xxxxx
 https://live.douyin.com/xxxxx
 https://webcast.amemv.com/webcast/reflow/xxxxx
+快手直播
+https://live.kuaishou.com/u/xxxxx
+https://v.kuaishou.com/xxxxx
+https://m.chenzhongtech.com/fw/live/xxxxx
 ''', style: TextStyle(color: Colors.grey)),
           ),
         ],

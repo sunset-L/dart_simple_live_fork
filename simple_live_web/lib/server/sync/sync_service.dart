@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 import '../network.dart';
 import '../accounts/account_service.dart';
 import 'lan_receiver.dart';
@@ -137,15 +138,17 @@ Future<Object> device(
     throw const FormatException('仅支持本机或局域网设备');
   }
   final kind = body['kind'];
-  if (![
-    'info',
-    'follow',
-    'history',
-    'blocked_word',
-    'account/bilibili',
-    'account/douyu',
-    'account/douyin',
-  ].contains(kind)) {
+  if (kind is! String ||
+      ![
+        'info',
+        'follow',
+        'history',
+        'blocked_word',
+        'account/bilibili',
+        'account/douyu',
+        'account/douyin',
+        'account/kuaishou',
+      ].contains(kind)) {
     throw const FormatException('不支持的数据类型');
   }
   final uri = Uri(
@@ -158,20 +161,29 @@ Future<Object> device(
         : {'overlay': body['overlay'] == true ? '1' : '0'},
   );
   Object? payload = body['data'];
-  if (kind == 'account/douyin') {
+  if (kind == 'account/douyin' || kind == 'account/kuaishou') {
+    final kuaishou = kind == 'account/kuaishou';
     final info = await _deviceRequest(uri.replace(path: '/info', query: ''));
-    if (info is! Map || info['supportsDouyinAccount'] != true) {
-      throw const HttpException('目标设备不支持抖音完整账号同步，请取消勾选抖音账号或升级目标设备客户端');
+    final capability = kuaishou
+        ? 'supportsKuaishouAccount'
+        : 'supportsDouyinAccount';
+    if (info is! Map || info[capability] != true) {
+      final name = kuaishou ? '快手' : '抖音';
+      throw HttpException('目标设备不支持$name账号同步，请取消勾选对应账号或升级目标设备客户端');
     }
   }
-  if (kind == 'account/bilibili' ||
-      kind == 'account/douyu' ||
-      kind == 'account/douyin') {
-    final site = (kind as String).split('/').last;
+  if (kind.startsWith('account/')) {
+    final site = kind.split('/').last;
     final saved = await accounts.export(body['revision'], [site]);
-    payload = site == 'douyin'
-        ? saved[site]
-        : {site == 'bilibili' ? 'cookie' : 'auth': saved[site]};
+    if (site == 'kuaishou') {
+      final issue = KuaishouAuthorization.fromJson(saved[site]).issue;
+      if (issue != null) throw HttpException(issue);
+    }
+    payload = switch (site) {
+      'bilibili' => {'cookie': saved[site]},
+      'douyu' => {'auth': saved[site]},
+      _ => saved[site],
+    };
   }
   final result = await _deviceRequest(
     uri,
@@ -187,6 +199,7 @@ Future<Object> device(
           'type': result['type'],
           'version': result['version'],
           'supportsDouyinAccount': result['supportsDouyinAccount'] == true,
+          'supportsKuaishouAccount': result['supportsKuaishouAccount'] == true,
         }
       : {
           'status': true,

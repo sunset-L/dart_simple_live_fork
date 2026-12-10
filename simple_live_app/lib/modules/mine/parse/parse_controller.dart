@@ -22,6 +22,7 @@ class ParseController extends GetxController {
   bool _urlLoading = false;
   Route<dynamic>? _urlDialog;
   LiveRequestScope? _urlScope;
+  LiveRequestScope? _jumpScope;
 
   Future<void> jumpToRoom(String e) async {
     if (_closed || _jumpingToRoom || _gettingPlayUrl) return;
@@ -30,11 +31,14 @@ class ParseController extends GetxController {
       return;
     }
     _jumpingToRoom = true;
+    final scope = LiveRequestScope();
+    _jumpScope = scope;
     final page = Get.currentRoute;
     bool isCurrent() => !_closed && !isClosed && Get.currentRoute == page;
     try {
       FocusManager.instance.primaryFocus?.unfocus();
-      final parseResult = await parse(e);
+      final parseResult =
+          await scope.run(() => parse(e), timeout: const Duration(seconds: 20));
       if (!isCurrent()) return;
       if (parseResult.isEmpty ||
           parseResult.first == "" ||
@@ -50,6 +54,8 @@ class ParseController extends GetxController {
     } catch (_) {
       if (isCurrent()) SmartDialog.showToast("无法解析此链接");
     } finally {
+      scope.cancel();
+      if (identical(_jumpScope, scope)) _jumpScope = null;
       _jumpingToRoom = false;
     }
   }
@@ -119,7 +125,8 @@ class ParseController extends GetxController {
         (douyuAccountEpoch == null ||
             douyuAccountEpoch == DouyuAccountService.instance.accountEpoch);
     try {
-      final parseResult = await parse(e).timeout(const Duration(seconds: 20));
+      final parseResult =
+          await scope.run(() => parse(e), timeout: const Duration(seconds: 20));
       if (!isCurrent()) return;
       if (parseResult.isEmpty ||
           parseResult.first == "" ||
@@ -231,6 +238,8 @@ class ParseController extends GetxController {
   @override
   void onClose() {
     _closed = true;
+    _jumpScope?.cancel();
+    _jumpScope = null;
     _urlScope?.cancel();
     _urlScope = null;
     _setUrlLoading(false);
@@ -251,6 +260,15 @@ class ParseController extends GetxController {
   }
 
   Future<List> parse(String url) async {
+    final kuaishouUrl = KuaishouLiveLink.parseHttpUrl(url);
+    if (kuaishouUrl != null) {
+      final roomId =
+          await KuaishouLiveLink.resolveRoomId(kuaishouUrl.toString());
+      return roomId == null
+          ? []
+          : [roomId, Sites.allSites[Constant.kKuaishou]!];
+    }
+
     var id = "";
     if (url.contains("bilibili.com")) {
       var regExp = RegExp(r"bilibili\.com/([\d|\w]+)");

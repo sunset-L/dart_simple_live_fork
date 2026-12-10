@@ -23,10 +23,12 @@ const DanmakuLine = memo(function DanmakuLine({
 export const DanmakuPanel = memo(function DanmakuPanel({
   messages,
   status,
+  statusMessage,
   onReconnect,
 }: {
   messages: DanmakuMessage[];
   status: DanmakuStatus;
+  statusMessage: string;
   onReconnect: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -53,7 +55,9 @@ export const DanmakuPanel = memo(function DanmakuPanel({
               ? "已连接"
               : status === "reconnecting"
                 ? "重连中"
-                : "未连接"}
+                : status === "connecting"
+                  ? "连接中"
+                  : "未连接"}
           </span>
         </div>
         <Tooltip title="重连弹幕">
@@ -65,6 +69,7 @@ export const DanmakuPanel = memo(function DanmakuPanel({
           />
         </Tooltip>
       </div>
+      {statusMessage && <div className="muted chat-status" role="status">{statusMessage}</div>}
       <div
         ref={list}
         className="chat-list"
@@ -78,7 +83,7 @@ export const DanmakuPanel = memo(function DanmakuPanel({
       >
         {messages.length ? (
           lines
-        ) : (
+        ) : !statusMessage && (
           <div className="muted chat-empty">暂无弹幕</div>
         )}
       </div>

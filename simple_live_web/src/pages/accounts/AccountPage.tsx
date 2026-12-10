@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { App as AntApp, Alert, Button, Input, Modal, QRCode, Tabs, Tag, Tooltip } from "antd";
 import { LogIn, LogOut, RefreshCw, UsersRound } from "lucide-react";
 import { DouyinAccountDialog } from "./DouyinAccountDialog";
+import { KuaishouAccountDialog } from "./KuaishouAccountDialog";
 import { platforms } from "../../app/platforms";
 import {
   qrLogin,
@@ -147,7 +148,7 @@ export function AccountPage() {
                 {item.site === "huya" ? "无需登录" : stateLabels[item.state]}
               </Tag>
               {item.site !== "huya" && <div className="actions account-actions">
-                {item.configured && item.site !== "douyin" &&
+                {item.configured && item.site !== "douyin" && item.site !== "kuaishou" &&
                   <Tooltip title="校验账号">
                     <Button icon={<RefreshCw size={16} />} aria-label="校验账号"
                       loading={busy === `check-${item.site}`} disabled={!!busy || !!error}
@@ -173,7 +174,9 @@ export function AccountPage() {
       </div>
       {data?.douyin && <DouyinAccountDialog open={editing === "douyin"} onClose={close}
         revision={data.revision} authorization={data.douyin} />}
-      <Modal open={editing !== null && editing !== "douyin"} title={`${editingPlatform?.name ?? ""}账号`}
+      {editing === "kuaishou" && data?.kuaishou && <KuaishouAccountDialog onClose={close}
+        revision={data.revision} authorization={data.kuaishou} />}
+      <Modal open={editing === "bilibili" || editing === "douyu"} title={`${editingPlatform?.name ?? ""}账号`}
         onCancel={close} closable={!busy} maskClosable={!busy} keyboard={!busy}
         footer={editing === "bilibili" && method === "qr" ? null : [
           <Button key="cancel" disabled={!!busy} onClick={close}>取消</Button>,

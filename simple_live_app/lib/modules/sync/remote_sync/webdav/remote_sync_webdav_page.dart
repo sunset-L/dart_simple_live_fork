@@ -152,6 +152,16 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
             ),
           ),
           AppStyle.divider,
+          Obx(
+            () => CheckboxListTile(
+              secondary: const Icon(Remix.account_circle_line),
+              title: const Text('同步快手账号'),
+              value: controller.isSyncKuaishouAccount.value,
+              controlAffinity: ListTileControlAffinity.trailing,
+              onChanged: (value) => controller.changeIsSyncKuaishouAccount(),
+            ),
+          ),
+          AppStyle.divider,
         ],
       ),
     );

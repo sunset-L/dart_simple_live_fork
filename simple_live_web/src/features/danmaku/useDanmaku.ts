@@ -11,6 +11,7 @@ export function useDanmaku(
 ) {
   const [messages, setMessages] = useState<DanmakuMessage[]>([]);
   const [status, setStatus] = useState<DanmakuStatus>("closed");
+  const [statusMessage, setStatusMessage] = useState("");
   const [online, setOnline] = useState<number | null>(null);
   const [revision, setRevision] = useState(0);
   const serial = useRef(0);
@@ -22,6 +23,7 @@ export function useDanmaku(
     // Suspend only the connection; keep received messages when pausing/resuming.
     if (!enabled || paused) {
       setStatus("closed");
+      setStatusMessage("");
       return;
     }
     let stopped = false,
@@ -30,6 +32,7 @@ export function useDanmaku(
     let timer: ReturnType<typeof setTimeout>;
     const connect = () => {
       setStatus(retry ? "reconnecting" : "connecting");
+      setStatusMessage("");
       socket = new WebSocket(playbackApi.danmakuUrl(site, room));
       socket.onmessage = (event) => {
         if (stopped) return;
@@ -43,6 +46,7 @@ export function useDanmaku(
           for (const item of batch) {
             if (item.type === "status") {
               setStatus(item.status);
+              setStatusMessage(typeof item.message === "string" ? item.message : "");
               if (item.status === "ready") retry = 0;
             } else if (item.type === "online" && Number.isFinite(item.online))
               setOnline(item.online);
@@ -66,7 +70,7 @@ export function useDanmaku(
       };
       socket.onclose = (event) => {
         if (stopped) return;
-        if (event.code === 1000 || retry >= 5) {
+        if (event.code === 1000 || event.code === 1008 || retry >= 5) {
           setStatus(event.code === 1000 ? "closed" : "error");
           return;
         }
@@ -87,6 +91,7 @@ export function useDanmaku(
   return {
     messages,
     status,
+    statusMessage,
     online,
     reconnect: useCallback(() => setRevision((value) => value + 1), []),
   };

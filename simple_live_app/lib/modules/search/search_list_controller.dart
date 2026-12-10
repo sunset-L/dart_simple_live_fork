@@ -4,6 +4,8 @@ import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
+import 'package:simple_live_core/simple_live_core.dart';
 
 class SearchListController extends BasePageController {
   String keyword = '';
@@ -21,6 +23,25 @@ class SearchListController extends BasePageController {
 
   SearchListController(this.site);
 
+  bool get needsSearchAuthorization =>
+      site.id == Constant.kDouyin || site.id == Constant.kKuaishou;
+
+  bool get _searchAuthorizationReady => switch (site.id) {
+        Constant.kDouyin =>
+          DouyinAccountService.instance.searchAuthorizationReady,
+        Constant.kKuaishou => KuaishouAccountService.instance.isAuthorized,
+        _ => true,
+      };
+
+  String get searchAuthorizationHint => switch (site.id) {
+        Constant.kDouyin => _searchAuthorizationReady
+            ? '已启用搜索授权，使用 API 搜索主播和直播间'
+            : '请到账号管理完成抖音网页登录授权，并启用搜索授权',
+        Constant.kKuaishou =>
+          _searchAuthorizationReady ? '已保存快手授权，可搜索主播和直播间' : '请到账号管理登录快手后搜索',
+        _ => '',
+      };
+
   @override
   void onInit() {
     super.onInit();
@@ -29,12 +50,19 @@ class SearchListController extends BasePageController {
       _authorizationWorker = everAll([
         service.searchAuthEnabled,
         service.authorizationRevision,
-      ], (_) {
-        // 切换授权或更新账号后废弃旧结果、旧请求，避免混入上一账号的分页。
-        clear();
-        if (keyword.isNotEmpty) refreshData();
-      });
+      ], _refreshForAuthorization);
+    } else if (site.id == Constant.kKuaishou) {
+      _authorizationWorker = ever(
+        KuaishouAccountService.instance.authorizationRevision,
+        _refreshForAuthorization,
+      );
     }
+  }
+
+  void _refreshForAuthorization(Object? _) {
+    // 账号变更后废弃旧结果和分页请求。
+    clear();
+    if (keyword.isNotEmpty) refreshData();
   }
 
   @override
@@ -76,26 +104,29 @@ class SearchListController extends BasePageController {
   }
 
   void _updatePaginationState() {
-    final isDouyin = site.id == Constant.kDouyin;
-    canLoadMore.value = _hasMore && (isDouyin || list.isNotEmpty);
-    // 抖音可能整页都被过滤，但服务端仍有下一页，不能显示终止空态。
-    if (isDouyin && _hasMore) pageEmpty.value = false;
+    canLoadMore.value = _hasMore;
+    // 搜索接口有下一页时，允许继续加载被过滤后的空页。
+    if (_hasMore) pageEmpty.value = false;
   }
 
   @override
   bool shouldAdvancePage(List result) =>
-      site.id == Constant.kDouyin || super.shouldAdvancePage(result);
+      _hasMore || super.shouldAdvancePage(result);
 
-  bool _hasNextSearchPage(bool hasMore, List items) {
-    if (site.id == Constant.kDouyin) return hasMore;
-    return items.isNotEmpty && (site.id == Constant.kBiliBili || hasMore);
-  }
+  bool _hasNextSearchPage(bool hasMore, List items) => switch (site.id) {
+        Constant.kDouyin || Constant.kKuaishou => hasMore,
+        Constant.kBiliBili => items.isNotEmpty,
+        _ => items.isNotEmpty && hasMore,
+      };
 
   @override
   Future<List> getData(int page, int pageSize) async {
     if (keyword.isEmpty) return [];
     if (site.id == Constant.kDouyin) {
       DouyinAccountService.instance.requireSearchAuthorization();
+    } else if (site.id == Constant.kKuaishou) {
+      final issue = KuaishouAccountService.instance.authorization.issue;
+      if (issue != null) throw CoreError(issue);
     }
     if (page > 1 && !_hasMore) return [];
     final revision = _queryRevision;
@@ -113,16 +144,14 @@ class SearchListController extends BasePageController {
     return result.items;
   }
 
-  Future<void> openDouyinAccount() async {
-    if (site.id != Constant.kDouyin || openingAccount.value) return;
+  Future<void> openAccount() async {
+    if (!needsSearchAuthorization || openingAccount.value) return;
     final revision = _queryRevision;
     openingAccount.value = true;
     try {
       await Get.toNamed(RoutePath.kSettingsAccount);
       if (isClosed || revision != _queryRevision || keyword.isEmpty) return;
-      if (DouyinAccountService.instance.searchAuthorizationReady) {
-        await refreshData();
-      }
+      if (_searchAuthorizationReady) await refreshData();
     } finally {
       if (!isClosed) openingAccount.value = false;
     }

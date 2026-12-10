@@ -520,6 +520,7 @@ export function PlaybackPage({
             <DanmakuPanel
               messages={chatMessages}
               status={chat.status}
+              statusMessage={chat.statusMessage}
               onReconnect={chat.reconnect}
             />
           )}

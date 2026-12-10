@@ -171,6 +171,11 @@ class LocalStorageService extends GetxService {
   /// 当前斗鱼账号的本机续期凭据。
   static const String kDouyuRenewalCredentials = "DouyuRenewalCredentials";
 
+  /// 快手网页登录授权。
+  static const String kKuaishouCookie = "KuaishouCookie";
+  static const String kKuaishouKww = "KuaishouKww";
+  static const String kKuaishouCookieExpiresAt = "KuaishouCookieExpiresAt";
+
   ///主题色
   static const String kStyleColor = "kStyleColor";
 
@@ -216,7 +221,12 @@ class LocalStorageService extends GetxService {
     shieldBox = shield;
   }
 
-  static const _sensitiveKeys = {kDouyinCookie, kDouyinAuthorization};
+  static const _sensitiveKeys = {
+    kDouyinCookie,
+    kDouyinAuthorization,
+    kKuaishouCookie,
+    kKuaishouKww,
+  };
 
   T getValue<T>(dynamic key, T defaultValue) {
     try {

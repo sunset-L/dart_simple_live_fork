@@ -23,4 +23,10 @@ export const platforms = [
     logo: "douyin.png",
     url: "https://live.douyin.com/",
   },
+  {
+    id: "kuaishou",
+    name: "快手直播",
+    logo: "kuaishou.png",
+    url: "https://live.kuaishou.com/",
+  },
 ];

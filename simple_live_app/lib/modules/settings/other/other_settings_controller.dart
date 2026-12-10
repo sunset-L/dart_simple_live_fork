@@ -15,6 +15,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/image_disk_cache_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 
 class OtherSettingsController extends BaseController {
@@ -108,7 +109,8 @@ class OtherSettingsController extends BaseController {
       final config = LocalStorageService.instance.settingsBox.toMap()
         ..removeWhere((key, _) =>
             DouyinAccountService.storageKeys.contains(key) ||
-            DouyuAccountService.storageKeys.contains(key));
+            DouyuAccountService.storageKeys.contains(key) ||
+            KuaishouAccountService.storageKeys.contains(key));
       var data = {
         "type": "simple_live",
         "platform": Platform.operatingSystem,
@@ -206,6 +208,7 @@ class OtherSettingsController extends BaseController {
       final accountKeys = {
         ...DouyinAccountService.storageKeys,
         ...DouyuAccountService.storageKeys,
+        ...KuaishouAccountService.storageKeys,
       };
       // 普通设置不直接覆盖账号，由账号服务统一校验、持久化并更新运行态。
       config.removeWhere((key, _) => accountKeys.contains(key));
@@ -247,7 +250,10 @@ class OtherSettingsController extends BaseController {
     try {
       final storage = LocalStorageService.instance;
       await DouyuAccountService.instance.clearAuth();
-      await storage.settingsBox.clear();
+      await storage.settingsBox.deleteAll(storage.settingsBox.keys
+          .where((key) => !KuaishouAccountService.storageKeys.contains(key))
+          .toList());
+      await KuaishouAccountService.instance.clearAuthorization();
       await storage.shieldBox.clear();
       SmartDialog.showToast("重置成功，重启生效");
     } catch (e) {

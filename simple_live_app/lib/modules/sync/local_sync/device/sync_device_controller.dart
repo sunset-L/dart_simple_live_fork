@@ -11,6 +11,7 @@ import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 
 class SyncDeviceController extends BaseController {
@@ -125,6 +126,28 @@ class SyncDeviceController extends BaseController {
     } catch (e) {
       SmartDialog.showToast('同步失败:$e');
       Log.logPrint(e);
+    } finally {
+      SmartDialog.dismiss();
+    }
+  }
+
+  Future<void> syncKuaishouAccount() async {
+    if (!info.supportsKuaishouAccount) {
+      SmartDialog.showToast('对方设备暂不支持快手账号同步，请更新对方应用');
+      return;
+    }
+    final account = KuaishouAccountService.instance.authorization;
+    final issue = account.issue;
+    if (issue != null) {
+      SmartDialog.showToast(issue);
+      return;
+    }
+    try {
+      SmartDialog.showLoading(msg: '同步中...');
+      await request.syncKuaishouAccount(client, account.toJson());
+      SmartDialog.showToast('已同步快手账号');
+    } catch (_) {
+      SmartDialog.showToast('同步快手账号失败，请检查连接和对方设备');
     } finally {
       SmartDialog.dismiss();
     }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { App as AntApp, Alert, Button, Input, Modal, Space, Switch, Tabs, Tooltip } from "antd";
 import { douyinLogin, refreshAccounts, updateAccount } from "../../stores/accountsStorage";
-import type { DouyinAuthorizationSummary, DouyinAuthorizationUse, DouyinLoginSession } from "../../types/accounts";
+import type { BrowserLoginSession, DouyinAuthorizationSummary, DouyinAuthorizationUse } from "../../types/accounts";
 
 interface Props {
   open: boolean;
@@ -24,7 +24,7 @@ export function DouyinAccountDialog({ open, onClose, revision, authorization }: 
   const [method, setMethod] = useState("browser");
   const [credential, setCredential] = useState("");
   const [busy, setBusy] = useState("");
-  const [session, setSession] = useState<DouyinLoginSession | null>(null);
+  const [session, setSession] = useState<BrowserLoginSession | null>(null);
   const [expired, setExpired] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
   const lifecycle = useRef<AbortController | null>(null);

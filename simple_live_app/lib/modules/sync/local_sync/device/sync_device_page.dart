@@ -85,6 +85,17 @@ class SyncDevicePage extends GetView<SyncDeviceController> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: controller.syncDouyinAccount,
                 ),
+                AppStyle.divider,
+                ListTile(
+                  leading: const Icon(Remix.account_circle_line),
+                  title: const Text('同步快手账号'),
+                  subtitle: controller.info.supportsKuaishouAccount
+                      ? null
+                      : const Text('对方设备暂不支持，请更新对方应用'),
+                  enabled: controller.info.supportsKuaishouAccount,
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: controller.syncKuaishouAccount,
+                ),
               ],
             ),
           ),

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:simple_live_core/simple_live_core.dart';
+
 import '../accounts/account_service.dart';
 import '../accounts/douyin_authorization.dart';
 import '../library/library_service.dart';
@@ -144,6 +146,7 @@ class LanSyncReceiver {
           'address': (await _localAddresses()).join(';'),
           'port': server.port,
           'supportsDouyinAccount': true,
+          'supportsKuaishouAccount': true,
         };
       } else {
         if (request.method != 'POST') {
@@ -211,6 +214,13 @@ class LanSyncReceiver {
         return null;
       case '/sync/account/douyin':
         return _receiveDouyinAccount(payload);
+      case '/sync/account/kuaishou':
+        final data = normalizeAccounts({'kuaishou': payload});
+        final account = KuaishouAuthorization.fromJson(data['kuaishou']);
+        final issue = account.issue;
+        if (issue != null) throw FormatException(issue);
+        await _restoreAccount(data);
+        return null;
       default:
         throw const _ReceiverError(HttpStatus.notFound, '不支持的数据类型');
     }
@@ -297,13 +307,17 @@ class LanSyncReceiver {
             !authorization.enabled(use))
           "${DouyinAuthorization.label(use)}（${authorization.issue(use)}）",
     ];
+    await _restoreAccount({'douyin': payload});
+    return {'status': true, 'disabledAuthorizations': disabled};
+  }
+
+  Future<void> _restoreAccount(Map<String, dynamic> data) async {
     final current = await _accounts.summary();
     await _accounts.handle({
       'action': 'restore',
       'revision': current['revision'],
-      'data': {'douyin': payload},
+      'data': data,
     });
-    return {'status': true, 'disabledAuthorizations': disabled};
   }
 
   Future<void> _receiveAccount(

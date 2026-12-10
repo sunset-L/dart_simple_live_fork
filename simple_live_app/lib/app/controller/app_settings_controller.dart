@@ -202,23 +202,17 @@ class AppSettingsController extends GetxController {
   }
 
   void initSiteSort() {
-    var sort = LocalStorageService.instance
+    final saved = LocalStorageService.instance
         .getValue(
           LocalStorageService.kSiteSort,
           Sites.allSites.keys.join(","),
         )
         .split(",");
-    //如果数量与allSites的数量不一致，将缺失的添加上
-    if (sort.length != Sites.allSites.length) {
-      var keys = Sites.allSites.keys.toList();
-      for (var i = 0; i < keys.length; i++) {
-        if (!sort.contains(keys[i])) {
-          sort.add(keys[i]);
-        }
-      }
-    }
-
-    siteSort.value = sort;
+    siteSort.value = {
+      for (final key in saved)
+        if (Sites.allSites.containsKey(key)) key,
+      ...Sites.allSites.keys,
+    }.toList();
   }
 
   void initHomeSort() {

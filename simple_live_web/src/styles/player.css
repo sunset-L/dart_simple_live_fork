@@ -590,6 +590,10 @@ html:has(.playback-page)::-webkit-scrollbar-thumb,
 .connection.reconnecting {
   color: #e6ad5c;
 }
+.chat-status {
+  padding: 9px 12px;
+  font-size: 13px;
+}
 .chat-list {
   overflow: auto;
   padding: 9px 12px;

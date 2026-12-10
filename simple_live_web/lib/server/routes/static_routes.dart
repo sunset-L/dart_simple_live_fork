@@ -14,7 +14,13 @@ Future<void> serveStatic(HttpRequest request) async {
   final isPlayback =
       segments.length == 3 &&
       {'live', 'playback'}.contains(segments[0]) &&
-      {'bilibili', 'douyu', 'huya', 'douyin'}.contains(segments[1]) &&
+      {
+        'bilibili',
+        'douyu',
+        'huya',
+        'douyin',
+        'kuaishou',
+      }.contains(segments[1]) &&
       isValidRoomIdentifier(segments[1], segments[2]);
   // 用户引用里的冒号只用于已校验的播放路由，不参与磁盘路径解析。
   if (!isPlayback &&

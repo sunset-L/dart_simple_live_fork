@@ -29,6 +29,8 @@ import 'package:simple_live_app/modules/mine/account/douyu/web_login_controller.
 import 'package:simple_live_app/modules/mine/account/douyu/web_login_page.dart';
 import 'package:simple_live_app/modules/mine/account/douyin/ttwid_login_controller.dart';
 import 'package:simple_live_app/modules/mine/account/douyin/ttwid_login_page.dart';
+import 'package:simple_live_app/modules/mine/account/kuaishou/web_login_controller.dart';
+import 'package:simple_live_app/modules/mine/account/kuaishou/web_login_page.dart';
 import 'package:simple_live_app/modules/settings/appstyle_setting_page.dart';
 import 'package:simple_live_app/modules/settings/auto_exit_settings_page.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
@@ -204,6 +206,11 @@ class AppPages {
       bindings: [
         BindingsBuilder.put(() => DouyinTtwidLoginController()),
       ],
+    ),
+    GetPage(
+      name: RoutePath.kKuaishouWebLogin,
+      page: () => const KuaishouWebLoginPage(),
+      binding: BindingsBuilder.put(() => KuaishouWebLoginController()),
     ),
     // 数据同步
     GetPage(

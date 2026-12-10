@@ -106,6 +106,19 @@ class SyncClientRequest {
     return (data['disabledAuthorizations'] as List? ?? []).cast<String>();
   }
 
+  Future<void> syncKuaishouAccount(
+    SyncClinet client,
+    Map<String, Object> account,
+  ) async {
+    final data = await HttpClient.instance.postJson(
+      'http://${client.address}:${client.port}/sync/account/kuaishou',
+      data: account,
+    );
+    if (data is! Map || data['status'] != true) {
+      throw StateError('对方设备未能导入快手授权');
+    }
+  }
+
   Future<bool> syncDouyuAccount(SyncClinet client, String auth) async {
     var url = "http://${client.address}:${client.port}/sync/account/douyu";
     var data = await HttpClient.instance.postJson(

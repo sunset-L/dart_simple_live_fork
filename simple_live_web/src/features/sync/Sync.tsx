@@ -38,7 +38,7 @@ import {
   useAccounts,
   validateAccounts,
 } from "../../stores/accountsStorage";
-import { accountSites, hasAccountData, type AccountCredentials, type AccountSite } from "../../types/accounts";
+import { accountSites, hasAccountData, type AccountSite } from "../../types/accounts";
 import type { Archive } from "../../types/library";
 import { platforms } from "../../app/platforms";
 import { updatePreferences, usePreferences } from "../../stores/preferencesStorage";
@@ -60,6 +60,10 @@ interface LanReceiver {
   addresses: string[];
   expiresAt: number;
 }
+interface OutgoingAccounts {
+  sites: AccountSite[];
+  revision: string;
+}
 export function Sync({ active, data, commit, notify }: Props) {
   const { modal } = AntApp.useApp();
   const accounts = useAccounts(active);
@@ -73,6 +77,7 @@ export function Sync({ active, data, commit, notify }: Props) {
     bilibili: true,
     douyu: true,
     douyin: true,
+    kuaishou: false,
   });
   const [replace, setReplace] = useState(false);
   const [address, setAddress] = useState("");
@@ -177,7 +182,7 @@ export function Sync({ active, data, commit, notify }: Props) {
       title: outbound ? "同步账号凭据？" : "恢复账号凭据？",
       content: outbound
         ? "账号凭据包含登录授权，将以明文写入备份或传输至设备。请仅使用可信的存储和设备，勿分享备份文件。"
-        : "非空凭据会替换所选平台当前的登录授权；覆盖模式下空凭据也会清除账号。",
+        : "凭据会替换所选平台的登录授权。覆盖时，备份中为空的哔哩哔哩、斗鱼和抖音账号会被清除。",
       okButtonProps: { danger: true },
     });
   }
@@ -215,19 +220,20 @@ export function Sync({ active, data, commit, notify }: Props) {
       setStatus("局域网接收已关闭");
     }
   }
-  async function archiveCredentials(): Promise<{
-    data: AccountCredentials; sites: AccountSite[]; revision?: string;
-  }> {
-    if (!selectedAccounts.length) return { data: {}, sites: [] };
+  async function outgoingAccounts(): Promise<OutgoingAccounts> {
+    if (!selectedAccounts.length) return { sites: [], revision: "" };
     const snapshot = await refreshAccounts();
-    const credentials = await exportAccounts(selectedAccounts, snapshot.revision);
-    if (selectedAccounts.some((site) => credentials[site] === undefined))
-      throw new Error("账号数据未完整读取，本次同步已取消");
-    return {
-      data: credentials,
-      sites: selectedAccounts.filter((site) => hasAccountData(credentials[site])),
-      revision: snapshot.revision,
-    };
+    const sites = selectedAccounts.filter((site) =>
+      snapshot.items.some((account) => account.site === site && account.configured));
+    if (sites.includes("kuaishou") && snapshot.kuaishou.issue)
+      throw new Error(snapshot.kuaishou.issue);
+    return { sites, revision: snapshot.revision };
+  }
+  async function createArchive(base: Archive, outgoing: OutgoingAccounts) {
+    const selected = { ...selection };
+    for (const site of accountSites) selected[site] = outgoing.sites.includes(site);
+    const credentials = outgoing.sites.length ? await exportAccounts(outgoing.sites, outgoing.revision) : {};
+    return makeArchive(data, selected, base, credentials);
   }
   function requireOutgoing(sites: AccountSite[]) {
     if (!selection.follows && !selection.histories && !selection.blocked && !sites.length)
@@ -236,15 +242,14 @@ export function Sync({ active, data, commit, notify }: Props) {
   async function applyArchive(files: Archive) {
     const hasLibrary = hasLibraryData(files, selection);
     const incoming = readAccounts(files, selection);
-    const patch: AccountCredentials = {};
-    for (const site of accountSites) {
-      const value = incoming[site];
-      if (value === undefined || (!replace && !hasAccountData(value))) continue;
-      if (site === "douyin") patch.douyin = value;
-      else if (typeof value === "string") patch[site] = value;
+    const patch = { ...incoming };
+    if (!replace) {
+      for (const site of accountSites) {
+        if (!hasAccountData(patch[site])) delete patch[site];
+      }
     }
     const hasAccounts = Object.keys(patch).length > 0;
-    if (!hasLibrary && !hasAccounts) throw new Error("备份中没有可恢复的所选数据；合并模式会跳过空账号，未修改本地数据");
+    if (!hasLibrary && !hasAccounts) throw new Error("备份中没有可恢复的所选数据，未修改本地数据");
     const next = hasLibrary ? restore(data, files, selection, replace) : data;
     // 先校验两类数据。账号版本在确认前固定，确认期间发生修改应报冲突。
     if (Object.keys(incoming).length) await validateAccounts(incoming);
@@ -280,7 +285,7 @@ export function Sync({ active, data, commit, notify }: Props) {
       return;
     }
     if (!chosen) throw new Error("请选择至少一项同步数据");
-    const outgoing = action === "upload" ? await archiveCredentials() : null;
+    const outgoing = action === "upload" ? await outgoingAccounts() : null;
     if (outgoing) requireOutgoing(outgoing.sites);
     if (
       action === "upload" &&
@@ -316,7 +321,7 @@ export function Sync({ active, data, commit, notify }: Props) {
       await api("webdav", {
         ...credentials,
         action: "upload",
-        data: toBase64(makeArchive(data, selection, base, outgoing!.data)),
+        data: toBase64(await createArchive(base, outgoing!)),
         etag: remote.etag,
         missing: remote.missing,
       });
@@ -326,7 +331,7 @@ export function Sync({ active, data, commit, notify }: Props) {
   async function push() {
     if (!address.trim()) throw new Error("请填写设备 IP 地址");
     if (!chosen) throw new Error("请选择至少一项同步数据");
-    const outgoing = await archiveCredentials();
+    const outgoing = await outgoingAccounts();
     requireOutgoing(outgoing.sites);
     if (
       !(await modal.confirm({
@@ -336,11 +341,13 @@ export function Sync({ active, data, commit, notify }: Props) {
     )
       return;
     if (outgoing.sites.length && !(await confirmAccounts(true))) return;
-    const device = await api<{ supportsDouyinAccount?: boolean }>("device", {
+    const device = await api<{ supportsDouyinAccount?: boolean; supportsKuaishouAccount?: boolean }>("device", {
       address: address.trim(), kind: "info",
     });
     if (outgoing.sites.includes("douyin") && device.supportsDouyinAccount !== true)
       throw new Error("设备尚不支持抖音账号同步，请更新接收端，或取消勾选抖音账号");
+    if (outgoing.sites.includes("kuaishou") && device.supportsKuaishouAccount !== true)
+      throw new Error("设备尚不支持快手账号同步，请更新接收端，或取消勾选快手账号");
     if (outgoing.sites.length) {
       const current = await refreshAccounts();
       if (current.revision !== outgoing.revision)
@@ -455,13 +462,13 @@ export function Sync({ active, data, commit, notify }: Props) {
               const label = `${platforms.find((item) => item.id === site)?.name}账号`;
               return (
                 <label className="setting-row" key={site}>
-                  <span>{label}<small>{accounts.error ? "读取失败" : !accounts.data ? "未读取" : account?.configured ? "已保存" : "未配置"}</small></span>
+                  <span>{label}<small>{accounts.error ? "读取失败" : !accounts.data ? "未读取" : account?.state === "invalid" ? "已失效" : account?.configured ? "已保存" : "未配置"}</small></span>
                   <Switch aria-label={label} checked={selection[site]}
                     onChange={(checked) => setSelection((current) => ({ ...current, [site]: checked }))} />
                 </label>
               );
             })}
-            <p className="muted">未配置的账号会在导出、上传和推送时自动跳过，不清除对端已有账号。导入时，合并跳过空账号，覆盖则会清除备份中对应的空账号。</p>
+            <p className="muted">导出、上传和推送会跳过未配置的账号。导入时会跳过空的快手账号。其他空账号在覆盖导入时会清除本机授权。</p>
             <div className="setting-row">
               <span>恢复与推送方式</span>
               <Segmented
@@ -635,11 +642,11 @@ export function Sync({ active, data, commit, notify }: Props) {
                   disabled={!!busy || !chosen}
                   onClick={() =>
                     run("导出中", async () => {
-                      const outgoing = await archiveCredentials();
+                      const outgoing = await outgoingAccounts();
                       requireOutgoing(outgoing.sites);
                       if (outgoing.sites.length && !(await confirmAccounts(true))) return;
                       download(
-                        makeArchive(data, selection, {}, outgoing.data),
+                        await createArchive({}, outgoing),
                         `SimpleLive_${new Date().toISOString().slice(0, 10)}.zip`,
                       );
                       setStatus("备份已导出");

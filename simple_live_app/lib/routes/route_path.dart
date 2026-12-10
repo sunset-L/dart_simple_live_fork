@@ -69,6 +69,9 @@ class RoutePath {
   /// 抖音网页登录授权
   static const kDouyinTtwidLogin = "/settings/account/douyin/ttwid_login";
 
+  /// 快手网页登录授权
+  static const kKuaishouWebLogin = "/settings/account/kuaishou/web_login";
+
   /// 数据同步
   static const kLocalSync = "/local_sync";
 

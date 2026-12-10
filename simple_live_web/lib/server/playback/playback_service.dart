@@ -21,14 +21,15 @@ class PlaybackService {
   }
 
   LiveSite site(String id) {
-    if (!{'bilibili', 'douyu', 'huya', 'douyin'}.contains(id)) {
+    final platform = sites[id];
+    if (platform == null) {
       throw const FormatException('本版暂不支持该平台播放');
     }
     if ({'douyu', 'douyin'}.contains(id) &&
         const bool.fromEnvironment('SIMPLE_LIVE_NO_NATIVE')) {
       throw const HttpException('斗鱼和抖音播放需要 QuickJS，请使用 npm run server 启动完整模式');
     }
-    return sites[id]!;
+    return platform;
   }
 
   Future<LiveRoomDetail> detail(

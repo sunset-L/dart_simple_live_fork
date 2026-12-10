@@ -5,17 +5,20 @@ import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
 
-/// 仅由用户主动发起：在独立浏览器配置中登录，读取可供 App 导入的快照。
-///
-/// 本类不持久化账号，也不会自动启用取流、搜索或弹幕授权。调用方仍需保护
-/// start/finish/cancel 路由；不要将 finish 返回的凭据写入日志或账号摘要。
-class DouyinBrowserLogin {
+enum BrowserLoginSite { douyin, kuaishou }
+
+/// 根据用户操作打开独立浏览器配置，并读取官方页面的登录凭据。
+/// 凭据由调用方持久化，登录接口仅向前端返回会话信息和账号摘要。
+class BrowserLogin {
+  BrowserLogin(this.site);
+
+  final BrowserLoginSite site;
   static const _lifetime = Duration(minutes: 10);
   static const _startupTimeout = Duration(seconds: 20);
 
   // 与 App 的 DouyinAccountService.authorizationUrls 保持一致；必须逐 URL
   // 查询，不能将 SSO 的 host-only Cookie 合并到直播站的请求头中。
-  static const _authorizationUrls = [
+  static const _douyinUrls = [
     'https://www.douyin.com/',
     'https://www.douyin.com/aweme/v1/web/discover/search/',
     'https://www.douyin.com/aweme/v1/web/live/search/',
@@ -25,7 +28,18 @@ class DouyinBrowserLogin {
     'https://live.douyin.com/webcast/im/fetch/',
     'https://sso.douyin.com/',
   ];
-  static const _sessionNames = {'sessionid', 'sessionid_ss', 'sid_tt'};
+  static const _douyinSessionNames = {'sessionid', 'sessionid_ss', 'sid_tt'};
+  static const _kuaishouUrl = '${KuaishouLiveLink.origin}/';
+
+  List<String> get _authorizationUrls => switch (site) {
+    BrowserLoginSite.douyin => _douyinUrls,
+    BrowserLoginSite.kuaishou => const [_kuaishouUrl],
+  };
+  String get _userAgent => switch (site) {
+    BrowserLoginSite.douyin => DouyinSite.kDefaultUserAgent,
+    BrowserLoginSite.kuaishou => KuaishouSite.userAgent,
+  };
+  String get _temporaryPrefix => 'simple-live-${site.name}-login-';
 
   final _random = Random.secure();
   Future<void> _queue = Future.value();
@@ -68,13 +82,13 @@ class DouyinBrowserLogin {
     session.timer = Timer(_lifetime, () => _scheduleCleanup(session));
     try {
       session.directory = await Directory.systemTemp.createTemp(
-        'simple-live-douyin-login-',
+        _temporaryPrefix,
       );
       _checkSession(session);
       final process = await Process.start(browser.executable, [
         '--user-data-dir=${session.directory!.path}',
         // 与 App 的授权网页及后续 core 请求保持一致的 User-Agent。
-        '--user-agent=${DouyinSite.kDefaultUserAgent}',
+        '--user-agent=$_userAgent',
         '--remote-debugging-address=127.0.0.1',
         '--remote-debugging-port=0',
         '--no-first-run',
@@ -127,7 +141,7 @@ class DouyinBrowserLogin {
   });
 
   /// 验证有效登录 Cookie 后直接返回完整账号快照（不是 {account: ...}）。
-  /// 尚未完成登录或尚无 ttwid 时保留窗口和会话，允许再次 finish。
+  /// 尚未完成登录时保留窗口和会话，允许再次保存。
   Future<Map<String, dynamic>> finish(String sessionId) => _locked(() async {
     final session = _session;
     if (sessionId.isEmpty || session == null || session.id != sessionId) {
@@ -140,56 +154,31 @@ class DouyinBrowserLogin {
       if (connection == null || pageSessionId == null) {
         throw const FormatException('网页登录尚未准备好，请稍后重试');
       }
+      final urls = _authorizationUrls;
       final groups = await Future.wait([
-        for (final url in _authorizationUrls)
+        for (final url in urls)
           connection.call('Network.getCookies', {
             'urls': [url],
           }, sessionId: pageSessionId),
       ]);
       _checkSession(session);
       final snapshot = <String, List<Map<String, dynamic>>>{};
-      for (var index = 0; index < _authorizationUrls.length; index++) {
+      for (var index = 0; index < urls.length; index++) {
         final cookies = groups[index]['cookies'];
         if (cookies is! List) throw const FormatException();
-        snapshot[_authorizationUrls[index]] = [
+        snapshot[urls[index]] = [
           for (final cookie in cookies) _cookieSnapshot(cookie),
         ];
       }
-      final loginCookies = [
-        ...snapshot['https://live.douyin.com/']!,
-        ...snapshot['https://www.douyin.com/']!,
-      ];
-      if (!loginCookies.any(
-        (cookie) => _sessionNames.contains(cookie['name']) && _usable(cookie),
-      )) {
-        throw const _LoginNotReady('尚未读取到登录凭证，请在新开的抖音窗口完成登录后重试');
-      }
-      String? ttwid;
-      for (final cookie in loginCookies) {
-        if (cookie['name'] == 'ttwid' && _usable(cookie)) {
-          ttwid = cookie['value'] as String;
-          break;
-        }
-      }
-      if (ttwid == null) {
-        throw const _LoginNotReady('尚未读取到 ttwid，请刷新授权窗口中的抖音页面后重试');
-      }
-      final updatedAt = DateTime.now().millisecondsSinceEpoch;
-      final account = <String, dynamic>{
-        'version': 1,
-        'cookie': 'ttwid=$ttwid',
-        'authorization': {
-          'version': 1,
-          'updatedAt': updatedAt,
-          'savedAt': updatedAt,
-          'browser': session.browser,
-          if (session.userAgent != null) 'userAgent': session.userAgent,
-          'cookies': snapshot,
-        },
-        'streamAuthEnabled': false,
-        'searchAuthEnabled': false,
-        'danmakuAuthEnabled': false,
+      final account = switch (site) {
+        BrowserLoginSite.douyin => _douyinSnapshot(session, snapshot),
+        BrowserLoginSite.kuaishou => await _kuaishouSnapshot(
+          connection,
+          pageSessionId,
+          snapshot[_kuaishouUrl]!,
+        ),
       };
+      _checkSession(session);
       if (utf8.encode(jsonEncode(account)).length > 256 * 1024) {
         throw const FormatException('网页登录数据超过 256 KB，请重新登录');
       }
@@ -202,6 +191,99 @@ class DouyinBrowserLogin {
       throw const FormatException('读取网页登录信息失败，会话可能已过期或窗口已关闭，请重新登录');
     }
   });
+
+  Map<String, dynamic> _douyinSnapshot(
+    _LoginSession session,
+    Map<String, List<Map<String, dynamic>>> snapshot,
+  ) {
+    final loginCookies = [
+      ...snapshot['https://live.douyin.com/']!,
+      ...snapshot['https://www.douyin.com/']!,
+    ];
+    if (!loginCookies.any(
+      (cookie) =>
+          _douyinSessionNames.contains(cookie['name']) && _usable(cookie),
+    )) {
+      throw const _LoginNotReady('尚未读取到登录凭证，请在新开的抖音窗口完成登录后重试');
+    }
+    final ttwid = loginCookies
+        .where((cookie) => cookie['name'] == 'ttwid' && _usable(cookie))
+        .firstOrNull;
+    if (ttwid == null) {
+      throw const _LoginNotReady('尚未读取到 ttwid，请刷新授权窗口中的抖音页面后重试');
+    }
+    final updatedAt = DateTime.now().millisecondsSinceEpoch;
+    return {
+      'version': 1,
+      'cookie': 'ttwid=${ttwid['value']}',
+      'authorization': {
+        'version': 1,
+        'updatedAt': updatedAt,
+        'savedAt': updatedAt,
+        'browser': session.browser,
+        if (session.userAgent != null) 'userAgent': session.userAgent,
+        'cookies': snapshot,
+      },
+      'streamAuthEnabled': false,
+      'searchAuthEnabled': false,
+      'danmakuAuthEnabled': false,
+    };
+  }
+
+  Future<Map<String, dynamic>> _kuaishouSnapshot(
+    _CdpConnection connection,
+    String pageSessionId,
+    List<Map<String, dynamic>> snapshot,
+  ) async {
+    final cookies = <String, String>{};
+    var expiresAt = 0;
+    for (final cookie in snapshot.where(_usable)) {
+      final name = cookie['name'] as String;
+      final value = cookie['value'] as String;
+      final isLogin = KuaishouAuthorization.loginCookieNames.contains(name);
+      final previous = cookies[name];
+      if (previous != null && previous != value) {
+        if (isLogin || name == 'kwfv1') {
+          throw const _LoginNotReady('读取到多份快手登录凭据，请在快手网页退出后重新登录');
+        }
+        continue;
+      }
+      cookies[name] = value;
+      final expiry = cookie['expiresDate'] as int;
+      if (isLogin && expiry > 0 && (expiresAt == 0 || expiry < expiresAt)) {
+        expiresAt = expiry;
+      }
+    }
+    if (!cookies.keys.any(KuaishouAuthorization.loginCookieNames.contains)) {
+      throw const _LoginNotReady('请在快手网页登录窗口完成登录后再保存');
+    }
+    var kww = '';
+    if (!cookies.containsKey('kwfv1')) {
+      try {
+        final result = await connection.call('Runtime.evaluate', {
+          'expression':
+              "location.origin === '${KuaishouLiveLink.origin}'"
+              " ? localStorage.getItem('kwfv1') : null",
+          'returnByValue': true,
+        }, sessionId: pageSessionId);
+        if ((result['result'] as Map?)?['value'] case final String value) {
+          kww = value.trim();
+        }
+      } catch (_) {
+        // 网页可能正在跳转，仍可先保存已获得的登录 Cookie。
+      }
+    }
+    final account = KuaishouAuthorization(
+      cookie: cookies.entries
+          .map((entry) => '${entry.key}=${entry.value}')
+          .join('; '),
+      kww: kww,
+      cookieExpiresAt: expiresAt,
+    );
+    final issue = account.issue;
+    if (issue != null) throw _LoginNotReady(issue);
+    return account.toJson();
+  }
 
   /// null 取消当前会话；提供 ID 时只允许取消该会话，防止旧请求关闭新窗口。
   Future<void> cancel(String? sessionId) => _locked(() async {
@@ -326,7 +408,7 @@ class DouyinBrowserLogin {
       final directoryParent = directory.absolute.parent.path;
       final name = directoryPath.split(separator).last;
       if (directoryParent.toLowerCase() != temporaryRoot.toLowerCase() ||
-          !name.startsWith('simple-live-douyin-login-')) {
+          !name.startsWith(_temporaryPrefix)) {
         throw const FormatException('临时登录目录位置异常，已停止自动清理');
       }
       for (var attempt = 0; ; attempt++) {

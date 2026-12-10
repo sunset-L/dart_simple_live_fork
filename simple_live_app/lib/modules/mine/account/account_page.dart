@@ -5,6 +5,7 @@ import 'package:simple_live_app/modules/mine/account/account_controller.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/kuaishou_account_service.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
 class AccountPage extends GetView<AccountController> {
@@ -36,7 +37,7 @@ class AccountPage extends GetView<AccountController> {
           const Padding(
             padding: AppStyle.edgeInsetsA12,
             child: Text(
-              "B站与斗鱼登录获取更高画质，抖音登录可用搜索",
+              "B站与斗鱼登录获取更高画质，抖音和快手登录可用搜索",
               textAlign: TextAlign.center,
             ),
           ),
@@ -93,6 +94,20 @@ class AccountPage extends GetView<AccountController> {
                   Text(DouyinAccountService.instance.authorizationSummary),
               trailing: const Icon(Icons.chevron_right),
               onTap: controller.douyinTap,
+            ),
+          ),
+          Obx(
+            () => ListTile(
+              leading: Image.asset(
+                'assets/images/kuaishou.png',
+                width: 36,
+                height: 36,
+              ),
+              title: const Text('快手直播'),
+              subtitle:
+                  Text(KuaishouAccountService.instance.authorizationSummary),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: controller.kuaishouTap,
             ),
           ),
         ],
