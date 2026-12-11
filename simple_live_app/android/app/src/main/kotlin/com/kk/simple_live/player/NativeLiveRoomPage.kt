@@ -1,6 +1,7 @@
 package com.kk.simple_live.player
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -170,10 +171,31 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         bind(icon, label, style.primary)
         style.click(this, clicked)
     }
+    private val isLandscape: Boolean
+        get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h); setMeasuredDimension(width, height)
         fun measure(view: View, vw: Int, vh: Int) = view.measure(MeasureSpec.makeMeasureSpec(vw.coerceAtLeast(0), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(vh.coerceAtLeast(0), MeasureSpec.EXACTLY))
-        if (fullscreen) measure(video, width, height) else {
+        if (fullscreen) {
+            measure(video, width, height)
+        } else if (isLandscape) {
+            val availableWidth = (width - safeLeft - safeRight).coerceAtLeast(0)
+            val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
+            val videoColumnWidth = (availableWidth * .60).roundToInt()
+            val tabColumnWidth = availableWidth - videoColumnWidth
+            val headerHeight = minOf(dp(56), availableHeight / 4)
+            val profileHeight = minOf(dp(65), availableHeight / 4)
+            val bottomHeight = minOf(dp(48), availableHeight / 4)
+            val tabsHeight = minOf(dp(48), availableHeight)
+            measure(header, videoColumnWidth, headerHeight)
+            measure(video, videoColumnWidth, availableHeight - headerHeight - profileHeight - bottomHeight)
+            measure(profile, videoColumnWidth, profileHeight)
+            measure(bottom, videoColumnWidth, bottomHeight)
+            measure(tabs, tabColumnWidth, tabsHeight)
+            measure(pager, tabColumnWidth, availableHeight - tabsHeight)
+            measure(latest, minOf(dp(112), tabColumnWidth), minOf(dp(36), pager.measuredHeight))
+        } else {
             val availableWidth = width - safeLeft - safeRight; val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
             val ratio = (data["aspectRatio"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in .2..4.0 } ?: 16.0 / 9
             val videoHeight = (availableWidth / ratio).roundToInt().coerceAtMost((availableHeight * .44).roundToInt())
@@ -183,7 +205,21 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         sheet?.let { measure(it, width, height) }
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        if (fullscreen) video.layout(0, 0, width, height) else {
+        if (fullscreen) {
+            video.layout(0, 0, width, height)
+        } else if (isLandscape) {
+            fun layout(view: View, left: Int, top: Int) {
+                view.layout(left, top, left + view.measuredWidth, top + view.measuredHeight)
+            }
+            layout(header, safeLeft, safeTop)
+            layout(video, safeLeft, header.bottom)
+            layout(profile, safeLeft, video.bottom)
+            layout(bottom, safeLeft, profile.bottom)
+            layout(tabs, video.right, safeTop)
+            layout(pager, video.right, tabs.bottom)
+            layout(latest, (pager.right - dp(16) - latest.measuredWidth).coerceAtLeast(pager.left),
+                (pager.bottom - dp(16) - latest.measuredHeight).coerceAtLeast(pager.top))
+        } else {
             var y = safeTop
             for (view in listOf(header, video, profile, tabs)) { view.layout(safeLeft, y, width - safeRight, y + view.measuredHeight); y += view.measuredHeight }
             // 底部操作栏锚定页面安全区底部，不能随聊天页/播放器测量高度累加漂移。
