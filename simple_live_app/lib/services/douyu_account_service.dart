@@ -178,8 +178,13 @@ class DouyuAccountService extends GetxService {
     return session;
   }
 
-  Future<void> _saveAccount(String nextAuth, Map<String, dynamic> authorization,
-      {Map<String, dynamic>? renewal, int? expectedEpoch}) {
+  Future<void> _saveAccount(
+    String nextAuth,
+    Map<String, dynamic> authorization, {
+    Map<String, dynamic>? renewal,
+    int? expectedEpoch,
+    bool clearInvalid = true,
+  }) {
     if (expectedEpoch == null) {
       accountEpoch++;
       _renewalInFlight = null;
@@ -202,7 +207,7 @@ class DouyuAccountService extends GetxService {
         _authorization = authorization;
         _renewalCredentials = credentials;
         hasAuth.value = auth.isNotEmpty;
-        authInvalid.value = false;
+        if (clearInvalid) authInvalid.value = false;
         hasProjectionAuthorization.value = projectionAuthorizationIssue == null;
         _applyToSite();
       } finally {
@@ -240,7 +245,8 @@ class DouyuAccountService extends GetxService {
     }
     final renewal = _renewalFromRecords(cookies, nextAuth, values['acf_uid']);
     await _saveAccount(nextAuth, saved,
-        renewal: renewal.isNotEmpty ? renewal : null);
+        renewal: renewal.isNotEmpty ? renewal : null,
+        clearInvalid: nextAuth != auth);
   }
 
   Map<String, dynamic> exportAccount() => {
@@ -398,11 +404,13 @@ class DouyuAccountService extends GetxService {
     final expectedAuth = auth;
     final expectedUid = _authorizationUid(_authorization);
     final cookieManager = CookieManager.instance();
+    final snapshots = <List<Map<String, dynamic>>>[];
     for (final url in const [
+      'https://passport.douyu.com/lapi/passport/iframe/safeAuth',
+      'https://passport.douyu.com/',
       'https://www.douyu.com/',
       'https://m.douyu.com/',
       'https://douyu.com/',
-      'https://passport.douyu.com/',
     ]) {
       if (epoch != accountEpoch) return {};
       List<Cookie> cookies;
@@ -416,18 +424,39 @@ class DouyuAccountService extends GetxService {
         for (final cookie in cookies)
           if (cookie.value is String) cookie.toJson(),
       ];
+      snapshots.add(records);
+    }
+
+    // CookieManager 按 URL 返回快照，续签所需的 LTP0、dy_did 可能与
+    // acf_uid / dy_auth 分属不同斗鱼域名。先确认 Cookie store 属于当前账号，
+    // 再从所有同一 WebView store 的快照合并续签字段。
+    final merged = <String, Map<String, dynamic>>{};
+    var accountMatched = false;
+    for (final records in snapshots) {
       final values = _usableCookies({'cookies': records});
       final uid = values['acf_uid'];
-      if (records.where((record) => record['name'] == 'acf_uid').length != 1) {
+      final authMatches = values['dy_auth'] == expectedAuth;
+      final uidMatches =
+          uid != null && expectedUid != null && uid == expectedUid;
+      if ((uid != null && expectedUid != null && !uidMatches) ||
+          (values['dy_auth'] != null && !authMatches)) {
         continue;
       }
-      if (expectedUid != null) {
-        if (uid != expectedUid) continue;
-      } else if (values['dy_auth'] != expectedAuth ||
-          records.where((record) => record['name'] == 'dy_auth').length != 1) {
-        continue;
+      if (authMatches || uidMatches) accountMatched = true;
+      for (final record in records) {
+        final name = record['name'];
+        if (!_renewalCookieNames.contains(name)) continue;
+        final current = merged[name];
+        final expiration = record['expiresDate'];
+        final usable = record['value'] is String &&
+            _validCookieValue(record['value'] as String) &&
+            !_expiresBy(expiration, DateTime.now().millisecondsSinceEpoch);
+        if (usable && current == null) merged[name] = record;
       }
-      final credentials = _renewalFromRecords(records, expectedAuth, uid);
+    }
+    if (accountMatched) {
+      final credentials =
+          _renewalFromRecords(merged.values, expectedAuth, expectedUid);
       if (credentials.isNotEmpty) return credentials;
     }
     return {};
@@ -541,11 +570,13 @@ class DouyuAccountService extends GetxService {
   Future<bool> _performRenewal(int epoch) async {
     var renewed = false;
     try {
-      var credentials =
+      final savedCredentials =
           _validatedRenewal(_renewalCredentials, auth, _authorization);
-      if (credentials.isEmpty) {
-        credentials = await _readRenewalFromWebView(epoch);
-      }
+      // WebView Cookie store 会继续被斗鱼网页更新；本地快照可能仍结构有效，
+      // 但其 LTP0 / dy_did 已被轮换。续签前优先读当前同账号 Cookie。
+      final browserCredentials = await _readRenewalFromWebView(epoch);
+      final credentials =
+          browserCredentials.isNotEmpty ? browserCredentials : savedCredentials;
       if (epoch != accountEpoch || credentials.isEmpty) return false;
       final response = await DouyuAuthRenewal.renew(
           ltp0: credentials['LTP0'] as String,

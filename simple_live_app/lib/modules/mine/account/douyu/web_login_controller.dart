@@ -14,6 +14,7 @@ class DouyuWebLoginController extends WebLoginController {
   final lastCookieCount = 0.obs;
   final failureMessage = '请完成斗鱼网页登录后重试'.obs;
   Worker? _successWorker;
+  bool _waitingForFreshPage = false;
 
   @override
   void onInit() {
@@ -28,8 +29,13 @@ class DouyuWebLoginController extends WebLoginController {
   void onWebViewCreated(InAppWebViewController controller) async {
     if (isWebLoginClosed) return;
     webViewController = controller;
-    // 旧版本只保存 dy_auth，原生 Cookie store 中可能仍有完整会话。
-    if (await tryExtract() || isWebLoginClosed) return;
+    final service = DouyuAccountService.instance;
+    _waitingForFreshPage = service.authInvalid.value;
+    // 已被播放链路判定失效时，先让斗鱼页面联网刷新会话；不能把 Cookie
+    // store 里结构完整但服务端已拒绝的旧票据重新保存后直接关闭页面。
+    if (!_waitingForFreshPage && (await tryExtract() || isWebLoginClosed)) {
+      return;
+    }
     await controller.loadUrl(
       urlRequest: URLRequest(
         url: WebUri('https://www.douyu.com/member/login'),
@@ -42,6 +48,7 @@ class DouyuWebLoginController extends WebLoginController {
 
   void onLoadStop(InAppWebViewController controller, Uri? uri) async {
     if (isWebLoginClosed || uri == null || !_isDouyuHost(uri.host)) return;
+    _waitingForFreshPage = false;
     await tryExtract();
   }
 
@@ -53,6 +60,7 @@ class DouyuWebLoginController extends WebLoginController {
     if (isWebLoginClosed ||
         url == null ||
         successed.value ||
+        _waitingForFreshPage ||
         !_isDouyuHost(url.host)) {
       return;
     }
@@ -139,7 +147,14 @@ class DouyuWebLoginController extends WebLoginController {
           failureMessage.value = '斗鱼账号已更新，请重试授权';
           return false;
         }
+        final sameRejectedAuth =
+            service.authInvalid.value && values['dy_auth'] == service.auth;
         await service.saveAuthorization(records);
+        if (isWebLoginClosed) return false;
+        if (sameRejectedAuth && !await service.renewAuthorization()) {
+          failureMessage.value = '当前斗鱼票据仍未恢复，请在页面完成登录后重试';
+          return false;
+        }
         if (isWebLoginClosed) return false;
         successed.value = true;
         return true;
