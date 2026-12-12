@@ -32,7 +32,7 @@ class NativePlayerHost(
     private var flutter: FlutterView? = null
     private var page: NativeLiveRoomPage? = null
     private var originalOrientation: Int? = null
-    private var normalMultiWindowOrientation: Int? = null
+    private var fullscreenChangesActivityOrientation = false
     private var pendingFullscreenOrientation: Int? = null
     private var exitListener: FlutterUiDisplayListener? = null
     private var background = false
@@ -215,13 +215,8 @@ class NativePlayerHost(
         if (closing && navigationAnimator?.isStarted == true) restartExitNavigation(roomPage)
     }
 
-    fun onMultiWindowModeChanged(inMultiWindowMode: Boolean) {
+    fun onMultiWindowModeChanged() {
         navigationBitmap = null
-        if (!inMultiWindowMode && !closing && page?.fullscreen == false &&
-            pendingFullscreenOrientation == null && normalMultiWindowOrientation != null) {
-            normalMultiWindowOrientation = null
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
-        }
     }
 
     val fullscreen: Boolean get() = page?.fullscreen == true
@@ -238,7 +233,9 @@ class NativePlayerHost(
         }
         originalOrientation = activity.requestedOrientation
         manager.clearFullscreenOrientation()
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        if (!SystemFloatingWindowLauncher.isWindowed(activity)) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        }
         flutter = flutterView
         val roomPage = NativeLiveRoomPage(activity, player, onAction)
         page = roomPage
@@ -266,27 +263,26 @@ class NativePlayerHost(
         if (roomPage == null) { result.error("PLAYER_UNAVAILABLE", "播放页已关闭", null); return }
         if (closing) { result.success(null); return }
         finishNavigation()
+        if (value && !roomPage.fullscreen && pendingFullscreenOrientation == null) {
+            // 系统小窗由 ROM 管理尺寸，播放器在现有窗口内全屏，避免改变小窗方向。
+            fullscreenChangesActivityOrientation = !SystemFloatingWindowLauncher.isWindowed(activity)
+        }
         val targetOrientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE
             else Configuration.ORIENTATION_PORTRAIT
         val currentOrientation = activity.resources.configuration.orientation
-        if (value && !roomPage.fullscreen && pendingFullscreenOrientation == null) {
-            // 系统小窗可能保持全屏后的方向，记录普通播放页所在窗口的方向。
-            normalMultiWindowOrientation = if (activity.isInMultiWindowMode) {
-                when (manager.windowOrientation(activity)) {
-                    Configuration.ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    else -> null
-                }
-            } else null
+        pendingFullscreenOrientation = targetOrientation.takeIf {
+            value && fullscreenChangesActivityOrientation && it != currentOrientation
         }
-        pendingFullscreenOrientation = targetOrientation.takeIf { value && it != currentOrientation }
         if (pendingFullscreenOrientation == null) roomPage.setFullscreen(value)
         onBars(value)
-        if (value) manager.setScreenOrientation(if (landscape) "landscape" else "portrait")
-        else {
+        if (value && fullscreenChangesActivityOrientation) {
+            manager.setScreenOrientation(if (landscape) "landscape" else "portrait")
+        } else if (!value) {
             manager.clearFullscreenOrientation()
-            if (!activity.isInMultiWindowMode) normalMultiWindowOrientation = null
-            activity.requestedOrientation = normalMultiWindowOrientation ?: ActivityInfo.SCREEN_ORIENTATION_USER
+            if (fullscreenChangesActivityOrientation) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+            }
+            fullscreenChangesActivityOrientation = false
         }
         result.success(null)
     }
@@ -346,9 +342,11 @@ class NativePlayerHost(
 
     private fun restoreOriginalOrientation() {
         pendingFullscreenOrientation = null
-        normalMultiWindowOrientation = null
+        fullscreenChangesActivityOrientation = false
         manager.clearFullscreenOrientation()
-        originalOrientation?.let { activity.requestedOrientation = it }
+        originalOrientation?.let {
+            if (activity.requestedOrientation != it) activity.requestedOrientation = it
+        }
         originalOrientation = null
     }
     fun waitUntilClosed(result: MethodChannel.Result) {

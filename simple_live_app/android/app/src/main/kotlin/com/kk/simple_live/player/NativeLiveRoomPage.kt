@@ -51,8 +51,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         override fun dispatchDraw(canvas: android.graphics.Canvas) {
             super.dispatchDraw(canvas)
             if (childCount == 0) return
-            tabPaint.color = style.tabDivider
-            canvas.drawRect(0f, height - dp(1).toFloat(), width.toFloat(), height.toFloat(), tabPaint)
+            if (!isLandscape) {
+                tabPaint.color = style.tabDivider
+                canvas.drawRect(0f, height - dp(1).toFloat(), width.toFloat(), height.toFloat(), tabPaint)
+            }
             val bounds = tabIndicatorBounds(tabPosition)
             bounds.top = height - dp(3).toFloat(); bounds.bottom = height.toFloat()
             tabPaint.color = style.primary

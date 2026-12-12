@@ -138,7 +138,7 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
         super.onMultiWindowModeChanged(isInMultiWindowMode)
-        playerHost?.onMultiWindowModeChanged(isInMultiWindowMode)
+        playerHost?.onMultiWindowModeChanged()
     }
 
     override fun onStart() {

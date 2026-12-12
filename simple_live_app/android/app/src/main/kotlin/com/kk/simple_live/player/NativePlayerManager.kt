@@ -621,7 +621,7 @@ class NativePlayerManager private constructor() {
         stoppedPageInBackground = false
     }
 
-    internal fun windowOrientation(act: Activity): Int {
+    private fun windowOrientation(act: Activity): Int {
         val view = act.window.decorView
         if (view.width > 0 && view.height > 0) {
             return if (view.width > view.height) {

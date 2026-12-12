@@ -1,8 +1,10 @@
 package com.kk.simple_live.player
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -15,6 +17,24 @@ import android.view.WindowManager
 internal object SystemFloatingWindowLauncher {
     private const val TAG = "SystemFloatingWindow"
     private const val KEY_WINDOWING_MODE = "android.activity.windowingMode"
+
+    @Suppress("DEPRECATION")
+    fun isWindowed(activity: Activity): Boolean {
+        if (activity.isInMultiWindowMode) return true
+
+        // 厂商小窗也可能只调整窗口尺寸。用窗口与显示区域的尺寸补充系统状态。
+        val windowManager = activity.windowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val window = windowManager.currentWindowMetrics.bounds
+            val display = windowManager.maximumWindowMetrics.bounds
+            return window.width() in 1 until display.width() &&
+                window.height() in 1 until display.height()
+        }
+        val window = activity.window.decorView
+        val displaySize = Point()
+        windowManager.defaultDisplay.getRealSize(displaySize)
+        return window.width in 1 until displaySize.x && window.height in 1 until displaySize.y
+    }
 
     /** true 只表示启动请求已提交，不表示系统一定采用了小窗模式。 */
     fun tryLaunch(context: Context, intent: Intent): Boolean {
