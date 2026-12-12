@@ -6,12 +6,14 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
@@ -30,14 +32,14 @@ class NativePlayerHost(
     private var flutter: FlutterView? = null
     private var page: NativeLiveRoomPage? = null
     private var originalOrientation: Int? = null
+    private var normalMultiWindowOrientation: Int? = null
+    private var pendingFullscreenOrientation: Int? = null
     private var exitListener: FlutterUiDisplayListener? = null
     private var background = false
     private var brightnessNeedsReset = false
-    private var entryCover: android.widget.ImageView? = null
-    // 保留进房前的返回页快照，退出时直接复用，避免恢复 Surface 后再同步截图。
+    private var entryCover: ImageView? = null
+    // 窗口尺寸一致时复用进房前的快照，避免返回时同步截图。
     private var navigationBitmap: android.graphics.Bitmap? = null
-    private var exitAnimationFinished = false
-    private var exitFlutterReady = false
     private var closing = false
     private var closeRequest: MethodChannel.Result? = null
     private val closeWaiters = mutableListOf<MethodChannel.Result>()
@@ -65,8 +67,10 @@ class NativePlayerHost(
         if (!closing && pending != null) page?.update(pending)
     }
 
-    private fun finishExitIfReady() {
-        if (exitListener != null && exitAnimationFinished && exitFlutterReady) dispose()
+    private fun isReturnPageReady(): Boolean {
+        val flutterView = flutter ?: return false
+        return flutterView.hasRenderedFirstFrame() && !flutterView.isLayoutRequested &&
+            flutterView.width == content.width && flutterView.height == content.height
     }
 
     private fun animateNavigation(roomPage: NativeLiveRoomPage, entering: Boolean) {
@@ -91,10 +95,10 @@ class NativePlayerHost(
                 // 不在 View 绘制遍历中移除层级；同时检查动画和页面归属。
                 content.post {
                     if (navigationAnimator !== animator || page !== roomPage) return@post
-                    if (entering) finishNavigation()
-                    else {
-                        exitAnimationFinished = true
-                        finishExitIfReady()
+                    when {
+                        entering -> finishNavigation()
+                        isReturnPageReady() -> dispose()
+                        else -> restartExitNavigation(roomPage)
                     }
                 }
             }
@@ -102,7 +106,8 @@ class NativePlayerHost(
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (page !== roomPage || navigationAnimator !== animator) return true
-                if (content.width <= 0 || roomPage.isLayoutRequested) return true
+                if (content.width <= 0 || content.height <= 0 || roomPage.isLayoutRequested) return true
+                if (!entering && !isReturnPageReady()) return true
                 content.viewTreeObserver.removeOnPreDrawListener(this)
                 navigationPreDraw = null
                 if (entering) roomPage.translationX = content.width.toFloat()
@@ -115,7 +120,6 @@ class NativePlayerHost(
         content.viewTreeObserver.addOnPreDrawListener(listener)
         content.invalidate()
     }
-    private var pendingFullscreenOrientation: Int? = null
     /** 小窗点击发生于路由跳转前，保留当前 Flutter 页面，挡住业务占位页的空白帧。 */
     fun prepareEntry(onReady: (() -> Unit)? = null) {
         val roomPage = page
@@ -166,13 +170,24 @@ class NativePlayerHost(
     }
 
     private fun captureNavigationCover() {
-        navigationBitmap = runCatching { renderer.bitmap }.getOrNull()
+        // 进房前截取上一页，避免把业务路由的空白占位页保存为返回快照。
+        navigationBitmap = if (renderer.isDisplayingFlutterUi) {
+            runCatching { renderer.bitmap }.getOrNull()
+        } else null
         showNavigationCover()
     }
     private fun showNavigationCover() {
         val bitmap = navigationBitmap ?: return
-        entryCover = android.widget.ImageView(activity).apply {
-            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+        if (bitmap.width != content.width || bitmap.height != content.height) return
+        entryCover = object : ImageView(activity) {
+            override fun onDraw(canvas: Canvas) {
+                // 活动窗口可能在动画期间旋转或从系统小窗扩展。
+                if (navigationBitmap === bitmap && width == bitmap.width && height == bitmap.height) {
+                    super.onDraw(canvas)
+                }
+            }
+        }.apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
             setImageBitmap(bitmap)
             // 退出时截图放在原生页下面；移动截图，不移动 Flutter Surface。
             val index = page?.let { content.indexOfChild(it) } ?: content.childCount
@@ -190,12 +205,23 @@ class NativePlayerHost(
         entryCover = null
     }
     fun onConfigurationChanged(configuration: Configuration) {
+        if (!closing && entryCover != null) finishNavigation()
         val roomPage = page ?: return
         if (pendingFullscreenOrientation == configuration.orientation) {
             pendingFullscreenOrientation = null
             roomPage.setFullscreen(true)
         }
         roomPage.requestLayout()
+        if (closing && navigationAnimator?.isStarted == true) restartExitNavigation(roomPage)
+    }
+
+    fun onMultiWindowModeChanged(inMultiWindowMode: Boolean) {
+        navigationBitmap = null
+        if (!inMultiWindowMode && !closing && page?.fullscreen == false &&
+            pendingFullscreenOrientation == null && normalMultiWindowOrientation != null) {
+            normalMultiWindowOrientation = null
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        }
     }
 
     val fullscreen: Boolean get() = page?.fullscreen == true
@@ -210,7 +236,6 @@ class NativePlayerHost(
             clearEntryCover()
             result.error("PLAYER_UNAVAILABLE", "原生播放页尚未就绪", null); return
         }
-        prepareEntry()
         originalOrientation = activity.requestedOrientation
         manager.clearFullscreenOrientation()
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
@@ -244,14 +269,24 @@ class NativePlayerHost(
         val targetOrientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE
             else Configuration.ORIENTATION_PORTRAIT
         val currentOrientation = activity.resources.configuration.orientation
+        if (value && !roomPage.fullscreen && pendingFullscreenOrientation == null) {
+            // 系统小窗可能保持全屏后的方向，记录普通播放页所在窗口的方向。
+            normalMultiWindowOrientation = if (activity.isInMultiWindowMode) {
+                when (manager.windowOrientation(activity)) {
+                    Configuration.ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    else -> null
+                }
+            } else null
+        }
         pendingFullscreenOrientation = targetOrientation.takeIf { value && it != currentOrientation }
-        // 退出后由系统选择页面方向，可能继续保持当前方向，直接恢复普通布局。
         if (pendingFullscreenOrientation == null) roomPage.setFullscreen(value)
         onBars(value)
         if (value) manager.setScreenOrientation(if (landscape) "landscape" else "portrait")
         else {
             manager.clearFullscreenOrientation()
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+            if (!activity.isInMultiWindowMode) normalMultiWindowOrientation = null
+            activity.requestedOrientation = normalMultiWindowOrientation ?: ActivityInfo.SCREEN_ORIENTATION_USER
         }
         result.success(null)
     }
@@ -280,32 +315,41 @@ class NativePlayerHost(
     }
 
     private fun beginExit(roomPage: NativeLiveRoomPage, flutterView: FlutterView) {
-        exitAnimationFinished = false
-        exitFlutterReady = false
+        restoreOriginalOrientation()
         showNavigationCover()
+        // 保留原生页覆盖，等 Flutter 按当前窗口出帧后再开始推出。
         val listener = object : FlutterUiDisplayListener {
             override fun onFlutterUiDisplayed() {
-                // 快照负责推出期间的底层；真实返回页恢复与动画并行。
-                // 两者都完成后才撤掉覆盖层，避免未出帧时露出空白。
+                content.invalidate()
+            }
+            override fun onFlutterUiNoLongerDisplayed() {
                 content.post {
-                    if (exitListener !== this || page !== roomPage) return@post
-                    renderer.removeIsDisplayingFlutterUiListener(this)
-                    exitFlutterReady = true
-                    if (background) dispose()
-                    else if (navigationAnimator == null) {
-                        // 没有可复用快照时，等真实返回页出帧后直接作为底层。
-                        animateNavigation(roomPage, entering = false)
-                    } else finishExitIfReady()
+                    if (exitListener === this && page === roomPage &&
+                        navigationAnimator?.isStarted == true && !isReturnPageReady()) {
+                        restartExitNavigation(roomPage)
+                    }
                 }
             }
-            override fun onFlutterUiNoLongerDisplayed() = Unit
         }
         exitListener = listener
-        renderer.addIsDisplayingFlutterUiListener(listener)
+        flutterView.addOnFirstFrameRenderedListener(listener)
         onBars(false)
         flutterView.visibility = View.VISIBLE
         flutterView.requestLayout()
-        if (entryCover != null && !background) animateNavigation(roomPage, entering = false)
+        animateNavigation(roomPage, entering = false)
+    }
+
+    private fun restartExitNavigation(roomPage: NativeLiveRoomPage) {
+        finishNavigation()
+        animateNavigation(roomPage, entering = false)
+    }
+
+    private fun restoreOriginalOrientation() {
+        pendingFullscreenOrientation = null
+        normalMultiWindowOrientation = null
+        manager.clearFullscreenOrientation()
+        originalOrientation?.let { activity.requestedOrientation = it }
+        originalOrientation = null
     }
     fun waitUntilClosed(result: MethodChannel.Result) {
         if (!closing) result.success(null) else closeWaiters.add(result)
@@ -365,11 +409,9 @@ class NativePlayerHost(
         pendingPageData = null
         finishNavigation()
         navigationBitmap = null
-        exitAnimationFinished = false
-        exitFlutterReady = false
-        pendingFullscreenOrientation = null
         manager.onHoldFullscreenFrame = null
-        exitListener?.let { renderer.removeIsDisplayingFlutterUiListener(it) }; exitListener = null
+        exitListener?.let { flutter?.removeOnFirstFrameRenderedListener(it) }
+        exitListener = null
         page?.let {
             manager.detachFullscreenView(it.video.video)
             it.dispose()
@@ -380,9 +422,7 @@ class NativePlayerHost(
         brightnessNeedsReset = false
         flutter?.visibility = View.VISIBLE
         flutter = null
-        manager.clearFullscreenOrientation()
-        originalOrientation?.let { activity.requestedOrientation = it }
-        originalOrientation = null
+        restoreOriginalOrientation()
         onBars(false)
         // 推出与返回页首帧都完成后，再允许 Dart 释放播放器，避免解码器
         // 的同步销毁阻塞转场；若新页面已接管，Dart 会按会话所有权跳过释放。

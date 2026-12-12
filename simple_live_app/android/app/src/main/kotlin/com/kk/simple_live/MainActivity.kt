@@ -135,6 +135,12 @@ class MainActivity : FlutterActivity() {
         playerHost?.onConfigurationChanged(newConfig)
     }
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        playerHost?.onMultiWindowModeChanged(isInMultiWindowMode)
+    }
+
     override fun onStart() {
         super.onStart()
         NativePlayerManager.instance.onActivityVisibilityChanged(true)
