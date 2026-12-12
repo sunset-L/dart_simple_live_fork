@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -114,7 +115,7 @@ class NativePlayerHost(
         content.viewTreeObserver.addOnPreDrawListener(listener)
         content.invalidate()
     }
-    private var pendingFullscreen: Pair<Boolean, Boolean>? = null
+    private var pendingFullscreenOrientation: Int? = null
     /** 小窗点击发生于路由跳转前，保留当前 Flutter 页面，挡住业务占位页的空白帧。 */
     fun prepareEntry(onReady: (() -> Unit)? = null) {
         val roomPage = page
@@ -188,11 +189,13 @@ class NativePlayerHost(
         entryCover?.let { content.removeView(it); it.setImageDrawable(null) }
         entryCover = null
     }
-    fun onConfigurationChanged(configuration: android.content.res.Configuration) {
-        val pending = pendingFullscreen ?: return
-        if ((configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) != pending.second) return
-        pendingFullscreen = null
-        page?.setFullscreen(pending.first)
+    fun onConfigurationChanged(configuration: Configuration) {
+        val roomPage = page ?: return
+        if (pendingFullscreenOrientation == configuration.orientation) {
+            pendingFullscreenOrientation = null
+            roomPage.setFullscreen(true)
+        }
+        roomPage.requestLayout()
     }
 
     val fullscreen: Boolean get() = page?.fullscreen == true
@@ -210,7 +213,7 @@ class NativePlayerHost(
         prepareEntry()
         originalOrientation = activity.requestedOrientation
         manager.clearFullscreenOrientation()
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
         flutter = flutterView
         val roomPage = NativeLiveRoomPage(activity, player, onAction)
         page = roomPage
@@ -238,21 +241,19 @@ class NativePlayerHost(
         if (roomPage == null) { result.error("PLAYER_UNAVAILABLE", "播放页已关闭", null); return }
         if (closing) { result.success(null); return }
         finishNavigation()
-        val targetLandscape = value && landscape
-        val currentLandscape = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        pendingFullscreen = if (currentLandscape != targetLandscape) Pair(value, targetLandscape) else null
-        if (pendingFullscreen == null) roomPage.setFullscreen(value)
+        val targetOrientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE
+            else Configuration.ORIENTATION_PORTRAIT
+        val currentOrientation = activity.resources.configuration.orientation
+        pendingFullscreenOrientation = targetOrientation.takeIf { value && it != currentOrientation }
+        // 退出后由系统选择页面方向，可能继续保持当前方向，直接恢复普通布局。
+        if (pendingFullscreenOrientation == null) roomPage.setFullscreen(value)
         onBars(value)
-        requestFullscreenOrientation(value, landscape)
-        result.success(null)
-    }
-
-    private fun requestFullscreenOrientation(value: Boolean, landscape: Boolean) {
         if (value) manager.setScreenOrientation(if (landscape) "landscape" else "portrait")
         else {
             manager.clearFullscreenOrientation()
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
         }
+        result.success(null)
     }
 
     fun close(result: MethodChannel.Result) {
@@ -366,7 +367,7 @@ class NativePlayerHost(
         navigationBitmap = null
         exitAnimationFinished = false
         exitFlutterReady = false
-        pendingFullscreen = null
+        pendingFullscreenOrientation = null
         manager.onHoldFullscreenFrame = null
         exitListener?.let { renderer.removeIsDisplayingFlutterUiListener(it) }; exitListener = null
         page?.let {
