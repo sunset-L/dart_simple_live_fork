@@ -185,15 +185,15 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             val videoColumnWidth = (availableWidth * .60).roundToInt()
             val tabColumnWidth = availableWidth - videoColumnWidth
             val headerHeight = minOf(dp(56), availableHeight / 4)
-            val profileHeight = minOf(dp(65), availableHeight / 4)
             val bottomHeight = minOf(dp(48), availableHeight / 4)
-            val tabsHeight = minOf(dp(48), availableHeight)
+            val profileHeight = minOf(dp(65), availableHeight / 4)
+            val tabsHeight = minOf(dp(48), availableHeight - profileHeight)
             measure(header, videoColumnWidth, headerHeight)
-            measure(video, videoColumnWidth, availableHeight - headerHeight - profileHeight - bottomHeight)
-            measure(profile, videoColumnWidth, profileHeight)
+            measure(video, videoColumnWidth, availableHeight - headerHeight - bottomHeight)
             measure(bottom, videoColumnWidth, bottomHeight)
+            measure(profile, tabColumnWidth, profileHeight)
             measure(tabs, tabColumnWidth, tabsHeight)
-            measure(pager, tabColumnWidth, availableHeight - tabsHeight)
+            measure(pager, tabColumnWidth, availableHeight - profileHeight - tabsHeight)
             measure(latest, minOf(dp(112), tabColumnWidth), minOf(dp(36), pager.measuredHeight))
         } else {
             val availableWidth = width - safeLeft - safeRight; val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
@@ -213,10 +213,11 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             }
             layout(header, safeLeft, safeTop)
             layout(video, safeLeft, header.bottom)
-            layout(profile, safeLeft, video.bottom)
-            layout(bottom, safeLeft, profile.bottom)
-            layout(tabs, video.right, safeTop)
-            layout(pager, video.right, tabs.bottom)
+            layout(bottom, safeLeft, video.bottom)
+            val tabColumnLeft = video.right
+            layout(profile, tabColumnLeft, safeTop)
+            layout(tabs, tabColumnLeft, profile.bottom)
+            layout(pager, tabColumnLeft, tabs.bottom)
             layout(latest, (pager.right - dp(16) - latest.measuredWidth).coerceAtLeast(pager.left),
                 (pager.bottom - dp(16) - latest.measuredHeight).coerceAtLeast(pager.top))
         } else {
