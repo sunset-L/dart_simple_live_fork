@@ -4,13 +4,16 @@ import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 
 /** 系统小窗仅作兼容性请求；ROM 仍可忽略参数，不依赖隐藏方法、Root 或额外权限。 */
@@ -18,22 +21,69 @@ internal object SystemFloatingWindowLauncher {
     private const val TAG = "SystemFloatingWindow"
     private const val KEY_WINDOWING_MODE = "android.activity.windowingMode"
 
-    @Suppress("DEPRECATION")
-    fun isWindowed(activity: Activity): Boolean {
-        if (activity.isInMultiWindowMode) return true
+    fun isWindowed(activity: Activity): Boolean =
+        activity.isInMultiWindowMode || isFloatingWindow(activity)
 
+    fun systemOrientation(activity: Activity): Int? {
+        // 从应用级服务读取显示屏方向，Activity 的配置可能已被视频全屏改变。
+        val displays = activity.applicationContext.getSystemService(DisplayManager::class.java)
+        val displayId = activity.window.decorView.display?.displayId ?: Display.DEFAULT_DISPLAY
+        val display = displays?.getDisplay(displayId) ?: return null
+        val resolver = activity.contentResolver
+        val rotation = if (displayId == Display.DEFAULT_DISPLAY &&
+            Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
+        ) {
+            Settings.System.getInt(resolver, Settings.System.USER_ROTATION, display.rotation)
+        } else display.rotation
+        val mode = display.mode
+        val naturalLandscape = mode.physicalWidth > mode.physicalHeight
+        val quarterTurn = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        return if (naturalLandscape != quarterTurn) Configuration.ORIENTATION_LANDSCAPE
+        else Configuration.ORIENTATION_PORTRAIT
+    }
+
+    @Suppress("DEPRECATION")
+    fun isFloatingWindow(activity: Activity): Boolean {
+        if (activity.isInPictureInPictureMode) return false
         // 厂商小窗也可能只调整窗口尺寸。用窗口与显示区域的尺寸补充系统状态。
         val windowManager = activity.windowManager
+        val windowWidth: Int
+        val windowHeight: Int
+        val displayWidth: Int
+        val displayHeight: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val window = windowManager.currentWindowMetrics.bounds
             val display = windowManager.maximumWindowMetrics.bounds
-            return window.width() in 1 until display.width() &&
-                window.height() in 1 until display.height()
+            windowWidth = window.width()
+            windowHeight = window.height()
+            displayWidth = display.width()
+            displayHeight = display.height()
+        } else {
+            val window = activity.window.decorView
+            val displaySize = Point()
+            windowManager.defaultDisplay.getRealSize(displaySize)
+            windowWidth = window.width
+            windowHeight = window.height
+            displayWidth = displaySize.x
+            displayHeight = displaySize.y
         }
-        val window = activity.window.decorView
-        val displaySize = Point()
-        windowManager.defaultDisplay.getRealSize(displaySize)
-        return window.width in 1 until displaySize.x && window.height in 1 until displaySize.y
+        if (windowWidth <= 0 || windowHeight <= 0) return false
+        val narrower = windowWidth < displayWidth
+        val shorter = windowHeight < displayHeight
+        // 分屏通常占满屏幕的一条边。部分厂商小窗会上报缩放前的窗口尺寸。
+        val splitScreen = (narrower && windowHeight == displayHeight) ||
+            (shorter && windowWidth == displayWidth)
+        if (narrower && shorter) return true
+        if (activity.isInMultiWindowMode) return !splitScreen
+
+        // 部分 ROM 会把应用可用的小窗区域同时作为最大窗口尺寸上报。
+        val displays = activity.applicationContext.getSystemService(DisplayManager::class.java)
+        val displayId = activity.window.decorView.display?.displayId ?: Display.DEFAULT_DISPLAY
+        val systemDisplay = displays?.getDisplay(displayId) ?: return false
+        val screen = Point()
+        systemDisplay.getRealSize(screen)
+        return minOf(windowWidth, windowHeight) < minOf(screen.x, screen.y) &&
+            maxOf(windowWidth, windowHeight) < maxOf(screen.x, screen.y)
     }
 
     /** true 只表示启动请求已提交，不表示系统一定采用了小窗模式。 */
