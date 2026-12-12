@@ -218,13 +218,13 @@ class NativePlayerHost(
             pendingFullscreenOrientation = null
             roomPage.setFullscreen(true)
         }
-        roomPage.requestLayout()
+        roomPage.onWindowChanged()
         if (closing && navigationAnimator?.isStarted == true) restartExitNavigation(roomPage)
     }
 
     fun onMultiWindowModeChanged() {
         navigationBitmap = null
-        page?.requestLayout()
+        page?.onWindowChanged()
     }
 
     val fullscreen: Boolean get() = page?.fullscreen == true

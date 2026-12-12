@@ -6,8 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
@@ -97,6 +99,16 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private var disposed = false
     private var menuActionsEnabled = true
     private var safeLeft = 0; private var safeTop = 0; private var safeRight = 0; private var safeBottom = 0
+    // 分开保存页面收到的边距与本次布局采用的 safeBottom，避免重复分发时覆盖测量结果。
+    private var viewBottomInset = 0
+    private var gestureBottomInset = 0
+    private var imeVisible = false
+    private var portraitSystemBottom = 0
+    private var floatingBarFallback = 0
+    private var windowContentBottom = 0
+    private val visibleFrame = Rect()
+    private val pageLocation = IntArray(2)
+    private var portraitBottomInsetDirty = true
 
     init {
         isFocusableInTouchMode = true
@@ -163,11 +175,125 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         val top = maxOf(cutout.top, if (fullscreen) 0 else system.top)
         val right = maxOf(cutout.right, if (fullscreen) 0 else system.right)
         val bottom = maxOf(cutout.bottom, if (fullscreen) 0 else system.bottom)
-        val changed = safeLeft != left || safeTop != top || safeRight != right || safeBottom != bottom
-        safeLeft = left; safeTop = top; safeRight = right; safeBottom = bottom
+        val gesture = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures() or
+            WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+        val ime = insets.isVisible(WindowInsetsCompat.Type.ime())
+        val bottomChanged = viewBottomInset != bottom || gestureBottomInset != gesture || imeVisible != ime
+        val changed = safeLeft != left || safeTop != top || safeRight != right || bottomChanged
+        if (changed) portraitBottomInsetDirty = true
+        viewBottomInset = bottom; gestureBottomInset = gesture; imeVisible = ime
+        safeLeft = left; safeTop = top; safeRight = right
         video.setSafeInsets(cutout.left, cutout.top, cutout.right, cutout.bottom)
         if (changed) requestLayout()
     }
+
+    fun onWindowChanged() {
+        portraitBottomInsetDirty = true
+        requestLayout()
+        ViewCompat.requestApplyInsets(this)
+    }
+
+    private fun syncBottomInset(width: Int, height: Int) {
+        if (fullscreen || isLandscape || width <= 0 || height < width) {
+            safeBottom = viewBottomInset
+            portraitBottomInsetDirty = true
+            return
+        }
+        if (!portraitBottomInsetDirty && width == this.width && height == this.height) return
+        val inset = portraitBottomInset(width, height)
+        portraitSystemBottom = inset ?: viewBottomInset
+        safeBottom = if (portraitSystemBottom > 0) portraitSystemBottom else floatingBarFallback
+        portraitBottomInsetDirty = inset == null
+    }
+
+    // 小米文档中的 freeform 标记只用于补充识别，不依赖隐藏 API，也不改变播放器的方向策略。
+    private fun configuredWindowMode(config: String): String = config
+        .substringAfter("mWindowingMode=", "").takeWhile { it.isLetterOrDigit() || it == '-' }
+
+    private fun isFloatingLayout(config: String): Boolean {
+        if (activity.isInPictureInPictureMode) return false
+        val mode = configuredWindowMode(config)
+        return mode.equals("freeform", ignoreCase = true) ||
+            (mode == "11" && (Build.MANUFACTURER.equals("meizu", true) || Build.BRAND.equals("meizu", true))) ||
+            SystemFloatingWindowLauncher.isFloatingWindow(activity)
+    }
+
+    // 配置字符串不是稳定接口，字段缺失或格式不符时仅使用 Android 的窗口 API。
+    private fun configBounds(config: String, key: String): Rect? {
+        val value = config.substringAfter("$key=Rect(", "").substringBefore(')')
+        val edges = value.split(", ", " - ")
+        if (edges.size != 4) return null
+        val (left, top, right, bottom) = edges.map { it.toIntOrNull() ?: return null }
+        return Rect(left, top, right, bottom).takeUnless { it.isEmpty }
+    }
+
+    private fun portraitBottomInset(width: Int, height: Int): Int? {
+        val config = resources.configuration.toString()
+        val floating = isFloatingLayout(config)
+        val windowed = floating || activity.isInMultiWindowMode
+        floatingBarFallback = 0
+        val bars = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        val types = if (windowed) bars or WindowInsetsCompat.Type.systemGestures() or
+            WindowInsetsCompat.Type.mandatorySystemGestures() else bars
+        val root = ViewCompat.getRootWindowInsets(this)
+        windowContentBottom = 0
+        val insets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = activity.windowManager.currentWindowMetrics
+            val bounds = metrics.bounds
+            // 同宽的竖屏窗口可能比 MATCH_PARENT 页面更短，按窗口内坐标裁切。
+            // 不拿旋转前的横屏边界或旧方向的系统栏覆盖本次测量。
+            if (bounds.width() == width && bounds.height() in width until height) {
+                val barBottom = metrics.windowInsets.getInsetsIgnoringVisibility(types).bottom
+                windowContentBottom = bounds.height() - barBottom
+            }
+            if (bounds.width() == width && bounds.height() == height) {
+                WindowInsetsCompat.toWindowInsetsCompat(metrics.windowInsets)
+            } else null
+        } else root
+        val stable = insets?.getInsetsIgnoringVisibility(types)?.bottom
+        if (!windowed) return stable
+
+        // 一些 ROM 单独给出任务和应用边界。只比较同一配置内、与本次测量匹配的矩形，
+        // 先减去任务原点，避免小窗拖动时把屏幕偏移算成遮挡。
+        val task = configBounds(config, "mBounds")
+        val app = configBounds(config, "mAppBounds")
+        if (task != null && app != null && task.width() == width && task.height() == height &&
+            task.contains(app) && app.bottom < task.bottom) {
+            windowContentBottom = app.bottom - task.top
+        }
+        // 窗口装饰栏的边距可能在分发给子页面前被消费，同时核对根窗口和页面。
+        val systemBottom = maxOf(viewBottomInset, gestureBottomInset, stable ?: 0,
+            root?.getInsetsIgnoringVisibility(types)?.bottom ?: 0)
+        if (floating && systemBottom == 0 && windowContentBottom == 0) {
+            // 只在小窗没有可用边距和裁切数据时使用 ROM 配置的导航栏高度。
+            val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (id != 0) floatingBarFallback = resources.getDimensionPixelSize(id)
+        }
+        return systemBottom
+    }
+
+    private fun visibleBottomInset(): Int {
+        // 父容器已定位。即使 ROM 未标记多窗口，也要检查页面实际可见的下边界。
+        var clipped = if (getLocalVisibleRect(visibleFrame)) height - visibleFrame.bottom else 0
+        if (windowContentBottom > 0) {
+            getLocationInWindow(pageLocation)
+            val bottomInPage = windowContentBottom - pageLocation[1]
+            if (bottomInPage in 1 until height) clipped = maxOf(clipped, height - bottomInPage)
+        }
+        if (!imeVisible) {
+            getWindowVisibleDisplayFrame(visibleFrame)
+            getLocationOnScreen(pageLocation)
+            val bottomInPage = visibleFrame.bottom - pageLocation[1]
+            // 排除旋转中尚未同步的横屏区域。键盘由输入面板单独处理。
+            if (visibleFrame.width() == width && visibleFrame.height() >= width &&
+                bottomInPage in 1 until height) {
+                clipped = maxOf(clipped, height - bottomInPage)
+            }
+        }
+        val inset = maxOf(clipped, portraitSystemBottom)
+        return if (inset > 0) inset else floatingBarFallback
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
     private fun action(icon: String, label: String, clicked: () -> Unit) = NativePlayerAction(activity).apply {
         bind(icon, label, style.primary)
@@ -193,9 +319,13 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         }
     }
 
+    private fun measure(view: View, vw: Int, vh: Int) = view.measure(
+        MeasureSpec.makeMeasureSpec(vw.coerceAtLeast(0), MeasureSpec.EXACTLY),
+        MeasureSpec.makeMeasureSpec(vh.coerceAtLeast(0), MeasureSpec.EXACTLY))
+
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h); setMeasuredDimension(width, height)
-        fun measure(view: View, vw: Int, vh: Int) = view.measure(MeasureSpec.makeMeasureSpec(vw.coerceAtLeast(0), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(vh.coerceAtLeast(0), MeasureSpec.EXACTLY))
+        syncBottomInset(width, height)
         if (fullscreen) {
             measure(video, width, height)
         } else if (isLandscape) {
@@ -215,15 +345,26 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             measure(tabs, rightColumnWidth, bottomHeight)
             measure(latest, minOf(dp(112), rightColumnWidth), minOf(dp(36), pager.measuredHeight))
         } else {
-            val availableWidth = width - safeLeft - safeRight; val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
-            val ratio = (data["aspectRatio"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in .2..4.0 } ?: 16.0 / 9
-            val videoHeight = (availableWidth / ratio).roundToInt().coerceAtMost((availableHeight * .44).roundToInt())
-            updateProfileLayout(dp(65), landscape = false)
-            measure(header, availableWidth, dp(56)); measure(video, availableWidth, videoHeight); measure(profile, availableWidth, dp(65))
-            measure(tabs, availableWidth, dp(48)); measure(bottom, availableWidth, dp(48)); measure(pager, availableWidth, availableHeight - videoHeight - dp(217)); measure(latest, dp(112), dp(36))
+            measurePortrait(width, height)
         }
         sheet?.let { measure(it, width, height) }
     }
+
+    private fun measurePortrait(width: Int, height: Int) {
+        val availableWidth = (width - safeLeft - safeRight).coerceAtLeast(0)
+        val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
+        val ratio = (data["aspectRatio"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in .2..4.0 } ?: 16.0 / 9
+        updateProfileLayout(dp(65), landscape = false)
+        measure(header, availableWidth, dp(56)); measure(profile, availableWidth, dp(65))
+        measure(tabs, availableWidth, dp(48)); measure(bottom, availableWidth, dp(48))
+        val fixedHeight = header.measuredHeight + profile.measuredHeight + tabs.measuredHeight + bottom.measuredHeight
+        val remaining = (availableHeight - fixedHeight).coerceAtLeast(0)
+        val videoHeight = minOf((availableWidth / ratio).roundToInt(), (availableHeight * .44).roundToInt(), remaining)
+        measure(video, availableWidth, videoHeight)
+        measure(pager, availableWidth, remaining - videoHeight)
+        measure(latest, dp(112), dp(36))
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         if (fullscreen) {
             video.layout(0, 0, width, height)
@@ -241,6 +382,14 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             layout(latest, (pager.right - dp(16) - latest.measuredWidth).coerceAtLeast(pager.left),
                 (pager.bottom - dp(16) - latest.measuredHeight).coerceAtLeast(pager.top))
         } else {
+            // 首次挂载或缩放后，测量时还没有最终屏幕坐标。在同一帧内修正，避免再排版跳动。
+            if (width > 0 && height >= width) {
+                val inset = visibleBottomInset()
+                if (inset != safeBottom) {
+                    safeBottom = inset
+                    measurePortrait(width, height)
+                }
+            }
             var y = safeTop
             for (view in listOf(header, video, profile, tabs)) { view.layout(safeLeft, y, width - safeRight, y + view.measuredHeight); y += view.measuredHeight }
             // 底部操作栏锚定页面安全区底部，不能随聊天页/播放器测量高度累加漂移。
@@ -258,7 +407,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         for (view in listOf(header, profile, tabs, pager, bottom)) view.visibility = if (value) GONE else VISIBLE
         latest.visibility = GONE; bindVisibleList()
         ViewCompat.getRootWindowInsets(this)?.let { updateInsets(it) }
-        requestLayout(); ViewCompat.requestApplyInsets(this)
+        onWindowChanged()
     }
     fun update(values: Map<*, *>) {
         val previous = data
@@ -858,6 +1007,31 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         "settings", "playerSettings" -> choose("画面尺寸", listOf("适应", "拉伸", "铺满", "16:9", "4:3"), (data["scaleMode"] as? Number)?.toInt() ?: 0) { onAction("scale", it) }
         "danmakuSettings" -> showDanmakuSettings()
     } }
+    private fun windowLayoutInfo(): String = buildString {
+        val frame = Rect()
+        val location = IntArray(2)
+        val config = resources.configuration
+        val details = config.toString()
+        appendLine("${Build.MANUFACTURER} ${Build.MODEL} / API ${Build.VERSION.SDK_INT} / 密度 ${resources.displayMetrics.density}")
+        appendLine("多窗口=${activity.isInMultiWindowMode} 模式=${configuredWindowMode(details).ifEmpty { "未知" }} 小窗判定=${isFloatingLayout(details)} 全屏=$fullscreen")
+        getLocationOnScreen(location)
+        appendLine("页面=${width}x$height 屏幕位置=${location.contentToString()} 根视图=${rootView.width}x${rootView.height}")
+        appendLine("配置=${config.screenWidthDp}x${config.screenHeightDp}dp 应用区域=${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
+        appendLine("任务=${configBounds(details, "mBounds")?.toShortString()} 应用=${configBounds(details, "mAppBounds")?.toShortString()}")
+        getWindowVisibleDisplayFrame(frame)
+        appendLine("可见窗口=${frame.toShortString()}")
+        if (getLocalVisibleRect(frame)) appendLine("页面可见=${frame.toShortString()}")
+        val bars = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = activity.windowManager.currentWindowMetrics
+            appendLine("当前=${metrics.bounds.toShortString()} 最大=${activity.windowManager.maximumWindowMetrics.bounds.toShortString()}")
+            appendLine("窗口栏底=${metrics.windowInsets.getInsetsIgnoringVisibility(bars).bottom}")
+        }
+        val root = ViewCompat.getRootWindowInsets(this@NativeLiveRoomPage)
+        appendLine("根栏底=${root?.getInsetsIgnoringVisibility(bars)?.bottom} 页面栏底=$viewBottomInset 手势底=$gestureBottomInset 键盘=$imeVisible")
+        append("导航栏备用值=$floatingBarFallback 实际底距=$safeBottom 底栏=${bottom.top}..${bottom.bottom}px")
+    }
+
     /** 更多菜单的播放信息是可复制地址的详情页，与视频实时指标浮层分开。 */
     private fun showPlaybackInfo(values: Map<*, *>) {
         val popup = beginSheet("播放信息", heightPx = ((height - safeTop) * .72).toInt())
@@ -874,6 +1048,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             box.addView(row); box.addView(style.line())
         }
         field("播放器", "Android native (ExoPlayer)")
+        field("窗口布局信息", windowLayoutInfo(), selectable = true)
         val url = values["url"]?.toString().orEmpty()
         field("播放地址", url.ifEmpty { "暂无（尚未取流）" }, selectable = url.isNotEmpty())
         if (url.isNotEmpty()) box.addView(action("copy", "获取播放直链") {
