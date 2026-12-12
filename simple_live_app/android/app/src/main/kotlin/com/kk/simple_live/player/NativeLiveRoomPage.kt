@@ -174,6 +174,23 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private val isLandscape: Boolean
         get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    private fun updateProfileLayout(height: Int, landscape: Boolean) {
+        val horizontalPadding = dp(if (landscape) 8 else 12)
+        val verticalPadding = if (landscape) {
+            minOf(dp(4), (height - dp(24) - dp(20)).coerceAtLeast(0) / 2)
+        } else dp(8)
+        if (profile.paddingLeft != horizontalPadding || profile.paddingTop != verticalPadding) {
+            profile.setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
+        }
+        val avatarSize = if (landscape) minOf(dp(44), height - 2 * verticalPadding) else dp(48)
+        val avatarParams = avatar.layoutParams
+        if (avatarParams.width != avatarSize) {
+            avatarParams.width = avatarSize
+            avatarParams.height = avatarSize
+            avatar.layoutParams = avatarParams
+        }
+    }
+
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h); setMeasuredDimension(width, height)
         fun measure(view: View, vw: Int, vh: Int) = view.measure(MeasureSpec.makeMeasureSpec(vw.coerceAtLeast(0), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(vh.coerceAtLeast(0), MeasureSpec.EXACTLY))
@@ -182,23 +199,24 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         } else if (isLandscape) {
             val availableWidth = (width - safeLeft - safeRight).coerceAtLeast(0)
             val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
-            val videoColumnWidth = (availableWidth * .60).roundToInt()
-            val tabColumnWidth = availableWidth - videoColumnWidth
-            val headerHeight = minOf(dp(56), availableHeight / 4)
+            val videoColumnWidth = (availableWidth * .64).roundToInt()
+            val rightColumnWidth = availableWidth - videoColumnWidth
+            val headerHeight = minOf(dp(56), availableHeight / 3)
             val bottomHeight = minOf(dp(48), availableHeight / 4)
-            val profileHeight = minOf(dp(65), availableHeight / 4)
-            val tabsHeight = minOf(dp(48), availableHeight - profileHeight)
+            val contentHeight = availableHeight - headerHeight - bottomHeight
+            updateProfileLayout(headerHeight, landscape = true)
             measure(header, videoColumnWidth, headerHeight)
-            measure(video, videoColumnWidth, availableHeight - headerHeight - bottomHeight)
+            measure(video, videoColumnWidth, contentHeight)
             measure(bottom, videoColumnWidth, bottomHeight)
-            measure(profile, tabColumnWidth, profileHeight)
-            measure(tabs, tabColumnWidth, tabsHeight)
-            measure(pager, tabColumnWidth, availableHeight - profileHeight - tabsHeight)
-            measure(latest, minOf(dp(112), tabColumnWidth), minOf(dp(36), pager.measuredHeight))
+            measure(profile, rightColumnWidth, headerHeight)
+            measure(pager, rightColumnWidth, contentHeight)
+            measure(tabs, rightColumnWidth, bottomHeight)
+            measure(latest, minOf(dp(112), rightColumnWidth), minOf(dp(36), pager.measuredHeight))
         } else {
             val availableWidth = width - safeLeft - safeRight; val availableHeight = (height - safeTop - safeBottom).coerceAtLeast(0)
             val ratio = (data["aspectRatio"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in .2..4.0 } ?: 16.0 / 9
             val videoHeight = (availableWidth / ratio).roundToInt().coerceAtMost((availableHeight * .44).roundToInt())
+            updateProfileLayout(dp(65), landscape = false)
             measure(header, availableWidth, dp(56)); measure(video, availableWidth, videoHeight); measure(profile, availableWidth, dp(65))
             measure(tabs, availableWidth, dp(48)); measure(bottom, availableWidth, dp(48)); measure(pager, availableWidth, availableHeight - videoHeight - dp(217)); measure(latest, dp(112), dp(36))
         }
@@ -214,10 +232,10 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
             layout(header, safeLeft, safeTop)
             layout(video, safeLeft, header.bottom)
             layout(bottom, safeLeft, video.bottom)
-            val tabColumnLeft = video.right
-            layout(profile, tabColumnLeft, safeTop)
-            layout(tabs, tabColumnLeft, profile.bottom)
-            layout(pager, tabColumnLeft, tabs.bottom)
+            val rightColumnLeft = video.right
+            layout(profile, rightColumnLeft, safeTop)
+            layout(pager, rightColumnLeft, header.bottom)
+            layout(tabs, rightColumnLeft, bottom.top)
             layout(latest, (pager.right - dp(16) - latest.measuredWidth).coerceAtLeast(pager.left),
                 (pager.bottom - dp(16) - latest.measuredHeight).coerceAtLeast(pager.top))
         } else {
