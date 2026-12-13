@@ -430,7 +430,7 @@ class SettingsPage extends GetView<SettingsController> {
                 ? "已登录：${BiliBiliAccountService.instance.name.value}"
                 : "未登录，点击登录",
             leading: Image.asset(
-              "assets/images/bilibili.png",
+              "assets/images/bilibili_2.png",
               width: 64.w,
               height: 64.w,
             ),
