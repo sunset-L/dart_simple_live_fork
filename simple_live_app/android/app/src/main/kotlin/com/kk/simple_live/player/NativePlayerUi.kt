@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -22,6 +23,8 @@ class NativePlayerStyle(val context: Context, private val data: Map<*, *>) {
     val sheetSurface = color("sheetColor", surface)
     val foreground = color("foregroundColor", if (dark) Color.WHITE else 0xFF333333.toInt())
     val primary = color("primaryColor", 0xFF3498DB.toInt())
+    val chatBubbleColor = ColorUtils.blendARGB(background, primary, if (dark) .14f else .08f)
+    val chatNicknameColor = ColorUtils.blendARGB(primary, foreground, if (dark) .32f else .42f)
     val secondary = Color.GRAY
     val tabInactive = color("tabInactiveColor", foreground)
     val tabDivider = color("tabDividerColor", 0x339E9E9E)

@@ -626,6 +626,26 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         }.getOrNull()?.also { logoBitmaps[path] = it }
         view.setImageBitmap(bitmap)
     }
+    // 整行保留长按区域，只有包裹文字的内层视图绘制气泡。
+    private inner class ChatBubbleRow : FrameLayout(activity) {
+        private val fill = NativeIcons.background(Color.TRANSPARENT).apply {
+            val small = dp(4).toFloat()
+            val large = dp(14).toFloat()
+            cornerRadii = floatArrayOf(small, small, large, large, large, large, large, large)
+        }
+        val message = style.text("").apply {
+            background = fill
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+        init {
+            addView(message, FrameLayout.LayoutParams(-2, -2, Gravity.START))
+        }
+        fun bind(gap: Int) {
+            setPaddingRelative(dp(12), dp(gap), dp(28), dp(gap))
+            fill.setColor(style.chatBubbleColor)
+        }
+    }
     private inner class RoomAdapter(val mode: String) : BaseAdapter() {
         var items: List<Map<*, *>> = emptyList()
         fun refresh() {
@@ -640,14 +660,18 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         override fun getCount() = items.size
         override fun getItem(position: Int) = items[position]
         override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = if (mode == "聊天") 3 else 1
+        override fun getItemViewType(position: Int) = when {
+            mode != "聊天" -> 0
+            position == 0 -> 1
+            data["chatBubble"] == true && items[position]["userName"] != "LiveSysMessage" -> 2
+            else -> 0
+        }
         override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
             val item = items[position]
             if (mode == "关注" || mode == "历史") return roomRow(item, recycled)
             if (mode == "设置") return settingsItem(item)
-            val size = (data["chatSize"] as? Number)?.toFloat() ?: 14f; val text = (recycled as? TextView) ?: style.text("")
-            text.setTextColor(style.foreground); text.textSize = size; text.setTypeface(null, Typeface.NORMAL)
-            val gap = (data["chatGap"] as? Number)?.toInt() ?: 4
-            text.setPadding(dp(12), dp(gap), dp(12), dp(gap)); text.background = null
+            val size = (data["chatSize"] as? Number)?.toFloat() ?: 14f
             if (mode == "聊天" && position == 0) {
                 return LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(12), dp(12), 0)
@@ -657,10 +681,19 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                     info.addView(style.text("${data["userName"] ?: ""} · ${data["siteName"] ?: ""}", size - 2, Color.GRAY))
                     addView(info); addView(style.line().apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8) })
                 }
-            } else if (mode == "SC") {
+            }
+            val gap = (data["chatGap"] as? Number)?.toInt() ?: 4
+            val bubble = if (getItemViewType(position) == 2) {
+                (recycled as? ChatBubbleRow ?: ChatBubbleRow()).apply { bind(gap) }
+            } else null
+            val text = bubble?.message ?: (recycled as? TextView ?: style.text(""))
+            text.setTextColor(style.foreground)
+            text.textSize = size
+            if (mode == "SC") {
                 text.text = item["text"]?.toString() ?: ""; text.setPadding(dp(12), dp(12), dp(12), dp(12))
                 text.background = NativeIcons.background((item["color"] as? Number)?.toInt() ?: style.surface, dp(8).toFloat())
             } else {
+                if (bubble == null) text.setPadding(dp(12), dp(gap), dp(12), dp(gap))
                 val name = item["userName"]?.toString() ?: ""; val prefix = if (name.isEmpty() || name == "LiveSysMessage") "" else "$name："
                 val content = item["message"]?.toString() ?: ""
                 val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
@@ -668,11 +701,14 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                     PlatformEmotes.chatText(activity, siteId, content, text.textSize * 1.4f)
                 text.text = SpannableStringBuilder(prefix).apply {
                     append(rendered)
-                    if (prefix.isNotEmpty()) setSpan(ForegroundColorSpan(Color.GRAY), 0, prefix.length, 0)
+                    if (prefix.isNotEmpty()) {
+                        val color = if (bubble == null) Color.GRAY else style.chatNicknameColor
+                        setSpan(ForegroundColorSpan(color), 0, prefix.length, 0)
+                    }
                 }
                 if (name == "LiveSysMessage") text.setTextColor(Color.GRAY)
-                if (data["chatBubble"] == true && name != "LiveSysMessage") text.background = NativeIcons.background(0x1960788B, dp(12).toFloat())
-            }; return text
+            }
+            return bubble ?: text
         }
     }
     private fun roomRow(item: Map<*, *>, recycled: View?): View {
