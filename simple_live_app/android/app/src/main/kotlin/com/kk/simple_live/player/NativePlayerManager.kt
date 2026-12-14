@@ -36,6 +36,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -295,7 +296,7 @@ class NativePlayerManager private constructor() {
         } else null
 
     /**
-     * 由 `Format.width/height` 得到的**编码**尺寸，只给播放信息面板兜底用。
+     * 由 `Format.width/height` 得到的**编码**尺寸，在实际显示尺寸未就绪时用于兜底。
      *
      * 【为什么必须和 [videoWidth] 分开存】
      * H.264 的编码尺寸按宏块对齐，1080p 实际编码成 1920×**1088**
@@ -335,9 +336,8 @@ class NativePlayerManager private constructor() {
     // - 码率：统计 HTTP 实际收到的字节数 / 经过的时间
     //   （TransferListener 拿到的是真正的网络字节，含容器开销，
     //    这才是用户说的「视频流的信息」）；
-    // - 帧率：数一共渲染了多少帧 / 经过的时间
-    //   （AnalyticsListener.onRenderedFirstFrame + FrameProcessingOffset
-    //    不够用，直接按解码输出帧计数更准）。
+    // - 帧率：按当前视频解码器已实际渲染的输出帧数采样，避免标称帧率
+    //   与播放器实际输出不一致。
     //
     // 这些字段只在面板打开时维护，[metricsListening] 为 false 时全部短路。
 
@@ -353,6 +353,10 @@ class NativePlayerManager private constructor() {
 
     /** 实测帧率 */
     private var measuredFrameRate = 0f
+    private var frameRateSampled = false
+    private var frameRateCounters: DecoderCounters? = null
+    private var frameCounterBaseline = 0
+    private var frameRateSampleTime = 0L
 
     /** 静态信息里能拿到的标称码率（常常是 -1，仅作参考） */
     private var declaredBitrate = 0
@@ -373,11 +377,6 @@ class NativePlayerManager private constructor() {
     private var loadStartBytes = 0L
     private var loadStartTime = 0L
     private var totalLoadedBytes = 0L
-
-    // --- 帧率统计：累计渲染帧数 + 起始时刻
-    private var totalRenderedFrames = 0L
-    private var frameCountStartTime = 0L
-    private var frameCountBaseline = 0L
 
     // ---------------------------------------------------------------- 初始化
 
@@ -1277,30 +1276,6 @@ class NativePlayerManager private constructor() {
                 emitMetrics()
             }
 
-            // 每渲染出一帧视频就计数：帧率 = 帧数 / 持续时间。
-            // 这是唯一能拿到直播真实帧率的办法（Format.frameRate 基本不可用）。
-            override fun onVideoFrameProcessingOffset(
-                eventTime: AnalyticsListener.EventTime,
-                totalProcessingOffsetUs: Long,
-                frameCount: Int
-            ) {
-                if (!metricsListening) {
-                    return
-                }
-                totalRenderedFrames += frameCount.toLong()
-                if (frameCountStartTime == 0L) {
-                    frameCountStartTime = System.currentTimeMillis()
-                    frameCountBaseline = 0L
-                    return
-                }
-                val elapsedMs = System.currentTimeMillis() - frameCountStartTime
-                // 至少要采够 1 秒再算，否则抖动极大
-                if (elapsedMs >= 1000) {
-                    val frames = totalRenderedFrames - frameCountBaseline
-                    measuredFrameRate = frames * 1000f / elapsedMs
-                }
-            }
-
             override fun onRenderedFirstFrame(
                 eventTime: AnalyticsListener.EventTime,
                 output: Any,
@@ -1383,15 +1358,16 @@ class NativePlayerManager private constructor() {
         if (!metricsListening) {
             return
         }
+        sampleRenderedFrameRate()
         // 码率优先用实测值；实测还没出来时才退回标称值
         val bitrate = if (measuredBitrate > 0) measuredBitrate else declaredBitrate.toLong()
         // 帧率同理
-        val frameRate = if (measuredFrameRate > 0f) measuredFrameRate else declaredFrameRate
+        val frameRate = if (frameRateSampled) measuredFrameRate else declaredFrameRate
+        val displaySize = displayVideoSize
         emit("metrics", mapOf(
-            // 面板要展示的是编码尺寸，用 metricsWidth/metricsHeight；
-            // 布局用的 videoWidth/videoHeight 不能被宏块对齐值污染。
-            "width" to metricsWidth,
-            "height" to metricsHeight,
+            // 优先展示 VideoSize 的实际画面尺寸，Format 编码尺寸只在首帧前兜底。
+            "width" to (displaySize?.width ?: metricsWidth),
+            "height" to (displaySize?.height ?: metricsHeight),
             "aspectRatio" to videoAspect,
             // videoBitrate 是**整条流**的实测码率（音视频合计，含容器开销），
             // 这正是用户在播放器里看到的那个数字
@@ -1403,7 +1379,7 @@ class NativePlayerManager private constructor() {
             "audioSampleRate" to audioSampleRate,
             // 实测还是标称，UI 上要能区分，否则数字来源不明
             "bitrateMeasured" to (measuredBitrate > 0),
-            "frameRateMeasured" to (measuredFrameRate > 0f),
+            "frameRateMeasured" to frameRateSampled,
             "url" to (currentUrl ?: ""),
         ))
     }
@@ -1472,15 +1448,18 @@ class NativePlayerManager private constructor() {
 
     fun readPlaybackMetrics(): Map<String, Any> {
         reloadMetricsFromTracks()
+        sampleRenderedFrameRate()
+        val displaySize = displayVideoSize
         return mapOf(
-            "width" to metricsWidth, "height" to metricsHeight,
+            "width" to (displaySize?.width ?: metricsWidth),
+            "height" to (displaySize?.height ?: metricsHeight),
             "aspectRatio" to videoAspect,
             "videoBitrate" to if (measuredBitrate > 0) measuredBitrate else declaredBitrate.toLong(),
-            "frameRate" to if (measuredFrameRate > 0f) measuredFrameRate else declaredFrameRate,
+            "frameRate" to if (frameRateSampled) measuredFrameRate else declaredFrameRate,
             "videoCodec" to videoCodec, "audioCodec" to audioCodec,
             "audioChannels" to audioChannels, "audioSampleRate" to audioSampleRate,
             "bitrateMeasured" to (measuredBitrate > 0),
-            "frameRateMeasured" to (measuredFrameRate > 0f),
+            "frameRateMeasured" to frameRateSampled,
             "url" to (currentUrl ?: ""),
         )
     }
@@ -1510,10 +1489,44 @@ class NativePlayerManager private constructor() {
     private fun resetMetricsSampling() {
         loadStartBytes = totalLoadedBytes
         loadStartTime = System.currentTimeMillis()
-        frameCountBaseline = totalRenderedFrames
-        frameCountStartTime = System.currentTimeMillis()
         measuredBitrate = 0
+        resetFrameRateSampling()
+    }
+
+    /** 帧率按解码器实际渲染的输出帧数采样，调用方每秒读取一次即可。 */
+    private fun sampleRenderedFrameRate() {
+        if (!metricsListening) return
+        val counters = player?.videoDecoderCounters
+        if (counters == null) {
+            resetFrameRateSampling()
+            return
+        }
+        counters.ensureUpdated()
+        val renderedFrames = counters.renderedOutputBufferCount
+        val now = SystemClock.elapsedRealtime()
+        if (frameRateCounters !== counters || now <= frameRateSampleTime || renderedFrames < frameCounterBaseline) {
+            frameRateCounters = counters
+            frameCounterBaseline = renderedFrames
+            frameRateSampleTime = now
+            measuredFrameRate = 0f
+            frameRateSampled = false
+            return
+        }
+        val elapsed = now - frameRateSampleTime
+        if (elapsed >= 1000L) {
+            measuredFrameRate = (renderedFrames - frameCounterBaseline) * 1000f / elapsed
+            frameRateSampled = true
+            frameCounterBaseline = renderedFrames
+            frameRateSampleTime = now
+        }
+    }
+
+    private fun resetFrameRateSampling() {
+        frameRateCounters = null
+        frameCounterBaseline = 0
+        frameRateSampleTime = 0L
         measuredFrameRate = 0f
+        frameRateSampled = false
     }
 
     /**
@@ -1555,8 +1568,8 @@ class NativePlayerManager private constructor() {
                                 declaredFrameRate = format.frameRate
                             }
                             if (format.width > 0 && format.height > 0) {
-                                // 只写 metrics 字段：这里的宽高是**编码**尺寸
-                                // （1080p = 1920×1088），不能拿去算布局宽高比。
+                                // 这里的宽高是**编码**尺寸（1080p = 1920×1088），
+                                // 只在首帧提供 VideoSize 前作为信息显示的兜底。
                                 metricsWidth = format.width
                                 metricsHeight = format.height
                                 videoResolved = true
@@ -1592,6 +1605,7 @@ class NativePlayerManager private constructor() {
         videoSizeReadyForSource = false
         metricsWidth = 0
         metricsHeight = 0
+        resetFrameRateSampling()
     }
 
     private fun playbackUserAgent(headers: Map<String, String>?): String {
