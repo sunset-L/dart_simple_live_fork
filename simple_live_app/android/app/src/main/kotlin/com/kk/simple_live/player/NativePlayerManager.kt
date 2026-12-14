@@ -138,7 +138,8 @@ class NativePlayerManager private constructor() {
     private var boundSurface: Surface? = null
 
     /** 当前播放地址，重复 open 同一个地址时直接忽略 */
-    @Volatile private var currentUrl: String? = null
+    @Volatile internal var currentUrl: String? = null
+        private set
     private var castController: DlnaCastController? = null
     private var castRequestId = 0L
 
@@ -286,6 +287,12 @@ class NativePlayerManager private constructor() {
     private var videoHeight = 0
     private var videoSizeReadyForSource = false
     private var videoSourceSequence = 0L
+
+    /** 只在当前源首帧后提供裁切后的画面尺寸，避免换源时沿用旧帧或编码填充尺寸。 */
+    internal val displayVideoSize: android.util.Size?
+        get() = if (videoSizeReadyForSource && videoWidth > 0 && videoHeight > 0) {
+            android.util.Size(videoWidth, videoHeight)
+        } else null
 
     /**
      * 由 `Format.width/height` 得到的**编码**尺寸，只给播放信息面板兜底用。
@@ -1014,13 +1021,14 @@ class NativePlayerManager private constructor() {
             // 必须能被主动查询一次，否则 videoAspectRatio / isVertical
             // 会停在默认值，表现为「横屏视频双击全屏不转横屏」。
             "getVideoSize" -> {
-                if (!videoSizeReadyForSource || videoWidth <= 0 || videoHeight <= 0) {
+                val size = displayVideoSize
+                if (size == null) {
                     result.success(null)
                 } else {
                     result.success(
                         mapOf(
-                            "width" to videoWidth,
-                            "height" to videoHeight,
+                            "width" to size.width,
+                            "height" to size.height,
                             // 带上 SAR 修正后的真实宽高比，Dart 侧优先用它
                             // 参与布局，不要自己拿 width/height 相除。
                             "aspectRatio" to videoAspect,

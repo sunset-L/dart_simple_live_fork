@@ -580,14 +580,10 @@ class PlayerController extends BaseController
 
   /// 显示播放信息
   Future<void> showDebugInfo() async {
+    if (_systemDisposed) return;
     try {
-      // 小窗接管时旧 Dart URL 可能为空，读取 ExoPlayer 实际加载的地址。
-      final url = await nativePlayer.getCurrentUrl() ?? '';
-      if (_systemDisposed) return;
-      currentPlayUrl.value = url;
-      await nativePlayer.showPlayerDialog('playbackInfo', {
-        'url': url,
-      });
+      // 原生面板直接读取当前播放源，换线后地址和视频信息同步刷新。
+      await nativePlayer.showPlayerDialog('playbackInfo');
     } catch (e) {
       Log.logPrint(e);
     }

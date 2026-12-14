@@ -25,7 +25,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** 播放页仍是完整 Android View；视觉与交互遵循重构前的 Flutter 页面。 */
-class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
+class NativeLiveRoomPage(private val activity: Activity, private val player: ExoPlayer,
     private val onAction: (String, Any?) -> Unit) : FrameLayout(activity) {
     private var data: Map<*, *> = emptyMap<Any, Any>()
     private var style = NativePlayerStyle(activity, data)
@@ -835,7 +835,7 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
     private fun answer(value: Any?) { val result = sheetResult; sheetResult = null; result?.success(value); sheet?.dismiss() }
     fun showDialog(kind: String, values: Map<*, *>, result: MethodChannel.Result) {
         when (kind) {
-            "playbackInfo" -> { showPlaybackInfo(values); result.success(null) }
+            "playbackInfo" -> { showPlaybackInfo(); result.success(null) }
             "directLinkQuality" -> {
                 val labels = (values["items"] as? List<*>)?.filterIsInstance<String>().orEmpty()
                 val popup = beginSheet("获取斗鱼播放直链", side = false,
@@ -1007,55 +1007,15 @@ class NativeLiveRoomPage(private val activity: Activity, player: ExoPlayer,
         "settings", "playerSettings" -> choose("画面尺寸", listOf("适应", "拉伸", "铺满", "16:9", "4:3"), (data["scaleMode"] as? Number)?.toInt() ?: 0) { onAction("scale", it) }
         "danmakuSettings" -> showDanmakuSettings()
     } }
-    private fun windowLayoutInfo(): String = buildString {
-        val frame = Rect()
-        val location = IntArray(2)
-        val config = resources.configuration
-        val details = config.toString()
-        appendLine("${Build.MANUFACTURER} ${Build.MODEL} / API ${Build.VERSION.SDK_INT} / 密度 ${resources.displayMetrics.density}")
-        appendLine("多窗口=${activity.isInMultiWindowMode} 模式=${configuredWindowMode(details).ifEmpty { "未知" }} 小窗判定=${isFloatingLayout(details)} 全屏=$fullscreen")
-        getLocationOnScreen(location)
-        appendLine("页面=${width}x$height 屏幕位置=${location.contentToString()} 根视图=${rootView.width}x${rootView.height}")
-        appendLine("配置=${config.screenWidthDp}x${config.screenHeightDp}dp 应用区域=${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
-        appendLine("任务=${configBounds(details, "mBounds")?.toShortString()} 应用=${configBounds(details, "mAppBounds")?.toShortString()}")
-        getWindowVisibleDisplayFrame(frame)
-        appendLine("可见窗口=${frame.toShortString()}")
-        if (getLocalVisibleRect(frame)) appendLine("页面可见=${frame.toShortString()}")
-        val bars = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val metrics = activity.windowManager.currentWindowMetrics
-            appendLine("当前=${metrics.bounds.toShortString()} 最大=${activity.windowManager.maximumWindowMetrics.bounds.toShortString()}")
-            appendLine("窗口栏底=${metrics.windowInsets.getInsetsIgnoringVisibility(bars).bottom}")
-        }
-        val root = ViewCompat.getRootWindowInsets(this@NativeLiveRoomPage)
-        appendLine("根栏底=${root?.getInsetsIgnoringVisibility(bars)?.bottom} 页面栏底=$viewBottomInset 手势底=$gestureBottomInset 键盘=$imeVisible")
-        append("导航栏备用值=$floatingBarFallback 实际底距=$safeBottom 底栏=${bottom.top}..${bottom.bottom}px")
-    }
 
-    /** 更多菜单的播放信息是可复制地址的详情页，与视频实时指标浮层分开。 */
-    private fun showPlaybackInfo(values: Map<*, *>) {
+    private fun showPlaybackInfo() {
         val popup = beginSheet("播放信息", heightPx = ((height - safeTop) * .72).toInt())
-        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        fun field(label: String, value: String, selectable: Boolean = false) {
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
-            }
-            row.addView(style.text(label, 16f))
-            row.addView(style.text(value, if (selectable) 12f else 14f, style.secondary).apply {
-                setPadding(0, dp(8), 0, 0); setTextIsSelectable(selectable)
-                if (selectable) highlightColor = Color.TRANSPARENT
-            })
-            box.addView(row); box.addView(style.line())
-        }
-        field("播放器", "Android native (ExoPlayer)")
-        field("窗口布局信息", windowLayoutInfo(), selectable = true)
-        val url = values["url"]?.toString().orEmpty()
-        field("播放地址", url.ifEmpty { "暂无（尚未取流）" }, selectable = url.isNotEmpty())
-        if (url.isNotEmpty()) box.addView(action("copy", "获取播放直链") {
-            onAction("copyStream", null)
-        }, LinearLayout.LayoutParams(-1, dp(48)))
+        val copy = action("copy", "获取播放直链") { onAction("copyStream", null) }
+        val info = NativePlaybackInfo(style, player, copy)
+        popup.onDismissStarted = { info.dispose() }
         popup.panel.addView(ScrollView(activity).apply {
-            isVerticalScrollBarEnabled = false; addView(box)
+            isVerticalScrollBarEnabled = false
+            addView(info)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
