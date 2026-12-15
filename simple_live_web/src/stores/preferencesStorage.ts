@@ -20,7 +20,6 @@ export const playerDefaults = {
   topMargin: 0,
   verticalGap: 4,
   horizontalGap: 16,
-  fortune: false,
   antiOverlap: true,
   mergeDuplicates: false,
   mergeWindowSeconds: 3,
@@ -69,7 +68,7 @@ function legacyPreferences(): PreferencePatch {
       const value = JSON.parse(raw);
       if (value && typeof value === "object" && !Array.isArray(value)) {
         const player: Partial<PlayerSettings> = {};
-        for (const field of ["enabled", "fortune", "antiOverlap"] as const)
+        for (const field of ["enabled", "antiOverlap"] as const)
           if (typeof value[field] === "boolean") player[field] = value[field];
         const limits = {
           opacity: [0.1, 1],

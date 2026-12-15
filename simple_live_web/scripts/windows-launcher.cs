@@ -245,7 +245,7 @@ internal sealed class LauncherWindow : Form
         openItem.Click += delegate { OpenPage(); };
         menu.Items.Add("打开应用面板").Click += delegate { ShowOutput(); };
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出 Simple Live Web").Click += delegate { StopAndClose(); };
+        menu.Items.Add(portable ? "退出 Simple Live Web" : "退出 Simple Live Dev").Click += delegate { StopAndClose(); };
         tray.Icon = Icon;
         tray.Text = portable ? "Simple Live Web" : "Simple Live Web 开发版";
         tray.ContextMenuStrip = menu;

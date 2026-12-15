@@ -73,14 +73,6 @@ export function PlayerSettings({
         />
       </div>
       <div className="danmaku-setting-row">
-        <span>屏蔽福袋和抽奖</span>
-        <Switch
-          aria-label="屏蔽福袋和抽奖"
-          checked={value.fortune}
-          onChange={(fortune) => onChange({ fortune })}
-        />
-      </div>
-      <div className="danmaku-setting-row">
         <span>合并重复弹幕</span>
         <Switch
           aria-label="合并重复弹幕"

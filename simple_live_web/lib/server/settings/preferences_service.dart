@@ -33,7 +33,7 @@ class PreferencesService {
       throw const FormatException('本地设置文件过大，已停止写入，请先手动备份');
     }
     try {
-      return _validate(jsonDecode(await _file.readAsString()));
+      return _validate(jsonDecode(await _file.readAsString()), fromDisk: true);
     } on FormatException {
       throw const FormatException('本地设置文件损坏，已停止写入，请先手动备份');
     }
@@ -74,7 +74,7 @@ class PreferencesService {
       });
 }
 
-Map<String, dynamic> _validate(Object? value) {
+Map<String, dynamic> _validate(Object? value, {bool fromDisk = false}) {
   if (value is! Map<String, dynamic>) {
     throw const FormatException('设置格式无效');
   }
@@ -94,7 +94,10 @@ Map<String, dynamic> _validate(Object? value) {
     };
     if (!valid) throw const FormatException('设置字段无效');
     result[entry.key] = switch (entry.key) {
-      'player' => _validatePlayer(entry.value as Map<String, dynamic>),
+      'player' => _validatePlayer(
+        entry.value as Map<String, dynamic>,
+        fromDisk: fromDisk,
+      ),
       'webdav' => _validateWebdav(entry.value as Map<String, dynamic>),
       _ => entry.value,
     };
@@ -115,8 +118,11 @@ Map<String, dynamic> _validateWebdav(Map<String, dynamic> value) {
   return Map<String, dynamic>.from(value);
 }
 
-Map<String, dynamic> _validatePlayer(Map<String, dynamic> value) {
-  const switches = {'enabled', 'fortune', 'antiOverlap', 'mergeDuplicates'};
+Map<String, dynamic> _validatePlayer(
+  Map<String, dynamic> value, {
+  required bool fromDisk,
+}) {
+  const switches = {'enabled', 'antiOverlap', 'mergeDuplicates'};
   const limits = {
     'opacity': (0.1, 1.0),
     'size': (8.0, 48.0),
@@ -129,6 +135,12 @@ Map<String, dynamic> _validatePlayer(Map<String, dynamic> value) {
     'horizontalGap': (0.0, 100.0),
     'mergeWindowSeconds': (1.0, 10.0),
   };
+  // Ignore retired settings in older files, but keep incoming patches strict.
+  if (fromDisk) {
+    value.removeWhere(
+      (key, _) => !switches.contains(key) && !limits.containsKey(key),
+    );
+  }
   for (final entry in value.entries) {
     if (switches.contains(entry.key)) {
       if (entry.value is bool) continue;

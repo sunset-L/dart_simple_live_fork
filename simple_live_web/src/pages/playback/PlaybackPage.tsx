@@ -195,7 +195,7 @@ export function PlaybackPage({
     }
   };
   const filter = useMemo(() => {
-    const accepts = createFilter(data.blocked, settings.fortune);
+    const accepts = createFilter(data.blocked);
     // Message objects survive history updates; evaluate rules once per message.
     // A rule change replaces this cache so existing messages are re-evaluated.
     const results = new WeakMap<DanmakuMessage, boolean>();
@@ -206,7 +206,7 @@ export function PlaybackPage({
       results.set(item, accepted);
       return accepted;
     };
-  }, [data.blocked, settings.fortune]);
+  }, [data.blocked]);
   const messages = useMemo(
     () => chat.messages.filter(filter),
     [chat.messages, filter],
