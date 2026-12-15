@@ -175,7 +175,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       describeLiveRoomError(error, siteName: site.name);
 
   // 开播时长状态变量
-  var liveDuration = "00:00:00".obs;
+  var liveDuration = "".obs;
   Timer? _liveDurationTimer;
 
   Worker? _nativeRoomWorker;
@@ -3379,33 +3379,39 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
   // 用于启动开播时长计算和更新的函数
   void startLiveDurationTimer() {
     if (isBackground) return;
-    // 如果不是直播状态或者 showTime 为空，则不启动定时器
-    if (!(detail.value?.status ?? false) || detail.value?.showTime == null) {
-      liveDuration.value = "00:00:00"; // 未开播时显示 00:00:00
-      _liveDurationTimer?.cancel();
+    _liveDurationTimer?.cancel();
+    _liveDurationTimer = null;
+
+    final startTimeStamp = int.tryParse(detail.value?.showTime?.trim() ?? "");
+    final currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // 未开播或缺少有效开播时间时隐藏时长，不显示占位值。
+    if (!(detail.value?.status ?? false) ||
+        startTimeStamp == null ||
+        startTimeStamp <= 0 ||
+        startTimeStamp > currentTimeStamp) {
+      liveDuration.value = "";
       return;
     }
 
-    try {
-      int startTimeStamp = int.parse(detail.value!.showTime!);
-      // 取消之前的定时器
-      _liveDurationTimer?.cancel();
-      // 创建新的定时器，每秒更新一次
-      _liveDurationTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        int currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        int durationInSeconds = currentTimeStamp - startTimeStamp;
+    void updateLiveDuration() {
+      final currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final durationInSeconds = currentTimeStamp - startTimeStamp;
+      if (durationInSeconds < 0) {
+        liveDuration.value = "";
+        return;
+      }
 
-        int hours = durationInSeconds ~/ 3600;
-        int minutes = (durationInSeconds % 3600) ~/ 60;
-        int seconds = durationInSeconds % 60;
+      final hours = durationInSeconds ~/ 3600;
+      final minutes = (durationInSeconds % 3600) ~/ 60;
+      final seconds = durationInSeconds % 60;
 
-        String formattedDuration =
-            '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-        liveDuration.value = formattedDuration;
-      });
-    } catch (e) {
-      liveDuration.value = "--:--:--"; // 错误时显示 --:--:--
+      liveDuration.value =
+          '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
     }
+
+    updateLiveDuration();
+    _liveDurationTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => updateLiveDuration());
   }
 
   @override

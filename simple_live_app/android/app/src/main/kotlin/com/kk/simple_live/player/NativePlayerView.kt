@@ -201,7 +201,7 @@ class NativePlayerView(
         // 先确定工具显隐再测量，让加权间隔按本帧实际可见的工具分配剩余宽度。
         // onSizeChanged 已在测量之后，此时隐藏工具会留下旧间隔，直到下次重测。
         val wide = fullscreen && MeasureSpec.getSize(widthMeasureSpec) > dp(560)
-        durationText.visibility = if (wide) VISIBLE else GONE
+        durationText.visibility = if (wide && durationText.text.isNotBlank()) VISIBLE else GONE
         info.visibility = if (wide) VISIBLE else GONE
         lineChip.visibility = if (wide) VISIBLE else GONE
         lineButton.visibility = if (wide) GONE else VISIBLE
@@ -318,7 +318,10 @@ class NativePlayerView(
         }
         if (changed("title", "userName")) title.text = "${values["title"] ?: "直播间"} - ${values["userName"] ?: ""}"
         if (changed("popularity")) subtitle.text = values["popularity"]?.toString() ?: "0"
-        if (changed("durationText")) durationText.text = values["durationText"]?.toString() ?: "00:00:00"
+        if (changed("durationText")) {
+            durationText.text = values["durationText"]?.toString() ?: ""
+            requestLayout()
+        }
         if (changed("qualityIndex", "qualities")) {
             val selected = (values["qualityIndex"] as? Number)?.toInt() ?: -1
             val qualities = values["qualities"] as? List<*> ?: emptyList<Any>()
