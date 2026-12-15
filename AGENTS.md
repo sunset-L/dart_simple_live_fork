@@ -103,6 +103,8 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 
 ### Web 构建与交付
 
+- 收到“构建 Web 端”或打包便携版的请求时，先检查已有完整 ZIP 和对应的 `portable.json`。结合清单中的 `sourceCommit`、后续提交及工作区未提交的改动，核对影响 Web 包的源码、共享依赖和构建配置。仅版本号相同不足以确认已构建，只有文档或无关平台代码变化时无需重建。
+- 确认当前 Web 代码已有可用的完整包时，只提醒用户“已构建过”并结束，不重复构建、复制、解压、更新快捷方式或操作进程。用户明确要求重新构建时按要求执行，明确要求再次交付时复用已有包。没有匹配的可用包时按下方流程构建并交付。
 - 日常 Web 开发使用 `npm.cmd run dev`：前端改动默认依靠 Vite 热更新；只有 Dart 后端、服务配置等改动确实需要重新加载时才重启对应开发服务。用户口中的“构建 Web 端”默认指构建可交付的 Windows 便携压缩包，执行 `npm.cmd run package:windows`；不要把它理解为只生成 `simple_live_web/dist` 的前端构建。只有用户明确说“纯前端构建”“执行 npm build”或明确需要 `dist` 时，才运行 `npm.cmd run build`。
 - 仅在用户明确要求“打包 Web 便携版”或 Windows 发布包时，从 `simple_live_web` 目录运行 `npm.cmd run package:windows`。该脚本会检查 TypeScript、构建前端、校验 QuickJS DLL 与源码版本、编译可移动后端并生成完整 Windows x64 ZIP；不要在此之前单独运行 `npm.cmd run build`，也不要改用手工 Dart 编译流程。
 - Web 源码按需静态检查：前端使用 `npm.cmd run check`；Dart 后端从 `simple_live_web` 目录运行 `dart analyze`。这些是静态检查，不生成 Web 构建产物。仅文档改动只核对文档并提交，不运行构建、启动服务或新增测试。
@@ -110,7 +112,7 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 - 仅在确认所需工具或依赖缺失时检查对应项目环境；优先复用仓库脚本、固定版本和缓存，不擅自安装工具或获取无关依赖。Web 改动不触发 Android APK 构建，除非同时修改 Android 客户端或其共享代码。
 
 ### 本用户的 Web 便携包交付约定
-- 本用户每次要求打包或交付 Web 便携版时，还须由 Codex 将最新完整 ZIP 复制一份到 `D:\本地分享\workspace`，保留构建脚本生成的原始文件名；交付时报告该副本路径和实际体积。复用已有 release ZIP 时同样执行复制，不重复构建。此操作与下述桌面解压、快捷方式更新一并执行，不修改产品代码或打包脚本。
+- 以下交付步骤仅在新构建成功或用户明确要求交付已有包时执行。由 Codex 将对应的完整 ZIP 复制一份到 `D:\本地分享\workspace`，保留构建脚本生成的原始文件名，交付时报告该副本路径和实际体积。此操作与下述桌面解压、快捷方式更新一并执行，不修改产品代码或打包脚本。
 - 仅适用于本用户在 Codex 对话中要求打包 `dart_simple_live-dev` 的 Web 端：构建成功后，由 Codex 将最新完整 ZIP 解压到当前用户的 `桌面\工具`，更新桌面 `Simple Live Web.lnk`，目标为新版本的 `Simple Live Web.exe`，使用该 EXE 内置图标并设置正确工作目录。
 - 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具`，直接使用 ZIP 内固定的顶层目录 `simple-live-web-windows-x64`，避免再套一层同名目录；升级版本和同版本重新打包均沿用该路径，桌面 `Simple Live Web.lnk` 的目标及工作目录同步指向该固定目录，减少 EXE 路径变化导致托盘图标收进隐藏区域的情况。完整 ZIP 文件名仍保留构建脚本生成的版本号与时间戳。自动解压和快捷方式更新属于 Codex 个人交付操作，不写入产品代码或打包脚本；ZIP 内目录命名遵循上方项目打包规则。用户仅要求更新规则时，不重新解压或迁移现有目录。
 - 每次更新桌面 release 前，检查固定目录中的 `Simple Live Web.exe` 是否正在运行，并核对进程的实际可执行路径。若该 release 正在运行，先通过托盘菜单“退出 Simple Live Web”正常退出（关闭确认出现时选择“立即关闭”），等待该进程结束；替换新版并更新快捷方式后再启动新版。若更新前 release 未运行，替换和更新快捷方式后保持关闭，不主动启动。不要退出开发版或其他路径下的同名进程；不要强制结束进程。
