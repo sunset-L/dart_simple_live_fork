@@ -117,6 +117,8 @@ fvm flutter build apk --release --target-platform android-arm64 --split-per-abi 
 - 本用户在 Codex 对话中要求打包 Web 便携版时，自动解压到 `桌面\工具`，直接使用 ZIP 内固定的顶层目录 `simple-live-web-windows-x64`，避免再套一层同名目录；升级版本和同版本重新打包均沿用该路径，桌面 `Simple Live Web.lnk` 的目标及工作目录同步指向该固定目录，减少 EXE 路径变化导致托盘图标收进隐藏区域的情况。完整 ZIP 文件名仍保留构建脚本生成的版本号与时间戳。自动解压和快捷方式更新属于 Codex 个人交付操作，不写入产品代码或打包脚本；ZIP 内目录命名遵循上方项目打包规则。用户仅要求更新规则时，不重新解压或迁移现有目录。
 - 每次更新桌面 release 前，检查固定目录中的 `Simple Live Web.exe` 是否正在运行，并核对进程的实际可执行路径。若该 release 正在运行，先通过托盘菜单“退出 Simple Live Web”正常退出（关闭确认出现时选择“立即关闭”），等待该进程结束；替换新版并更新快捷方式后再启动新版。若更新前 release 未运行，替换和更新快捷方式后保持关闭，不主动启动。不要退出开发版或其他路径下的同名进程；不要强制结束进程。
 - 新版本解压和 release 快捷方式更新成功后，只删除 `桌面\工具` 下属于本项目的旧 release 解压目录，保留最新版；清理前必须核对绝对路径与目录身份，不影响其他工具。
+- 个人交付所需的解压暂存目录、旧正式版备份和快捷方式备份统一放在主工作区 `.task-cache` 的独立目录中，不在 `桌面\工具` 下创建 `.simple-live-web-install-*`、`.simple-live-web-old-*` 或 `.simple-live-web-backup-*` 等临时目录。
+- 正式版替换、清单校验和快捷方式更新成功后，清理本次交付的暂存及备份；结束前同时检查 `桌面\工具` 下本项目历次交付遗留的临时目录，核对绝对路径、内容身份、重解析点及运行进程后清理，包括只剩 `previous-release-shortcut.lnk` 的目录，不能只清理本次生成的目录。保留固定正式版目录及其他工具、开发版文件。
 - 若针对单个已核实旧 release 目录的 `Remove-Item -Recurse -Force` 在 PowerShell 启动前被执行器拦截，可在核实完整路径、目录身份、重解析点和运行进程后，使用 `[IO.Directory]::Delete($target, $true)` 做同范围删除；若实际返回 Windows 权限或占用错误，先诊断对应 ACL 或文件占用，不要改权限或强制结束进程。
 - 严禁删除或修改任何带 `dev` 的开发版快捷方式，尤其是 `Simple Live dev.lnk`；release 只替换 `Simple Live Web.lnk`。
 - 这是 Codex 对话中的交付操作约定，不得为此修改项目打包脚本或产品代码，也不要让其他人构建项目时自动执行这些个人操作。用户指定复用已有 release ZIP 时，不重复构建。
