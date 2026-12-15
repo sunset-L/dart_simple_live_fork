@@ -155,7 +155,10 @@ class PlaybackRoutes {
     final uri = Uri.tryParse(url);
     // 仅允许已知支持跨域的抖音 CDN 直连，不放宽服务端代理的 DNS 检查。
     if (uri == null ||
-        !uri.host.endsWith('.douyincdn.com') ||
+        ![
+          'douyincdn.com',
+          'douyinliving.com',
+        ].any((domain) => uri.host.endsWith('.$domain')) ||
         uri.userInfo.isNotEmpty ||
         uri.hasPort ||
         (uri.scheme != 'http' && uri.scheme != 'https')) {
