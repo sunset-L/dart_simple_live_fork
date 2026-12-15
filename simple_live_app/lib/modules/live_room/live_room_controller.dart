@@ -544,7 +544,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void onNativePageAction(String action, dynamic value) {
     if (_disposed) return;
+    if (action == 'floatingOnLeave') {
+      if (_closingLiveRoom ||
+          isPlayerHandedOver ||
+          value is! Map ||
+          value['siteId'] != site.id ||
+          value['roomId'] != roomId) {
+        return;
+      }
+      // 强制小窗只移交播放，保留当前路由和原生页，回前台时原地接回。
+      isBackground = true;
+      _invalidatePlaybackGeneration();
+      _resetPlaybackRecovery();
+      _cancelUrlRefresh();
+      disposeStream();
+      autoExitTimer?.cancel();
+      _pausePageUpdates();
+      _handOverToFloating();
+      return;
+    }
     if (action == 'background') {
+      // 强制小窗未能显示时，原生可能已接管为后台听播。
+      if (value == true) _backgroundAudioEnabled = true;
       _suspendBackgroundPlayback();
       return;
     }
@@ -718,6 +739,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       AppSettingsController.instance.chatTextSize,
       AppSettingsController.instance.chatTextGap,
       AppSettingsController.instance.chatBubbleStyle,
+      AppSettingsController.instance.floatingWindowEnable,
     ], (_) => syncNativePage());
     unawaited(_reloadNativeRooms());
     initAutoExit();
@@ -746,12 +768,17 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Future<bool> _restoreRoomFromFloating(
       Site targetSite, String targetRoomId) async {
     if (_disposed || _closingLiveRoom) return false;
+    final resumePage = isBackground && isPlayerHandedOver;
     isBackground = false;
     _backgroundPlaybackSuspended = false;
     _backgroundPlaybackExplicitlyStopped = false;
     _backgroundAudioEnabled = false;
     isFloating.value = false;
     isPlayerHandedOver = false;
+    if (resumePage) {
+      initStream();
+      _resumeAutoExitCountdown();
+    }
     // 页面仍存活时，旧小窗续流回调也可能正在等待网络结果。
     // 先换代并清掉恢复任务，再判断能否接管，旧结果不能写回新页面。
     final generation = _invalidatePlaybackGeneration();
@@ -775,15 +802,18 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       resetRoom(targetSite, targetRoomId, fromFloating: true);
       return true;
     }
-    // 同一主播且流未变化时只交还输出，不重新加载详情和弹幕。
-    await session.detachKeepAlive();
-    if (!_isPlaybackCurrent(generation)) return true;
-    await nativePlayer.exitFloating(handoverToPage: true);
-    if (!_isPlaybackCurrent(generation)) return true;
+    // FloatingSession 已在通知页面前交还视频输出。
+    session.restoredFromFloating = false;
+    buffering.value = false;
     resetHealthCheck();
     startHealthCheck();
     _scheduleUrlRefresh();
-    unawaited(_restorePlaybackWakelock());
+    if (resumePage) {
+      _resumePageUpdates();
+      syncNativePage();
+    } else {
+      unawaited(_restorePlaybackWakelock());
+    }
     return true;
   }
 
@@ -2407,7 +2437,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         selected == null ? "线路不可用" : "线路${selected.index + 1}（不可用）";
     if (isBackground && _backgroundAudioEnabled) {
       _finishBackgroundPlayback(
-          errorMsg.value.isEmpty ? '后台播放已结束，请返回直播间刷新' : errorMsg.value);
+          errorMsg.value.isEmpty ? '后台听播已结束，请返回直播间刷新' : errorMsg.value);
       return;
     }
     // 明确失败后不继续播上一档音频，避免错误提示下仍在播放旧流。
@@ -2527,6 +2557,38 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   bool get floatingEnabled =>
       !isTvDevice && AppSettingsController.instance.floatingWindowEnable.value;
 
+  void _handOverToFloating() {
+    final currentDetail = detail.value;
+    if (currentDetail != null) {
+      _floatingDetail = MapEntry('${site.id}_$roomId', currentDetail);
+    }
+    isFloating.value = true;
+    // 播放器所有权移交给悬浮窗：此后即使控制器被销毁也不能释放播放器
+    isPlayerHandedOver = true;
+    FloatingSession.instance.bind(
+      site,
+      roomId,
+      quality: (currentQuality >= 0 && currentQuality < qualites.length)
+          ? qualites[currentQuality]
+          : null,
+      lineIndex: currentLineIndex < 0 ? 0 : currentLineIndex,
+      lineCount: playUrls.length,
+      playUrl: currentPlayUrl.value,
+      playUrls: playUrls.toList(),
+      urlFetchedAt: _urlFetchedAt,
+      // 小窗弹幕需要它才能连上平台的弹幕服务器。
+      // 注意这里只是把参数交出去，"是否真的连"由
+      // AppSettingsController.floatingDanmuEnable 决定：
+      // 关闭时 FloatingSession 会直接跳过，不建立任何连接。
+      danmakuData: detail.value?.danmakuData,
+    );
+    FloatingSession.instance.isFloating.value = true;
+    // 由全局小窗会话触发过期地址恢复。
+    FloatingSession.instance.onRefreshUrl = _floatingRefreshHandler = () async {
+      await _recoverPlayback("小窗播放故障", skipRetry: true);
+    };
+  }
+
   /// 进入悬浮小窗
   ///
   /// 关键点：不重新取流、不重建播放器，仅把视频输出切到悬浮窗的 Surface，
@@ -2565,48 +2627,20 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       final heightDp = widthDp / ratio;
 
       await AppSettingsController.instance.syncFloatingWindowSettings();
+      if (isPlayerHandedOver) return false;
       if (_closingLiveRoom || _disposed || !floatingEnabled) return false;
       final success = await nativePlayer.enterFloating(
         width: widthDp.round(),
         height: heightDp.round(),
       );
 
+      if (isPlayerHandedOver) return false;
       if (_closingLiveRoom || _disposed || !floatingEnabled) {
         if (success) await nativePlayer.exitFloating();
         return false;
       }
       if (success) {
-        final currentDetail = detail.value;
-        if (currentDetail != null) {
-          _floatingDetail = MapEntry('${site.id}_$roomId', currentDetail);
-        }
-        isFloating.value = true;
-        // 播放器所有权移交给悬浮窗：此后即使控制器被销毁也不能释放播放器
-        isPlayerHandedOver = true;
-        FloatingSession.instance.bind(
-          site,
-          roomId,
-          quality: (currentQuality >= 0 && currentQuality < qualites.length)
-              ? qualites[currentQuality]
-              : null,
-          lineIndex: currentLineIndex < 0 ? 0 : currentLineIndex,
-          lineCount: playUrls.length,
-          playUrl: currentPlayUrl.value,
-          playUrls: playUrls.toList(),
-          urlFetchedAt: _urlFetchedAt,
-          // 小窗弹幕需要它才能连上平台的弹幕服务器。
-          // 注意这里只是把参数交出去，"是否真的连"由
-          // AppSettingsController.floatingDanmuEnable 决定：
-          // 关闭时 FloatingSession 会直接跳过，不建立任何连接。
-          danmakuData: detail.value?.danmakuData,
-        );
-        FloatingSession.instance.isFloating.value = true;
-        // 页面即将销毁，把取流能力交接给全局会话，
-        // 让小窗播放期间地址过期时仍能自愈
-        FloatingSession.instance.onRefreshUrl =
-            _floatingRefreshHandler = () async {
-          await _recoverPlayback("小窗播放故障", skipRetry: true);
-        };
+        _handOverToFloating();
       } else {
         _showToast("悬浮窗启动失败");
       }
@@ -2663,7 +2697,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
     if (floatingEnabled && liveStatus.value) {
-      await enterFloatingWindow();
+      final entered = await enterFloatingWindow();
+      // 等待手动开窗时若已由切后台完成交接，则无需再次返回。
+      if (!entered && isPlayerHandedOver) return;
       if (_disposed || _closingLiveRoom) return;
     }
     Get.back();
@@ -3151,7 +3187,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     if (isBackground) {
       _stopBackgroundPlaybackStream();
     } else {
-      _showToast('暂时无法后台播放，请等待直播开始后重试');
+      _showToast('暂时无法后台听播，请等待直播开始后重试');
     }
   }
 
@@ -3272,7 +3308,12 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       _stopBackgroundPlaybackStream();
     }
     _resumeAutoExitCountdown();
-    // 后台听播保留续流、断流恢复和关闭倒计时，只暂停画面相关业务。
+    _pausePageUpdates();
+    syncNativePage();
+    _scheduleBackgroundLiveStatusCheck(immediate: true);
+  }
+
+  void _pausePageUpdates() {
     _cancelDouyinResolutionCheck();
     _douyinWebConfirmationTimer?.cancel();
     _douyinWebConfirmationTimer = null;
@@ -3288,14 +3329,14 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       Log.logPrint(e);
     }));
     unawaited(WakelockPlus.disable());
-    syncNativePage();
-    _scheduleBackgroundLiveStatusCheck(immediate: true);
   }
 
   void _resumeBackgroundPlayback() {
-    if (_disposed || !isBackground || _closingLiveRoom) return;
+    if (_disposed || !isBackground || _closingLiveRoom || isPlayerHandedOver) {
+      return;
+    }
     _cancelBackgroundLiveStatusCheck();
-    // 回到播放页结束本次听播；下一次直接按 Home 仍按默认策略停播。
+    // 回到播放页结束本次听播，下次离开时重新判断小窗设置。
     _backgroundAudioEnabled = false;
     if (_backgroundPlaybackExplicitlyStopped) {
       isBackground = false;
@@ -3310,13 +3351,17 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       _shouldAdoptStream = false;
       refreshRoom();
     } else {
-      unawaited(_resumeForegroundChat());
-      startLiveDurationTimer();
-      unawaited(_restorePlaybackWakelock());
-      unawaited(_ensureDouyinWebLines());
-      _scheduleDouyinResolutionCheck();
+      _resumePageUpdates();
     }
     syncNativePage();
+  }
+
+  void _resumePageUpdates() {
+    unawaited(_resumeForegroundChat());
+    startLiveDurationTimer();
+    unawaited(_restorePlaybackWakelock());
+    unawaited(_ensureDouyinWebLines());
+    _scheduleDouyinResolutionCheck();
   }
 
   void _stopBackgroundPlaybackStream({bool explicitStop = false}) {

@@ -413,6 +413,16 @@ class NativePlayerHost(
         if (!closing) result.success(null) else closeWaiters.add(result)
     }
 
+    val waitForWindowHidden: Boolean
+        get() = page != null && !closing && !background && manager.floatingOnLeaveEnabled
+
+    fun tryFloatingOnLeave() {
+        if (!manager.enterFloatingOnLeave(pageData)) return
+        // 退到桌面后 Flutter 可能不再出帧，关闭原生页时跳过退出动画。
+        background = true
+        onAction("floatingOnLeave", mapOf("siteId" to pageData["siteId"], "roomId" to pageData["roomId"]))
+    }
+
     fun onBackground() {
         if (page == null) return
         page?.setMenuActionsEnabled(false)
@@ -425,7 +435,7 @@ class NativePlayerHost(
         background = true
         finishNavigation()
         page?.video?.suspendPlaybackUi()
-        onAction("background", null)
+        onAction("background", manager.needsPlaybackService())
     }
 
     fun onForeground() {

@@ -147,6 +147,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        // 在 Flutter 收到 paused 和播放器关闭视频轨之前完成交接。
+        handlePlayerBackground(hidden = true)
         NativePlayerManager.instance.onActivityVisibilityChanged(false)
         super.onStop()
     }
@@ -170,18 +172,26 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
-    /** 普通播放页离开前台时停播，手动听播和可见小窗由播放器分别处理。 */
+    private fun handlePlayerBackground(hidden: Boolean = false) {
+        val host = playerHost
+        // 其他应用先以小窗打开时可能只有 onPause，放大全屏后才会收到 onStop。
+        if (host != null && host.waitForWindowHidden) {
+            if (!hidden) return
+            host.tryFloatingOnLeave()
+        }
+        NativePlayerManager.instance.onBackground()
+        host?.onBackground()
+    }
+
     override fun onPause() {
         super.onPause()
-        NativePlayerManager.instance.onBackground()
-        playerHost?.onBackground()
+        handlePlayerBackground()
     }
 
     /** 用户主动离开（按 Home 键 / 最近任务键），也接一次 */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        NativePlayerManager.instance.onBackground()
-        playerHost?.onBackground()
+        handlePlayerBackground()
     }
 
     /** 用户回到前台：结束本次后台听播，并让原生页面恢复前台业务。 */

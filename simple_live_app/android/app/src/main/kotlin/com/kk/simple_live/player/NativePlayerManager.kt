@@ -5,8 +5,11 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -16,6 +19,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -43,6 +47,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.roundToInt
 
 /**
  * 全局唯一播放器。竖屏与全屏复用同一张原生 PlayerView，小窗使用独立视频输出。
@@ -94,6 +99,8 @@ class NativePlayerManager private constructor() {
      * 这里记一个标记，等新 Dart 侧订阅上事件流时补发。
      */
     private var pendingFloatingTap = false
+    // 只有本次离开播放页自动创建的小窗才随 App 回前台交还画面。
+    private var restoreFloatingOnResume = false
 
     private var player: ExoPlayer? = null
     private var fullscreenView: NativeVideoView? = null
@@ -202,6 +209,10 @@ class NativePlayerManager private constructor() {
 
     private var floatingWindow: FloatingPlayerWindow? = null
     private var floatingWindowEnabled = true
+    var floatingOnLeaveEnabled = false
+        private set
+    private val mediaAudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
     private var floatingWindowReturnInSystemWindow = false
     private var activityVisible = false
     private var floatingWindowCornerRadius = 0f
@@ -275,6 +286,8 @@ class NativePlayerManager private constructor() {
     /** 本次页面是否已在后台停流，避免重复清理媒体源。 */
     private var stoppedPageInBackground = false
     private var backgroundPlaybackRequested = false
+    private var manualListening = false
+    private var suspendedForLock = false
     private var backgroundAudioOnly = false
     private var playbackTitle = "直播间"
     private var playbackArtist = "Simple Live"
@@ -380,6 +393,54 @@ class NativePlayerManager private constructor() {
 
     // ---------------------------------------------------------------- 初始化
 
+    private fun screenLocked(): Boolean {
+        val context = appContext ?: return false
+        return !(context.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive ||
+            (context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> suspendForLock()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> resumeAfterUnlock()
+            }
+        }
+    }
+
+    private fun suspendForLock() {
+        val source = player ?: return
+        if (suspendedForLock || (backgroundPlaybackRequested && manualListening) ||
+            source.mediaItemCount == 0) return
+        suspendedForLock = true
+        // stop 释放取流和解码资源，保留媒体源、小窗及用户的播放意图。
+        source.stop()
+        if (isFloating) emit("floatingSuspended", mapOf("value" to true))
+    }
+
+    private fun resumeAfterUnlock() {
+        if (!suspendedForLock || screenLocked()) return
+        suspendedForLock = false
+        val source = player ?: return
+        if (source.mediaItemCount > 0 && source.playWhenReady) {
+            source.seekToDefaultPosition()
+            source.prepare()
+        }
+        if (isFloating) emit("floatingSuspended", mapOf("value" to false))
+    }
+
+    private fun prepareSource(source: ExoPlayer) {
+        // 锁屏前发出的换源请求可能在锁屏后才返回。
+        if (screenLocked() && !(backgroundPlaybackRequested && manualListening)) {
+            suspendForLock()
+        } else {
+            val resuming = suspendedForLock
+            suspendedForLock = false
+            source.prepare()
+            if (resuming && isFloating) emit("floatingSuspended", mapOf("value" to false))
+        }
+    }
+
     fun attach(activity: Activity, engine: FlutterEngine) {
         // 进入播放页之前异步读取设备策略，给首次 FLV 加载留出时间。
         AvcSrgbDevicePolicy.preload()
@@ -389,7 +450,15 @@ class NativePlayerManager private constructor() {
             stopLandscapeOrientationChanges()
         }
         this.activity = activity
-        this.appContext = activity.applicationContext
+        if (appContext == null) {
+            // 小窗可跨 Activity 和 Flutter 引擎存活，按进程只监听一次。
+            appContext = activity.applicationContext
+            activity.applicationContext.registerReceiver(screenReceiver, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            })
+        }
         if (deviceOrientationListener == null) {
             initDeviceOrientationListener(activity)
         }
@@ -422,6 +491,7 @@ class NativePlayerManager private constructor() {
                         // 否则 Dart 侧不知道播放器还在跑。
                         if (isFloating) {
                             emit("floatingRestored")
+                            if (suspendedForLock) emit("floatingSuspended", mapOf("value" to true))
                         }
                         // 如果用户在引擎销毁期间点过小窗，这里补发，
                         // 否则这次点击就永远丢了。
@@ -512,6 +582,15 @@ class NativePlayerManager private constructor() {
         return true
     }
 
+    private fun requestBackgroundAudio(title: String?, artist: String?, avatarUrl: String?, manual: Boolean) {
+        playbackTitle = title?.takeIf { it.isNotBlank() } ?: "直播间"
+        playbackArtist = artist?.takeIf { it.isNotBlank() } ?: "Simple Live"
+        playbackAvatarUrl = avatarUrl?.trim().orEmpty()
+        backgroundPlaybackRequested = true
+        manualListening = manual
+        stoppedPageInBackground = false
+    }
+
     private fun startBackgroundPlayback(data: Map<*, *>, result: MethodChannel.Result) {
         val act = activity
         val p = player
@@ -521,11 +600,8 @@ class NativePlayerManager private constructor() {
             result.success(false)
             return
         }
-        playbackTitle = data["title"]?.toString()?.takeIf { it.isNotBlank() } ?: "直播间"
-        playbackArtist = data["artist"]?.toString()?.takeIf { it.isNotBlank() } ?: "Simple Live"
-        playbackAvatarUrl = data["avatarUrl"]?.toString()?.trim().orEmpty()
-        backgroundPlaybackRequested = true
-        stoppedPageInBackground = false
+        requestBackgroundAudio(data["title"] as? String, data["artist"] as? String,
+            data["avatarUrl"] as? String, manual = true)
         NativePlaybackService.start(act.applicationContext) { ready ->
             if (player !== p || activity !== act || !needsPlaybackService()) {
                 result.success(false)
@@ -565,7 +641,7 @@ class NativePlayerManager private constructor() {
     fun isBackgroundAudioOnly(): Boolean = backgroundAudioOnly
 
     fun needsPlaybackService(): Boolean {
-        // 仅由“更多 → 后台播放”开启；缓冲或断流恢复期间也保留停止入口。
+        // 手动听播和开窗失败后的听播共用通知，缓冲或断流恢复期间也保留停止入口。
         return backgroundPlaybackRequested && player != null && !currentUrl.isNullOrEmpty() &&
             !stoppedPageInBackground && !isFloating && !isFloatingVisible()
     }
@@ -622,9 +698,13 @@ class NativePlayerManager private constructor() {
 
     /** 回到前台结束本次听播；停流后的有效 URL 由 Dart 页面重新获取。 */
     fun onUserReturn() {
+        resumeAfterUnlock()
         backgroundPlaybackRequested = false
         syncPlaybackService()
         stoppedPageInBackground = false
+        if (restoreFloatingOnResume && isFloating && !returningFromFloating) {
+            requestFloatingReturn()
+        }
     }
 
     private fun windowOrientation(act: Activity): Int {
@@ -1053,6 +1133,12 @@ class NativePlayerManager private constructor() {
             "setFloatingWindowSettings" -> {
                 val args = arguments as? Map<*, *>
                 floatingWindowEnabled = args?.get("enabled") as? Boolean ?: true
+                val onLeave = floatingWindowEnabled && args?.get("onLeave") == true && !isTvDevice()
+                if (onLeave != floatingOnLeaveEnabled) {
+                    floatingOnLeaveEnabled = onLeave
+                    // 强制小窗允许与其他应用同时播放，避免对方先取得焦点导致停播。
+                    player?.setAudioAttributes(mediaAudioAttributes, !onLeave)
+                }
                 floatingWindowReturnInSystemWindow =
                     args?.get("returnInSystemWindow") as? Boolean ?: false
                 val radius = (args?.get("cornerRadius") as? Number)?.toFloat() ?: 0f
@@ -1185,8 +1271,7 @@ class NativePlayerManager private constructor() {
 
         val exoPlayer = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setAudioAttributes(mediaAudioAttributes, !floatingOnLeaveEnabled)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
@@ -1655,7 +1740,7 @@ class NativePlayerManager private constructor() {
                 .setMediaId(videoSourceSequence.toString()).build())
 
         exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.prepare()
+        prepareSource(exoPlayer)
         if (!backgroundPlaybackRequested) exoPlayer.playWhenReady = true
         syncPlaybackService()
     }
@@ -1704,7 +1789,7 @@ class NativePlayerManager private constructor() {
 
         // 换源：setMediaSource + prepare 会重新缓冲，但不释放解码器与 Surface。
         exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.prepare()
+        prepareSource(exoPlayer)
         if (!backgroundPlaybackRequested) exoPlayer.playWhenReady = true
 
         // Surface 可能因为在换源期间被重建过，重新确认一次绑定
@@ -1732,6 +1817,7 @@ class NativePlayerManager private constructor() {
     }
 
     private fun stop() {
+        suspendedForLock = false
         backgroundPlaybackRequested = false
         playbackAvatarUrl = ""
         playbackSiteId = null
@@ -1750,6 +1836,8 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        restoreFloatingOnResume = false
+        suspendedForLock = false
         pendingFloatingExit?.let { finishFloatingExit(it, null) }
         surfaceBindingRevision++
         floatingReturnFrame = null
@@ -1854,6 +1942,33 @@ class NativePlayerManager private constructor() {
 
     // ---------------------------------------------------------------- 悬浮窗
 
+    /** 播放页完全不可见时同步开窗，失败时复用听播服务，保留当前流。 */
+    fun enterFloatingOnLeave(page: Map<*, *>): Boolean {
+        val source = player ?: return false
+        if (!floatingOnLeaveEnabled || backgroundPlaybackRequested || screenLocked() ||
+            isFloating || isFloatingVisible() || returningFromFloating ||
+            fullscreenView == null || !source.playWhenReady || !hasActiveStream() ||
+            page["siteId"] != playbackSiteId || page["roomId"] != playbackRoomId) return false
+        val ratio = videoAspect.takeIf { it.isFinite() && it > 0 } ?: (16.0 / 9)
+        if (!enterFloating(240, (240 / ratio).roundToInt(), fromPlaybackPage = true)) {
+            val context = appContext ?: return false
+            val artist = listOfNotNull(page["userName"], page["siteName"]).joinToString(" · ")
+            requestBackgroundAudio(page["title"] as? String, artist, page["avatar"] as? String, manual = false)
+            NativePlaybackService.start(context) { ready ->
+                if (!ready && player === source && needsPlaybackService()) {
+                    if (activityVisible) backgroundPlaybackRequested = false
+                    else stopPlaybackFromNotification()
+                }
+            }
+            return false
+        }
+        floatingRoomRevision++
+        floatingSiteId = playbackSiteId
+        floatingRoomId = playbackRoomId
+        restoreFloatingOnResume = true
+        return true
+    }
+
     private fun enterFloatingFromPage(width: Int, height: Int, onCompleted: (Boolean) -> Unit) {
         val fullscreen = fullscreenView
         val sourcePlayer = player
@@ -1909,6 +2024,7 @@ class NativePlayerManager private constructor() {
     }
 
     private fun exitFloating(handoverToPage: Boolean = false, onCompleted: () -> Unit) {
+        restoreFloatingOnResume = false
         pendingFloatingExit?.let { it.completions.add(onCompleted); return }
         floatingEntryFrame = null
         floatingRoomRevision++
@@ -2032,6 +2148,12 @@ class NativePlayerManager private constructor() {
         // 在通知 Dart 接管前记录状态；App 已可见时保持其现有窗口形态。
         val openInSystemWindow = allowSystemWindow && floatingWindowReturnInSystemWindow &&
             !activityVisible && isFloatingVisible()
+        requestFloatingReturn()
+        bringAppToFront(openInSystemWindow)
+    }
+
+    private fun requestFloatingReturn() {
+        restoreFloatingOnResume = false
         floatingWindow?.setLoading(false)
         // 先拒绝尚未送达的换房取流结果，再通知 Dart 接管当前选中的房间。
         floatingRoomRevision++
@@ -2043,7 +2165,6 @@ class NativePlayerManager private constructor() {
             pendingFloatingTap = true
         }
         emit("floatingTap")
-        bringAppToFront(openInSystemWindow)
     }
 
     fun onFloatingClosed() {

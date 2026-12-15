@@ -47,6 +47,7 @@ class FloatingSession {
   int _roomSelectionRevision = 0;
   LiveRequestScope _requests = LiveRequestScope();
   bool _switchingRoom = false;
+  bool _suspendedForLock = false;
   int? _refreshingRevision;
   int _danmakuRevision = 0;
   bool _startingDanmaku = false;
@@ -142,7 +143,8 @@ class FloatingSession {
     final revision = _sessionRevision;
     final targetSite = _site;
     final targetRoomId = _roomId;
-    bool isCurrent() => revision == _sessionRevision && isFloating.value;
+    bool isCurrent() =>
+        revision == _sessionRevision && isFloating.value && !_suspendedForLock;
     if (!isCurrent() || targetSite == null || targetRoomId == null) return;
     try {
       final native = NativePlayerBridge.instance;
@@ -245,7 +247,11 @@ class FloatingSession {
 
   Future<void> _refreshUrl({bool scheduled = false}) async {
     final revision = _sessionRevision;
-    if (!isFloating.value || _refreshingRevision == revision) return;
+    if (_suspendedForLock ||
+        !isFloating.value ||
+        _refreshingRevision == revision) {
+      return;
+    }
     _refreshingRevision = revision;
     try {
       final handler = onRefreshUrl;
@@ -265,7 +271,12 @@ class FloatingSession {
   /// 小窗与直播页使用相同的平台期限，未知期限不猜成固定 7 分钟。
   void _startRefreshTimer() {
     _refreshTimer?.cancel();
-    if (_site == null || _lineUrl.isEmpty || !isFloating.value) return;
+    if (_suspendedForLock ||
+        _site == null ||
+        _lineUrl.isEmpty ||
+        !isFloating.value) {
+      return;
+    }
     final fetchedAt = _urlFetchedAt ?? DateTime.now();
     final expiresAt = LiveStreamExpiry.expiresAt(_lineUrl,
         siteId: _site!.id, fetchedAt: fetchedAt);
@@ -311,6 +322,7 @@ class FloatingSession {
   /// 小窗期间的健康检查（画面停住就重取流）
   void _startHealthCheck() {
     _stopHealthCheck();
+    if (_suspendedForLock) return;
     _stalledCount = 0;
     _healthTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       if (!isFloating.value) {
@@ -587,6 +599,17 @@ class FloatingSession {
           break;
         case NativePlayerEventType.floatingClosed:
           _onClosed();
+          break;
+        case NativePlayerEventType.floatingSuspended:
+          _suspendedForLock = event.boolValue == true;
+          if (_suspendedForLock) {
+            _stopHealthCheck();
+            _stopRefreshTimer();
+            _stablePlaybackTimer?.cancel();
+          } else if (isFloating.value) {
+            _startHealthCheck();
+            _startRefreshTimer();
+          }
           break;
         case NativePlayerEventType.floatingRestored:
           syncFromNative();
@@ -1065,6 +1088,7 @@ class FloatingSession {
   /// **不动播放器**。播放器实例、解码器、网络流都保持存活，
   /// 页面直接接管画面，用户完全感知不到重新加载。
   Future<void> detachKeepAlive() async {
+    _suspendedForLock = false;
     _invalidateSessionRequests();
     isFloating.value = false;
     restoredFromFloating = false;
@@ -1081,6 +1105,7 @@ class FloatingSession {
   }
 
   void clear() {
+    _suspendedForLock = false;
     _invalidateSessionRequests();
     isFloating.value = false;
     _quality = null;
@@ -1103,7 +1128,10 @@ class FloatingSession {
 
   bool _returningToRoomPage = false;
 
-  /// 轻点小窗：先停止小窗任务、关闭窗口，再由播放页接管或重新取流。
+  bool get _onRoomPage =>
+      Uri.tryParse(Get.currentRoute)?.path == RoutePath.kLiveRoomDetail;
+
+  /// 点小窗或从强制小窗切回 App 时，优先将画面交还原播放页。
   void _onTap() async {
     if (_returningToRoomPage) return;
     _returningToRoomPage = true;
@@ -1138,7 +1166,7 @@ class FloatingSession {
       if (!restoredFromFloating || !isSameRoom(targetSite, targetRoomId)) {
         return;
       }
-      if (Get.currentRoute == RoutePath.kLiveRoomDetail &&
+      if (_onRoomPage &&
           await onRestoreRoomPage?.call(targetSite, targetRoomId) == true) {
         return;
       }
@@ -1195,7 +1223,7 @@ class FloatingSession {
       Log.d("正在打开直播页，忽略重复点击");
       return;
     }
-    if (Get.currentRoute == RoutePath.kLiveRoomDetail) {
+    if (_onRoomPage) {
       // 已在直播页：不再叠加新页面。
       // 画面接管由该页面自己的 _restoreFromFloating 完成。
       Log.d("当前已在直播页，不再重复打开");
@@ -1218,7 +1246,7 @@ class FloatingSession {
         final room = await NativePlayerBridge.instance.getPlaybackRoom();
         if (room?['siteId'] != site.id || room?['roomId'] != roomId) return;
       }
-      if (Get.currentRoute == RoutePath.kLiveRoomDetail) return;
+      if (_onRoomPage) return;
       await NativePlayerBridge.instance.preparePlayerEntry();
       await Get.toNamed(
         RoutePath.kLiveRoomDetail,
@@ -1261,7 +1289,7 @@ class FloatingSession {
       Log.logPrint(e);
     });
     // 若此刻正停在直播页，一并退出该页
-    if (Get.currentRoute == RoutePath.kLiveRoomDetail) {
+    if (_onRoomPage) {
       Get.back();
     }
   }

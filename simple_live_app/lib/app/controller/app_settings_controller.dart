@@ -78,6 +78,8 @@ class AppSettingsController extends GetxController {
 
     floatingWindowEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowEnable, true);
+    floatingWindowOnLeave.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kFloatingWindowOnLeave, false);
     floatingWindowTakeOverNewRoom.value = LocalStorageService.instance
         .getValue(LocalStorageService.kFloatingWindowTakeOverNewRoom, true);
     floatingWindowReturnInSystemWindow.value = LocalStorageService.instance
@@ -406,6 +408,14 @@ class AppSettingsController extends GetxController {
     syncFloatingWindowSettings();
   }
 
+  var floatingWindowOnLeave = false.obs;
+  void setFloatingWindowOnLeave(bool value) {
+    floatingWindowOnLeave.value = value;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kFloatingWindowOnLeave, value);
+    syncFloatingWindowSettings();
+  }
+
   var floatingWindowTakeOverNewRoom = true.obs;
   void setFloatingWindowTakeOverNewRoom(bool value) {
     floatingWindowTakeOverNewRoom.value = value;
@@ -453,6 +463,7 @@ class AppSettingsController extends GetxController {
     try {
       await NativePlayerBridge.instance.setFloatingWindowSettings(
         enabled: floatingWindowEnable.value,
+        onLeave: floatingWindowOnLeave.value,
         returnInSystemWindow: floatingWindowReturnInSystemWindow.value,
         cornerRadius: floatingWindowCornerRadius.value.toDouble(),
         dockEnabled: floatingWindowDockEnable.value,

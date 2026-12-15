@@ -70,6 +70,7 @@ class LocalStorageService extends GetxService {
 
   /// 小窗启用、圆角（dp）和越界贴边收起。
   static const String kFloatingWindowEnable = "FloatingWindowEnable";
+  static const String kFloatingWindowOnLeave = "FloatingWindowOnLeave";
   static const String kFloatingWindowTakeOverNewRoom =
       "FloatingWindowTakeOverNewRoom";
   static const String kFloatingWindowReturnInSystemWindow =

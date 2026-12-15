@@ -19,6 +19,7 @@ enum NativePlayerEventType {
   /// 小窗还在、Dart 侧刚重新订阅：说明是「退到桌面再回来」的场景，
   /// 需要把 FloatingSession 的状态补回来。
   floatingRestored,
+  floatingSuspended,
 
   /// 播放参数更新（分辨率 / 码率 / 帧率等）
   ///
@@ -225,6 +226,11 @@ class NativePlayerEvent {
       case "floatingClosed":
         return const NativePlayerEvent(
           type: NativePlayerEventType.floatingClosed,
+        );
+      case "floatingSuspended":
+        return NativePlayerEvent(
+          type: NativePlayerEventType.floatingSuspended,
+          boolValue: raw["value"] == true,
         );
       case "floatingRestored":
         return const NativePlayerEvent(
@@ -687,6 +693,7 @@ class NativePlayerBridge {
 
   Future<void> setFloatingWindowSettings({
     required bool enabled,
+    required bool onLeave,
     bool returnInSystemWindow = false,
     required double cornerRadius,
     required bool dockEnabled,
@@ -698,6 +705,7 @@ class NativePlayerBridge {
         (dockVolumePercent ?? (dockVolumeEnabled ? 30 : 100)).clamp(10, 100);
     await _method.invokeMethod("setFloatingWindowSettings", {
       "enabled": enabled,
+      "onLeave": onLeave,
       "returnInSystemWindow": returnInSystemWindow,
       "cornerRadius": cornerRadius,
       "dockEnabled": dockEnabled,

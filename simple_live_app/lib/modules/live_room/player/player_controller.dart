@@ -503,7 +503,8 @@ class PlayerController extends BaseController
           onFloatingClosed();
           break;
         case NativePlayerEventType.floatingRestored:
-          // 小窗状态恢复由 FloatingSession 全局处理，页面无需响应
+        case NativePlayerEventType.floatingSuspended:
+          // 小窗状态由 FloatingSession 全局处理，页面无需响应
           break;
         case NativePlayerEventType.metrics:
           // 原生全屏面板直接读取指标，Flutter 不再保留第二套面板状态。

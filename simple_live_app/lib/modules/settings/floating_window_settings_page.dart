@@ -113,6 +113,26 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                       : null,
                 ),
                 AppStyle.divider,
+                Obx(() {
+                  final enabled =
+                      _supported && settings.floatingWindowEnable.value;
+                  return IgnorePointer(
+                    ignoring: !enabled,
+                    child: Opacity(
+                      opacity: enabled ? 1 : 0.5,
+                      child: SettingsSwitch(
+                        title: "强制小窗",
+                        subtitle: "默认播放页返回开启小窗，开启本设置后任何操作离开本app都会小窗播放",
+                        value: settings.floatingWindowOnLeave.value,
+                        onChanged: (value) {
+                          settings.setFloatingWindowOnLeave(value);
+                          if (value) _refreshPermission(request: true);
+                        },
+                      ),
+                    ),
+                  );
+                }),
+                AppStyle.divider,
                 Obx(
                   () => SettingsSwitch(
                     title: "小窗接管新主播",
