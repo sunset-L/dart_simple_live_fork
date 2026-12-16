@@ -61,6 +61,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         // 纯文字直接以原文为键，图文仍按资源路径合并别名。
         val mergeKey: Any get() = parts ?: text
         var layout: PlatformEmotes.Layout? = null
+        var outlineText = false
         var drawing: BodyDrawing? = null
         var textWidth = 0f
         var bodyWidth = -1f
@@ -403,6 +404,8 @@ class DanmakuOverlayView(context: Context) : View(context) {
             ?: item.parts
         val layout = parts?.let { PlatformEmotes.Layout.measure(context, it, paint) }
         item.layout = layout
+        item.outlineText = layout == null && strokePaint.strokeWidth > 0f &&
+            !PlatformEmotes.isEmojiOnly(item.text)
         item.textWidth = layout?.width ?: paint.measureText(item.text)
         item.bodyWidth = item.textWidth + strokePaint.strokeWidth * 2
     }
@@ -568,7 +571,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         paint.alpha = alpha
         val layout = item.layout
         if (layout == null) {
-            if (strokePaint.strokeWidth > 0f) canvas.drawText(item.text, x, baseline, strokePaint)
+            if (item.outlineText) canvas.drawText(item.text, x, baseline, strokePaint)
             canvas.drawText(item.text, x, baseline, paint)
         } else {
             layout.draw(canvas, x, baseline, paint, strokePaint, imagePaint)

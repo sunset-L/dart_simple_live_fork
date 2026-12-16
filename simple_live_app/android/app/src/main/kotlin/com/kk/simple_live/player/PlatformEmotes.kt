@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Spannable
@@ -181,6 +184,38 @@ internal object PlatformEmotes {
         if (parts == null) return null
         if (start < text.length) parts.add(Part.Text(text.substring(start)))
         return parts
+    }
+
+    // 只在入场测量时识别系统表情。普通数字、# 和 * 仅在组成键帽时免描边。
+    private fun isEmoji(text: String, index: Int, code: Int): Boolean {
+        if (code < 0xA9) {
+            if (code !in 48..57 && code != 35 && code != 42) return false
+            val mark = if (text.getOrNull(index + 1) == '\uFE0F') index + 2 else index + 1
+            return text.getOrNull(mark) == '\u20E3'
+        }
+        // 跳过常见中日韩字符及其他明显不含表情的区段。
+        if (code in 0x3300..0xFDFF || code in 0xFE10..0x1EFFF || code > 0x1FAFF) return false
+        val next = text.getOrNull(index + Character.charCount(code))
+        if (next == '\uFE0E') return false
+        if (next == '\uFE0F') return true
+        if (code in 0x1F1E6..0x1F1FF || code in 0x1F300..0x1F6FF ||
+            code in 0x1F900..0x1FAFF) return true
+        if (Build.VERSION.SDK_INT >= 28) return UCharacter.hasBinaryProperty(code, UProperty.EMOJI)
+        return code in 0x2600..0x27BF || code in 0x1F000..0x1F2FF ||
+            code in 0x23E9..0x23FA || code in 0x2B1B..0x2B1C || code == 0x2B50 || code == 0x2B55
+    }
+
+    // 只对纯系统表情省去整次描边。普通消息通常检查首字符就能返回。
+    fun isEmojiOnly(text: String): Boolean {
+        var index = 0
+        while (index < text.length) {
+            val code = text.codePointAt(index)
+            val continuation = index > 0 && (code == 0xFE0F || code == 0x200D ||
+                code == 0x20E3 || code in 0xE0020..0xE007F || code == 32)
+            if (!continuation && !isEmoji(text, index, code)) return false
+            index += Character.charCount(code)
+        }
+        return index > 0
     }
 
     private class Run(val part: Part, val x: Float, val icon: Icon?)
