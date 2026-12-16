@@ -241,19 +241,15 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
                   bottom: settings.danmuBottomMargin.value,
                 )
               : EdgeInsets.zero,
-          child: settings.danmuDedupEnabled.value
-              ? RepeatDanmakuScreen(
-                  key: controller.globalDanmuKey,
-                  option: option,
-                  enabled: enabled,
-                  windowSeconds: settings.danmuDedupSeconds.value,
-                  createdController: controller.initDanmakuController,
-                )
-              : DanmakuScreen(
-                  key: controller.globalDanmuKey,
-                  option: option,
-                  createdController: controller.initDanmakuController,
-                ),
+          child: RepeatDanmakuScreen(
+            key: controller.globalDanmuKey,
+            option: option,
+            enabled: enabled,
+            windowSeconds: settings.danmuDedupEnabled.value
+                ? settings.danmuDedupSeconds.value
+                : 0,
+            createdController: controller.initDanmakuController,
+          ),
         ),
       );
     }),
@@ -492,8 +488,7 @@ void showPlayerSettings(LiveRoomController controller) {
                   items: const {0: "关", 1: "开"},
                   value: controller.showDanmakuState.value ? 1 : 0,
                   onChanged: (e) {
-                    controller.showDanmakuState.value = e == 1;
-                    AppSettingsController.instance.setDanmuEnable(e == 1);
+                    controller.setDanmakuEnabled(e == 1);
                   },
                 ),
               ),
@@ -517,11 +512,6 @@ void showPlayerSettings(LiveRoomController controller) {
                   value: AppSettingsController.instance.danmuSize.value,
                   onChanged: (e) {
                     AppSettingsController.instance.setDanmuSize(e);
-                    controller.updateDanmuOption(
-                      controller.danmakuController?.option.copyWith(
-                        fontSize: (e as double).w,
-                      ),
-                    );
                   },
                 ),
               ),
@@ -543,11 +533,6 @@ void showPlayerSettings(LiveRoomController controller) {
                   value: AppSettingsController.instance.danmuSpeed.value,
                   onChanged: (e) {
                     AppSettingsController.instance.setDanmuSpeed(e);
-                    controller.updateDanmuOption(
-                      controller.danmakuController?.option.copyWith(
-                        duration: (e as double).toInt(),
-                      ),
-                    );
                   },
                 ),
               ),
@@ -562,11 +547,6 @@ void showPlayerSettings(LiveRoomController controller) {
                   value: AppSettingsController.instance.danmuArea.value,
                   onChanged: (e) {
                     AppSettingsController.instance.setDanmuArea(e);
-                    controller.updateDanmuOption(
-                      controller.danmakuController?.option.copyWith(
-                        area: e as double,
-                      ),
-                    );
                   },
                 ),
               ),
@@ -591,11 +571,6 @@ void showPlayerSettings(LiveRoomController controller) {
                   value: AppSettingsController.instance.danmuOpacity.value,
                   onChanged: (e) {
                     AppSettingsController.instance.setDanmuOpacity(e);
-                    controller.updateDanmuOption(
-                      controller.danmakuController?.option.copyWith(
-                        opacity: e as double,
-                      ),
-                    );
                   },
                 ),
               ),
