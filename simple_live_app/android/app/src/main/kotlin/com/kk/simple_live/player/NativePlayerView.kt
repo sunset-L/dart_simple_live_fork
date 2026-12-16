@@ -422,12 +422,14 @@ class NativePlayerView(
 
     fun addDanmaku(items: List<*>) {
         if (danmaku.visibility != VISIBLE || !isShown) return
-        for (entry in items) {
-            val item = entry as? Map<*, *> ?: continue
-            danmaku.addDanmaku(item["text"]?.toString() ?: "",
+        danmaku.addDanmaku(items.mapNotNull { entry ->
+            val item = entry as? Map<*, *> ?: return@mapNotNull null
+            DanmakuOverlayItem(
+                item["text"]?.toString() ?: "",
                 (item["color"] as? Number)?.toInt() ?: Color.WHITE,
-                item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty())
-        }
+                item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty(),
+            )
+        })
     }
 
     fun clearDanmaku() { danmaku.clearAll() }

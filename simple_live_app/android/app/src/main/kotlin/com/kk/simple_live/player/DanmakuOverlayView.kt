@@ -13,6 +13,12 @@ import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
 
+data class DanmakuOverlayItem(
+    val text: String,
+    val color: Int,
+    val siteId: String,
+)
+
 /**
  * 播放器全屏与悬浮小窗的滚动弹幕渲染层。
  *
@@ -252,12 +258,25 @@ class DanmakuOverlayView(context: Context) : View(context) {
      * @param siteId 消息来源平台，用于选择独立的表情词表
      */
     fun addDanmaku(text: String, color: Int, siteId: String = "") {
+        addDanmaku(listOf(DanmakuOverlayItem(text, color, siteId)))
+    }
+
+    /** 批量接收同一通道帧内的弹幕，并合并为一次重绘请求。 */
+    fun addDanmaku(items: List<DanmakuOverlayItem>) {
+        var changed = false
+        for (item in items) {
+            changed = enqueueDanmaku(item.text, item.color, item.siteId) || changed
+        }
+        if (changed) invalidate()
+    }
+
+    private fun enqueueDanmaku(text: String, color: Int, siteId: String): Boolean {
         // 窗口还没测量出宽高时入队会让轨道计算全错，直接丢掉
         if (text.isEmpty() || width == 0) {
-            return
+            return false
         }
         val canMerge = dedupWindowMs > 0L
-        if (!canMerge && running.size >= maxConcurrent) return
+        if (!canMerge && running.size >= maxConcurrent) return false
         val now = if (canMerge) SystemClock.uptimeMillis() else 0L
         val parts = PlatformEmotes.parse(context, siteId, text)
         if (canMerge) {
@@ -266,12 +285,12 @@ class DanmakuOverlayView(context: Context) : View(context) {
                 if (now - existing.receivedAt < dedupWindowMs) {
                     existing.count++
                     existing.pulsePending = true
-                    return
+                    return true
                 }
                 forgetMerge(existing)
             }
         }
-        if (running.size >= maxConcurrent) return
+        if (running.size >= maxConcurrent) return false
         val limit = pendingLimit()
         while (pending.size >= limit) {
             forgetMerge(pending.removeFirst())
@@ -283,7 +302,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             item.canMerge = true
             mergeable[parts] = item
         }
-        invalidate()
+        return true
     }
 
     private fun countGap(): Float = fontSizePx * 0.18f

@@ -156,13 +156,58 @@ mixin PlayerStateMixin on PlayerMixin {
 }
 
 mixin PlayerDanmakuMixin on PlayerStateMixin {
+  static const _danmakuBatchInterval = Duration(milliseconds: 40);
+  static const _danmakuBatchSize = 20;
+
+  final _pendingDanmaku = <FloatingDanmakuItem>[];
+  Timer? _danmakuBatchTimer;
+
   void addDanmaku(List<FloatingDanmakuItem> items) {
-    if (!fullScreenState.value || !showDanmakuState.value || items.isEmpty) {
+    if (items.isEmpty) {
       return;
     }
-    unawaited(nativePlayer.addFullscreenDanmaku(items).catchError((e) {
+    if (!fullScreenState.value || !showDanmakuState.value) {
+      clearDanmakuBatch();
+      return;
+    }
+    _pendingDanmaku.addAll(items);
+    if (_pendingDanmaku.length >= _danmakuBatchSize &&
+        _danmakuBatchTimer == null) {
+      _flushDanmakuBatch();
+    } else {
+      _scheduleDanmakuBatch();
+    }
+  }
+
+  void _scheduleDanmakuBatch() {
+    if (_danmakuBatchTimer != null || _pendingDanmaku.isEmpty) return;
+    _danmakuBatchTimer = Timer(_danmakuBatchInterval, () {
+      _danmakuBatchTimer = null;
+      _flushDanmakuBatch();
+    });
+  }
+
+  void _flushDanmakuBatch() {
+    _danmakuBatchTimer?.cancel();
+    _danmakuBatchTimer = null;
+    if (!fullScreenState.value || !showDanmakuState.value) {
+      clearDanmakuBatch();
+      return;
+    }
+    if (_pendingDanmaku.isEmpty) return;
+    final count = _pendingDanmaku.length.clamp(1, _danmakuBatchSize).toInt();
+    final batch = _pendingDanmaku.take(count).toList(growable: false);
+    _pendingDanmaku.removeRange(0, count);
+    unawaited(nativePlayer.addFullscreenDanmaku(batch).catchError((e) {
       Log.logPrint(e);
     }));
+    _scheduleDanmakuBatch();
+  }
+
+  void clearDanmakuBatch() {
+    _danmakuBatchTimer?.cancel();
+    _danmakuBatchTimer = null;
+    _pendingDanmaku.clear();
   }
 }
 
@@ -278,6 +323,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     switch (action) {
       case 'danmaku':
         showDanmakuState.value = value == 1;
+        if (!showDanmakuState.value) clearDanmakuBatch();
         break;
       case 'dedupEnabled':
         if (value is bool) s.setDanmuDedupEnabled(value);
@@ -369,6 +415,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   Future resetSystem() async {
     _systemDisposed = true;
+    clearDanmakuBatch();
     _nativePageSyncTimer?.cancel();
     _nativePageSyncTimer = null;
     _nativePageDirty = false;
@@ -420,6 +467,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     fullScreenTransitioning.value = true;
     // 原生页仅切换布局与方向，Flutter 在整个播放会话期间保持隐藏。
     fullScreenState.value = false;
+    clearDanmakuBatch();
     try {
       await nativePlayer.setPlayerFullscreen(false, false);
     } catch (e) {
