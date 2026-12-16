@@ -355,7 +355,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         'preparingPlayback': !_backgroundPlaybackSuspended &&
             !loadError.value &&
             !_recoveryStopped &&
-            ((!detailLoaded.value && !_shouldAdoptStream) ||
+            ((!detailLoaded.value &&
+                    !_shouldAdoptStream &&
+                    !_checkingFloatingReturn) ||
                 (liveStatus.value && lineConnecting.value)),
         'lineCount':
             currentLineIndex >= 0 ? effectiveLineCount : playUrls.length,
@@ -764,6 +766,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 避免后续 refreshRoom 等操作误走接管分支。
   bool _shouldAdoptStream = false;
 
+  // 引擎重建后房间资料尚未恢复。先确认同房间小窗的流，实际缓冲仍由原生播放器显示。
+  bool get _checkingFloatingReturn =>
+      FloatingSession.instance.restoredFromFloating &&
+      FloatingSession.instance.isSameRoom(site, roomId);
+
   /// 页面未销毁时，也必须按小窗当前的主播接管，不能只恢复旧页面画面。
   Future<bool> _restoreRoomFromFloating(
       Site targetSite, String targetRoomId) async {
@@ -840,6 +847,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
     session.restoredFromFloating = false;
 
+    // 接管结果不是响应式字段。失效时及时恢复加载提示，正常播放时无需等房间资料返回。
+    syncNativePage();
     if (_shouldAdoptStream) {
       isFloating.value = false;
       isPlayerHandedOver = false;

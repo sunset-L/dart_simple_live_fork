@@ -92,16 +92,7 @@ class NativePlayerManager private constructor() {
     private var floatingRoomRevision = 0
     private var floatingRoomId: String? = null
 
-    /**
-     * 用户点了小窗，但当时没有 Dart 侧在监听事件。
-     *
-     * 场景：一路返回退到桌面后 Activity 与引擎都被销毁，
-     * 此时点小窗会触发 [onFloatingTap]，但 eventSink 是 null，
-     * emit 出去的 floatingTap 事件直接被丢弃——App 启动后完全不知道
-     * 用户点过小窗，于是「点小窗回不到播放页」。
-     *
-     * 这里记一个标记，等新 Dart 侧订阅上事件流时补发。
-     */
+    /** 点击后等 Activity 可见且 Dart 已订阅再交接，两个条件可能以任意顺序就绪。 */
     private var pendingFloatingTap = false
     // 只有本次离开播放页自动创建的小窗才随 App 回前台交还画面。
     private var restoreFloatingOnResume = false
@@ -497,12 +488,7 @@ class NativePlayerManager private constructor() {
                             emit("floatingRestored")
                             if (suspendedForLock) emit("floatingSuspended", mapOf("value" to true))
                         }
-                        // 如果用户在引擎销毁期间点过小窗，这里补发，
-                        // 否则这次点击就永远丢了。
-                        if (pendingFloatingTap) {
-                            pendingFloatingTap = false
-                            emit("floatingTap")
-                        }
+                        dispatchPendingFloatingTap()
                         if (pendingPlaybackNotificationTap) {
                             pendingPlaybackNotificationTap = false
                             emit("playbackNotificationTap")
@@ -557,6 +543,7 @@ class NativePlayerManager private constructor() {
         activityVisible = visible
         updateBackgroundVideoMode()
         syncPlaybackService()
+        if (visible) dispatchPendingFloatingTap()
     }
 
     /** 没有可见页面或小窗时停用视频轨道，避免向离屏 Surface 持续解码送帧。 */
@@ -902,6 +889,7 @@ class NativePlayerManager private constructor() {
                     result.success(-1)
                     return
                 }
+                pendingFloatingTap = false
                 floatingRoomRevision++
                 stop()
                 floatingWindow?.clearDanmaku()
@@ -1239,13 +1227,8 @@ class NativePlayerManager private constructor() {
             // 双保险：sink 可能属于已经销毁的引擎。
             // （normal 路径由 detachEngine 清干净，这里防的是漏清理的情况，
             //  或 post 到主线程执行前引擎刚好被销毁的竞态）
-            if (sink == null || engine == null) {
-                if (type == "floatingTap") {
-                    // 事件没人收，记下来等新引擎订阅时补发
-                    pendingFloatingTap = true
-                }
-                return@post
-            }
+            if (sink == null || engine == null) return@post
+            if (type == "floatingTap" && !beginFloatingReturn()) return@post
             val data = HashMap<String, Any?>(payload)
             data["type"] = type
             try {
@@ -1843,6 +1826,7 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        pendingFloatingTap = false
         restoreFloatingOnResume = false
         suspendedForLock = false
         pendingFloatingExit?.let { finishFloatingExit(it, null) }
@@ -2031,6 +2015,7 @@ class NativePlayerManager private constructor() {
     }
 
     private fun exitFloating(handoverToPage: Boolean = false, onCompleted: () -> Unit) {
+        pendingFloatingTap = false
         restoreFloatingOnResume = false
         pendingFloatingExit?.let { it.completions.add(onCompleted); return }
         floatingEntryFrame = null
@@ -2150,7 +2135,7 @@ class NativePlayerManager private constructor() {
         }
     }
 
-    /** 点击悬浮窗：先发事件让 Dart 侧准备，再把 App 拉回前台 */
+    /** 点击悬浮窗时记录返回请求，后台拉起期间继续由小窗播放。 */
     fun onFloatingTap(allowSystemWindow: Boolean = true) {
         // 在通知 Dart 接管前记录状态；App 已可见时保持其现有窗口形态。
         val openInSystemWindow = allowSystemWindow && floatingWindowReturnInSystemWindow &&
@@ -2160,18 +2145,27 @@ class NativePlayerManager private constructor() {
     }
 
     private fun requestFloatingReturn() {
+        if (!isFloating || returningFromFloating) return
         restoreFloatingOnResume = false
-        floatingWindow?.setLoading(false)
-        // 先拒绝尚未送达的换房取流结果，再通知 Dart 接管当前选中的房间。
+        pendingFloatingTap = true
+        dispatchPendingFloatingTap()
+    }
+
+    private fun dispatchPendingFloatingTap() {
+        // 若在 onStart 前就让 Dart 关闭小窗，后台策略会先禁用视频轨，
+        // 回前台重新选轨产生的缓冲又会让页面误判旧流不可接管。
+        if (pendingFloatingTap && activityVisible && eventSink != null) emit("floatingTap")
+    }
+
+    private fun beginFloatingReturn(): Boolean {
+        // 主线程消息排队期间可能再次退到后台、关闭小窗或收到重复点击。
+        if (!pendingFloatingTap || !activityVisible || !isFloating || returningFromFloating) return false
+        pendingFloatingTap = false
+        // 等待前台期间允许小窗正常加载，交接开始后拒绝迟到的换房结果。
         floatingRoomRevision++
+        floatingWindow?.setLoading(false)
         onPrepareFloatingReturn?.invoke()
-        // 没有监听者时（引擎已销毁）先记下来，等 Dart 侧订阅时补发。
-        // 否则这次点击会彻底丢失，表现为「点小窗回不到播放页」。
-        if (eventSink == null) {
-            Log.d(TAG, "no event sink, cache pending floatingTap")
-            pendingFloatingTap = true
-        }
-        emit("floatingTap")
+        return true
     }
 
     fun onFloatingClosed() {
