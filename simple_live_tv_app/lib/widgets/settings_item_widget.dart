@@ -22,79 +22,62 @@ class SettingsItemWidget extends StatelessWidget {
     super.key,
   });
 
+  KeyEventResult _step({required bool forward}) {
+    final keys = items.keys.iterator;
+    if (!keys.moveNext()) return KeyEventResult.handled;
+    final first = keys.current;
+    var previous = first;
+    while (keys.moveNext()) {
+      final current = keys.current;
+      if ((forward ? previous : current) == value) {
+        onChanged(forward ? current : previous);
+        return KeyEventResult.handled;
+      }
+      previous = current;
+    }
+    // 首尾循环，已保存的值不在选项中时也能通过方向键恢复。
+    onChanged(forward ? first : previous);
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
     return HighlightWidget(
       focusNode: foucsNode,
       autofocus: autofocus,
       borderRadius: AppStyle.radius16,
-      onLeftKey: () {
-        if (items.isEmpty) return KeyEventResult.handled;
-        if (items.keys.first == value) {
-          onChanged(items.keys.last);
-        } else {
-          onChanged(
-              items.keys.elementAt(items.keys.toList().indexOf(value) - 1));
-        }
-        return KeyEventResult.handled;
-      },
-      onRightKey: () {
-        if (items.isEmpty) return KeyEventResult.handled;
-        if (items.keys.last == value) {
-          onChanged(items.keys.first);
-        } else {
-          onChanged(
-              items.keys.elementAt(items.keys.toList().indexOf(value) + 1));
-        }
-        return KeyEventResult.handled;
-      },
-      onTap: () {
-        showSettingsDialog();
-      },
-      child: Obx(
-        () => Padding(
+      onLeftKey: () => _step(forward: false),
+      onRightKey: () => _step(forward: true),
+      onTap: showSettingsDialog,
+      child: Obx(() {
+        final focused = foucsNode.isFoucsed.value;
+        final style =
+            focused ? AppStyle.textStyleBlack : AppStyle.textStyleWhite;
+        final showArrows = focused && items.isNotEmpty;
+        return Padding(
           padding: AppStyle.edgeInsetsA24,
           child: Row(
             children: [
-              Text(
-                title,
-                style: foucsNode.isFoucsed.value
-                    ? AppStyle.textStyleBlack
-                    : AppStyle.textStyleWhite,
-              ),
+              Text(title, style: style),
               const Spacer(),
-              if (foucsNode.isFoucsed.value && items.isNotEmpty)
-                Icon(
-                  Icons.chevron_left,
-                  size: 40.w,
-                  color:
-                      foucsNode.isFoucsed.value ? Colors.black : Colors.white,
-                ),
+              if (showArrows)
+                Icon(Icons.chevron_left, size: 40.w, color: Colors.black),
               AppStyle.hGap12,
               ConstrainedBox(
                 constraints: BoxConstraints(minWidth: 120.w),
                 child: Text(
                   items[value] ?? '',
-                  style: foucsNode.isFoucsed.value
-                      ? AppStyle.textStyleBlack
-                      : AppStyle.textStyleWhite,
-                  textAlign: foucsNode.isFoucsed.value
-                      ? TextAlign.center
-                      : TextAlign.right,
+                  style: style,
+                  textAlign: focused ? TextAlign.center : TextAlign.right,
                 ),
               ),
               AppStyle.hGap12,
-              if (foucsNode.isFoucsed.value && items.isNotEmpty)
-                Icon(
-                  Icons.chevron_right,
-                  size: 40.w,
-                  color:
-                      foucsNode.isFoucsed.value ? Colors.black : Colors.white,
-                ),
+              if (showArrows)
+                Icon(Icons.chevron_right, size: 40.w, color: Colors.black),
             ],
           ),
-        ),
-      ),
+        );
+      }),
     );
   }
 

@@ -13,6 +13,13 @@ class DanmakuDedupSettings extends StatefulWidget {
 }
 
 class _DanmakuDedupSettingsState extends State<DanmakuDedupSettings> {
+  static final _windowChoices = {
+    for (var seconds = 1;
+        seconds <= AppSettingsController.danmuDedupMaxSeconds;
+        seconds++)
+      seconds: '$seconds 秒',
+  };
+
   final _toggleFocus = AppFocusNode();
   final _windowFocus = AppFocusNode();
 
@@ -32,17 +39,15 @@ class _DanmakuDedupSettingsState extends State<DanmakuDedupSettings> {
           ),
           if (enabled) ...[
             AppStyle.vGap24,
-            SettingsItemWidget(
-              foucsNode: _windowFocus,
-              title: '合并时间',
-              items: {
-                for (var seconds = 1;
-                    seconds <= AppSettingsController.danmuDedupMaxSeconds;
-                    seconds++)
-                  seconds: '$seconds 秒',
-              },
-              value: settings.danmuDedupSeconds.value,
-              onChanged: (value) => settings.setDanmuDedupSeconds(value as int),
+            Obx(
+              () => SettingsItemWidget(
+                foucsNode: _windowFocus,
+                title: '合并时间',
+                items: _windowChoices,
+                value: settings.danmuDedupSeconds.value,
+                onChanged: (value) =>
+                    settings.setDanmuDedupSeconds(value as int),
+              ),
             ),
           ],
         ],

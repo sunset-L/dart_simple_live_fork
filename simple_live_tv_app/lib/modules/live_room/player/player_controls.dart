@@ -332,21 +332,97 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
 // }
 
 void showPlayerSettings(LiveRoomController controller) {
-  // 移除焦点
+  if (controller.isClosed || controller.showSettingState.value) return;
+  controller.showSettingState.value = true;
   controller.focusNode.unfocus();
-
-  var followFocusNode = AppFocusNode()..isFoucsed.value = true;
-  var qualityFoucsNode = AppFocusNode();
-  var lineFoucsNode = AppFocusNode();
-  var scaleFoucsNode = AppFocusNode();
-  var danmakuFoucsNode = AppFocusNode();
-  var danmakuSizeFoucsNode = AppFocusNode();
-  var danmakuSpeedFoucsNode = AppFocusNode();
-  var danmakuAreaFoucsNode = AppFocusNode();
-  var danmakuOpacityFoucsNode = AppFocusNode();
   Utils.showSystemRightDialog(
     width: 800.w,
-    child: Column(
+    child: _PlayerSettingsPanel(controller),
+  ).whenComplete(() {
+    if (controller.isClosed) return;
+    controller.showSettingState.value = false;
+    controller.focusNode.requestFocus();
+  });
+}
+
+class _PlayerSettingsPanel extends StatefulWidget {
+  final LiveRoomController controller;
+
+  const _PlayerSettingsPanel(this.controller);
+
+  @override
+  State<_PlayerSettingsPanel> createState() => _PlayerSettingsPanelState();
+}
+
+class _PlayerSettingsPanelState extends State<_PlayerSettingsPanel> {
+  static final _sizeChoices = <double, String>{
+    24.0: "24",
+    32.0: "32",
+    40.0: "40",
+    48.0: "48",
+    56.0: "56",
+    64.0: "64",
+    72.0: "72",
+  };
+  static final _speedChoices = <double, String>{
+    18.0: "很慢",
+    14.0: "较慢",
+    12.0: "慢",
+    10.0: "正常",
+    8.0: "快",
+    6.0: "较快",
+    4.0: "很快",
+  };
+  static final _areaChoices = <double, String>{
+    0.25: "1/4",
+    0.5: "1/2",
+    0.75: "3/4",
+    1.0: "全屏"
+  };
+  static final _opacityChoices = <double, String>{
+    0.1: "10%",
+    0.2: "20%",
+    0.3: "30%",
+    0.4: "40%",
+    0.5: "50%",
+    0.6: "60%",
+    0.7: "70%",
+    0.8: "80%",
+    0.9: "90%",
+    1.0: "100%",
+  };
+
+  final _backFocus = AppFocusNode();
+  final _followFocus = AppFocusNode();
+  final _qualityFocus = AppFocusNode();
+  final _lineFocus = AppFocusNode();
+  final _scaleFocus = AppFocusNode();
+  final _danmakuFocus = AppFocusNode();
+  final _sizeFocus = AppFocusNode();
+  final _speedFocus = AppFocusNode();
+  final _areaFocus = AppFocusNode();
+  final _opacityFocus = AppFocusNode();
+
+  @override
+  void dispose() {
+    _backFocus.dispose();
+    _followFocus.dispose();
+    _qualityFocus.dispose();
+    _lineFocus.dispose();
+    _scaleFocus.dispose();
+    _danmakuFocus.dispose();
+    _sizeFocus.dispose();
+    _speedFocus.dispose();
+    _areaFocus.dispose();
+    _opacityFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final settings = AppSettingsController.instance;
+    return Column(
       children: [
         AppStyle.vGap24,
         Row(
@@ -354,13 +430,10 @@ void showPlayerSettings(LiveRoomController controller) {
           children: [
             AppStyle.hGap48,
             HighlightButton(
-              focusNode: AppFocusNode(),
+              focusNode: _backFocus,
               iconData: Icons.arrow_back,
               text: "返回",
-              onTap: () {
-                //Utils.hideRightDialog();
-                Get.back();
-              },
+              onTap: () => Get.back(),
             ),
             AppStyle.hGap32,
             Text(
@@ -380,8 +453,8 @@ void showPlayerSettings(LiveRoomController controller) {
             children: [
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: followFocusNode,
-                  autofocus: followFocusNode.isFoucsed.value,
+                  foucsNode: _followFocus,
+                  autofocus: true,
                   title: "关注用户",
                   items: const {false: "否", true: "是"},
                   value: controller.followed.value,
@@ -412,12 +485,11 @@ void showPlayerSettings(LiveRoomController controller) {
               Obx(
                 () => SettingsItemWidget(
                   title: "清晰度",
-                  foucsNode: qualityFoucsNode,
-                  autofocus: qualityFoucsNode.isFoucsed.value,
-                  items: controller.qualites
-                      .asMap()
-                      .map((i, e) => MapEntry(i, e.quality))
-                      .cast<int, String>(),
+                  foucsNode: _qualityFocus,
+                  items: {
+                    for (var i = 0; i < controller.qualites.length; i++)
+                      i: controller.qualites[i].quality,
+                  },
                   value: controller.currentQuality,
                   onChanged: (e) {
                     Get.back();
@@ -432,13 +504,14 @@ void showPlayerSettings(LiveRoomController controller) {
               Obx(
                 () => SettingsItemWidget(
                   title: "线路",
-                  foucsNode: lineFoucsNode,
-                  autofocus: lineFoucsNode.isFoucsed.value,
-                  items: controller.playUrls
-                      .asMap()
-                      .map((i, e) => MapEntry(i, "线路${i + 1}"))
-                      .cast<int, String>(),
-                  value: controller.currentLineIndex,
+                  foucsNode: _lineFocus,
+                  items: {
+                    for (var i = 0; i < controller.playUrls.length; i++)
+                      i: "线路${i + 1}",
+                  },
+                  value: controller.currentLineInfo.value.isEmpty
+                      ? -1
+                      : controller.currentLineIndex,
                   onChanged: (e) {
                     Get.back();
                     controller.changePlayLine(e);
@@ -458,13 +531,12 @@ void showPlayerSettings(LiveRoomController controller) {
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: scaleFoucsNode,
-                  autofocus: scaleFoucsNode.isFoucsed.value,
+                  foucsNode: _scaleFocus,
                   title: "画面比例",
                   items: const {0: "适应", 1: "拉伸", 2: "铺满", 3: "16:9", 4: "4:3"},
-                  value: AppSettingsController.instance.scaleMode.value,
+                  value: settings.scaleMode.value,
                   onChanged: (e) {
-                    AppSettingsController.instance.setScaleMode(e);
+                    settings.setScaleMode(e);
                     controller.updateScaleMode();
                   },
                 ),
@@ -482,8 +554,7 @@ void showPlayerSettings(LiveRoomController controller) {
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: danmakuFoucsNode,
-                  autofocus: danmakuFoucsNode.isFoucsed.value,
+                  foucsNode: _danmakuFocus,
                   title: "弹幕开关",
                   items: const {0: "关", 1: "开"},
                   value: controller.showDanmakuState.value ? 1 : 0,
@@ -497,92 +568,50 @@ void showPlayerSettings(LiveRoomController controller) {
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: danmakuSizeFoucsNode,
-                  autofocus: danmakuSizeFoucsNode.isFoucsed.value,
+                  foucsNode: _sizeFocus,
                   title: "弹幕大小",
-                  items: {
-                    24.0: "24",
-                    32.0: "32",
-                    40.0: "40",
-                    48.0: "48",
-                    56.0: "56",
-                    64.0: "64",
-                    72.0: "72",
-                  },
-                  value: AppSettingsController.instance.danmuSize.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setDanmuSize(e);
-                  },
+                  items: _sizeChoices,
+                  value: settings.danmuSize.value,
+                  onChanged: (e) => settings.setDanmuSize(e),
                 ),
               ),
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: danmakuSpeedFoucsNode,
-                  autofocus: danmakuSpeedFoucsNode.isFoucsed.value,
+                  foucsNode: _speedFocus,
                   title: "弹幕速度",
-                  items: {
-                    18.0: "很慢",
-                    14.0: "较慢",
-                    12.0: "慢",
-                    10.0: "正常",
-                    8.0: "快",
-                    6.0: "较快",
-                    4.0: "很快",
-                  },
-                  value: AppSettingsController.instance.danmuSpeed.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setDanmuSpeed(e);
-                  },
+                  items: _speedChoices,
+                  value: settings.danmuSpeed.value,
+                  onChanged: (e) => settings.setDanmuSpeed(e),
                 ),
               ),
 
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: danmakuAreaFoucsNode,
-                  autofocus: danmakuAreaFoucsNode.isFoucsed.value,
+                  foucsNode: _areaFocus,
                   title: "显示区域",
-                  items: {0.25: "1/4", 0.5: "1/2", 0.75: "3/4", 1.0: "全屏"},
-                  value: AppSettingsController.instance.danmuArea.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setDanmuArea(e);
-                  },
+                  items: _areaChoices,
+                  value: settings.danmuArea.value,
+                  onChanged: (e) => settings.setDanmuArea(e),
                 ),
               ),
               AppStyle.vGap24,
               Obx(
                 () => SettingsItemWidget(
-                  foucsNode: danmakuOpacityFoucsNode,
-                  autofocus: danmakuOpacityFoucsNode.isFoucsed.value,
+                  foucsNode: _opacityFocus,
                   title: "不透明度",
-                  items: {
-                    0.1: "10%",
-                    0.2: "20%",
-                    0.3: "30%",
-                    0.4: "40%",
-                    0.5: "50%",
-                    0.6: "60%",
-                    0.7: "70%",
-                    0.8: "80%",
-                    0.9: "90%",
-                    1.0: "100%",
-                  },
-                  value: AppSettingsController.instance.danmuOpacity.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setDanmuOpacity(e);
-                  },
+                  items: _opacityChoices,
+                  value: settings.danmuOpacity.value,
+                  onChanged: (e) => settings.setDanmuOpacity(e),
                 ),
               ),
             ],
           ),
         ),
       ],
-    ),
-  ).then((value) {
-    // 还原焦点
-    controller.focusNode.requestFocus();
-  });
+    );
+  }
 }
 
 void showFollowUser(LiveRoomController controller) {

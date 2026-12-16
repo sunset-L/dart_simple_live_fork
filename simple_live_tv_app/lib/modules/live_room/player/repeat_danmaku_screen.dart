@@ -30,6 +30,9 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   final _clock = Stopwatch()..start();
   final _frame = ValueNotifier(0);
   late final _painter = _DanmakuPainter(this);
+  final _textCache = _DanmakuTextCache();
+  final _layerPaint = Paint();
+  int _alpha = 255;
   final _messages = <_ScrollingDanmaku>[];
   final _groups = <String, _ScrollingDanmaku>{};
   List<_ScrollingDanmaku?> _trackTails = [];
@@ -47,6 +50,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   void initState() {
     super.initState();
     _option = widget.option;
+    _setOpacity(_option.opacity);
     _ticker = createTicker((_) {
       _frameTime = _clock.elapsedMilliseconds;
       _advanceFrame(_frameTime);
@@ -113,9 +117,9 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       final right = tail == null ? 0.0 : tail.positionAt(now) + tail.width;
       if (right > screenWidth) continue;
       if (body == null) {
-        body = _DanmakuText(content.text, content.color, _option);
+        body = _textCache.acquire(content.text, content.color, _option);
         if (body.width <= 0) {
-          body.dispose();
+          body.release();
           return;
         }
         width = body.width + _countGap + _countReserve;
@@ -142,7 +146,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       if (!_ticker.isActive) _ticker.start();
       return;
     }
-    body?.dispose();
+    body?.release();
   }
 
   double _speedFor(double width, int seconds) =>
@@ -173,7 +177,10 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   }
 
   void _clear({bool repaint = true}) {
-    if (!mounted || _messages.isEmpty) return;
+    if (!mounted) return;
+    // 即使最后一条弹幕已离场，切房、暂停或更改排版也要释放缓存。
+    _textCache.clear();
+    if (_messages.isEmpty) return;
     _ticker.stop();
     for (final message in _messages) {
       message.dispose();
@@ -182,6 +189,11 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     _groups.clear();
     _trackTails.fillRange(0, _trackTails.length, null);
     if (repaint) _frame.value++;
+  }
+
+  void _setOpacity(double opacity) {
+    _alpha = (opacity.clamp(0.0, 1.0) * 255).round();
+    _layerPaint.color = Colors.white.withAlpha(_alpha);
   }
 
   void _updateOption(DanmakuOption option, {bool modeChanged = false}) {
@@ -200,6 +212,10 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
         message.changeSpeed(now, _speedFor(message.width, option.duration));
       }
     }
+    if (option.opacity != _option.opacity) {
+      _setOpacity(option.opacity);
+      if (_messages.isNotEmpty) _frame.value++;
+    }
     _option = option;
     _controller.option = option;
     if (layoutChanged) _measureTracks();
@@ -211,7 +227,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       _lineHeight = probe.fill.height * _ScrollingDanmaku.peakScale;
       _countGap = _option.fontSize * 0.18;
       _countReserve = probe.width * _ScrollingDanmaku.peakScale;
-      probe.dispose();
+      probe.release();
     } else {
       // 普通模式沿用原来按“弹幕”两字测量的行高。
       final probe = TextPainter(
@@ -229,6 +245,37 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   }
 
   void _paint(Canvas canvas, Size size) {
+    if (_messages.isEmpty || _alpha == 0) return;
+    if (_alpha == 255) {
+      _paintMessages(canvas, size);
+      return;
+    }
+    // 正文、黑色描边与计数一起应用透明度，避免相交处叠加变暗。
+    // 合成区域上下各多留一行，容纳字体外伸和计数放大动画。
+    var first = 0;
+    var last = _trackTails.length - 1;
+    while (first < last && _trackTails[first] == null) {
+      first++;
+    }
+    while (last > first && _trackTails[last] == null) {
+      last--;
+    }
+    final bounds = Rect.fromLTRB(
+      0,
+      math.max(0.0, (first - 1) * _lineHeight),
+      size.width,
+      math.min(size.height, (last + 2) * _lineHeight),
+    );
+    // saveLayer 的 bounds 只是提示，先裁切以限制离屏缓冲区的范围。
+    canvas.save();
+    canvas.clipRect(bounds, doAntiAlias: false);
+    canvas.saveLayer(bounds, _layerPaint);
+    _paintMessages(canvas, size);
+    canvas.restore();
+    canvas.restore();
+  }
+
+  void _paintMessages(Canvas canvas, Size size) {
     final now = _frameTime;
     for (final message in _messages) {
       final x = message.x;
@@ -241,7 +288,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       if (message.count == 1) continue;
       final countX = x + message.body.width + _countGap;
       if (countX >= size.width || countX + _countReserve <= 0) continue;
-      final badge = message.countText(_option);
+      final badge = message.countText(_option, _textCache);
       final fitting = math.min(
         1.0,
         _countReserve / (badge.width * _ScrollingDanmaku.peakScale),
@@ -270,13 +317,10 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       }
       return ClipRect(
         child: IgnorePointer(
-          child: Opacity(
-            opacity: _option.opacity,
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: _painter,
-                child: const SizedBox.expand(),
-              ),
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: _painter,
+              child: const SizedBox.expand(),
             ),
           ),
         ),
@@ -349,10 +393,10 @@ class _ScrollingDanmaku {
     speed = newSpeed;
   }
 
-  _DanmakuText countText(DanmakuOption option) {
+  _DanmakuText countText(DanmakuOption option, _DanmakuTextCache cache) {
     if (_measuredCount != count) {
-      _badge?.dispose();
-      _badge = _DanmakuText('×$count', content.color, option);
+      _badge?.release();
+      _badge = cache.acquire('×$count', content.color, option);
       _measuredCount = count;
     }
     return _badge!;
@@ -377,8 +421,33 @@ class _ScrollingDanmaku {
   }
 
   void dispose() {
-    body.dispose();
-    _badge?.dispose();
+    body.release();
+    _badge?.release();
+  }
+}
+
+// 每个弹幕层独立缓存。字号、字重或描边变化时由 _clear 清空。
+class _DanmakuTextCache {
+  static const _capacity = 48;
+  static const _maxLength = 64;
+  final _entries = <(String, Color), _DanmakuText>{};
+
+  _DanmakuText acquire(String text, Color color, DanmakuOption option) {
+    if (text.length > _maxLength) return _DanmakuText(text, color, option);
+    final key = (text, color);
+    final layout = _entries.remove(key) ?? _DanmakuText(text, color, option);
+    _entries[key] = layout;
+    if (_entries.length > _capacity) {
+      _entries.remove(_entries.keys.first)!.release();
+    }
+    return layout.retain();
+  }
+
+  void clear() {
+    for (final layout in _entries.values) {
+      layout.release();
+    }
+    _entries.clear();
   }
 }
 
@@ -394,6 +463,8 @@ class _DanmakuText {
   final String _text;
   final DanmakuOption _option;
   TextPainter? _outline;
+  // 缓存和每个使用者各持一份引用，淘汰缓存时在场弹幕仍可绘制。
+  int _references = 1;
 
   _DanmakuText(this._text, Color color, this._option)
       : fill = _makePainter(_text, _option, TextStyle(color: color));
@@ -428,7 +499,15 @@ class _DanmakuText {
     fill.paint(canvas, offset);
   }
 
-  void dispose() {
+  _DanmakuText retain() {
+    assert(_references > 0);
+    _references++;
+    return this;
+  }
+
+  void release() {
+    assert(_references > 0);
+    if (--_references != 0) return;
     fill.dispose();
     _outline?.dispose();
   }
