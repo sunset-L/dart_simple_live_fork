@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:collection/collection.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/services/danmaku_sender.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -157,11 +157,10 @@ mixin PlayerStateMixin on PlayerMixin {
 }
 
 mixin PlayerDanmakuMixin on PlayerStateMixin {
-  static const _danmakuBatchInterval = Duration(milliseconds: 40);
-  static const _danmakuBatchSize = 20;
-
-  final _pendingDanmaku = Queue<List<FloatingDanmakuItem>>();
-  Timer? _danmakuBatchTimer;
+  late final _danmakuSender = DanmakuSender(
+    nativePlayer.addFullscreenDanmaku,
+    () => fullScreenState.value && showDanmakuState.value,
+  );
 
   void addDanmaku(List<FloatingDanmakuItem> items) {
     for (final item in items) {
@@ -174,36 +173,10 @@ mixin PlayerDanmakuMixin on PlayerStateMixin {
       clearDanmakuBatch();
       return;
     }
-    // 按发送批次分组，积压时取走队首无需搬移剩余弹幕。
-    if (_pendingDanmaku.isEmpty ||
-        _pendingDanmaku.last.length >= _danmakuBatchSize) {
-      _pendingDanmaku.addLast(<FloatingDanmakuItem>[]);
-    }
-    _pendingDanmaku.last.add(item);
-    _danmakuBatchTimer ??= Timer(_danmakuBatchInterval, _flushDanmakuBatch);
+    _danmakuSender.add(item);
   }
 
-  void _flushDanmakuBatch() {
-    if (!fullScreenState.value || !showDanmakuState.value) {
-      clearDanmakuBatch();
-      return;
-    }
-    _danmakuBatchTimer = null;
-    if (_pendingDanmaku.isEmpty) return;
-    final batch = _pendingDanmaku.removeFirst();
-    unawaited(nativePlayer.addFullscreenDanmaku(batch).catchError((e) {
-      Log.logPrint(e);
-    }));
-    if (_pendingDanmaku.isNotEmpty) {
-      _danmakuBatchTimer = Timer(_danmakuBatchInterval, _flushDanmakuBatch);
-    }
-  }
-
-  void clearDanmakuBatch() {
-    _danmakuBatchTimer?.cancel();
-    _danmakuBatchTimer = null;
-    _pendingDanmaku.clear();
-  }
+  void clearDanmakuBatch() => _danmakuSender.clear();
 }
 
 mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {

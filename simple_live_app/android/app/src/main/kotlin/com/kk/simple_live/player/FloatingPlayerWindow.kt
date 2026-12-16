@@ -2303,10 +2303,10 @@ class FloatingPlayerWindow(
     }
 
     /** 批量弹幕共用一次轨道更新绘制请求。 */
-    fun addDanmaku(items: List<DanmakuOverlayItem>) {
+    fun addDanmaku(items: List<*>, siteId: String) {
         val view = danmakuView ?: return
         if (view.visibility != View.VISIBLE) return
-        view.addDanmaku(items)
+        view.addDanmaku(items, siteId)
     }
 
     /** 清空当前所有弹幕（切换房间、拖出边缘前等场景） */

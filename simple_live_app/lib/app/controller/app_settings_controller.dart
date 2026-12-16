@@ -171,6 +171,7 @@ class AppSettingsController extends GetxController {
 
     // ignore: invalid_use_of_protected_member
     shieldList.value = LocalStorageService.instance.shieldBox.values.toSet();
+    _shieldRevision++;
 
     scaleMode.value = LocalStorageService.instance.getValue(
       LocalStorageService.kPlayerScaleMode,
@@ -650,18 +651,22 @@ class AppSettingsController extends GetxController {
   }
 
   RxSet<String> shieldList = <String>{}.obs;
+  int _shieldRevision = 0;
+  int get shieldRevision => _shieldRevision;
+
   void addShieldList(String e) {
-    shieldList.add(e);
+    if (shieldList.add(e)) _shieldRevision++;
     LocalStorageService.instance.shieldBox.put(e, e);
   }
 
   void removeShieldList(String e) {
-    shieldList.remove(e);
+    if (shieldList.remove(e)) _shieldRevision++;
     LocalStorageService.instance.shieldBox.delete(e);
   }
 
   Future clearShieldList() async {
     shieldList.clear();
+    _shieldRevision++;
     await LocalStorageService.instance.shieldBox.clear();
   }
 

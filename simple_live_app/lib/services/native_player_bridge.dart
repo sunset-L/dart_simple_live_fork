@@ -268,6 +268,34 @@ class FloatingDanmakuItem {
 
   /// 表情名称按来源平台解析，避免同名表情跨平台替换。
   final String siteId;
+
+  // 同一批通常来自一个平台。按连续相同内容编码，关闭合并时原生按次数展开。
+  static List<Object> encodeBatch(List<FloatingDanmakuItem> items) {
+    if (items.isEmpty) return const [];
+    final site = items.first.siteId;
+    final result = <Object>[site];
+    for (var i = 0; i < items.length;) {
+      final item = items[i];
+      if (item.siteId != site) {
+        return items
+            .map((e) => {'text': e.text, 'color': e.color, 'siteId': e.siteId})
+            .toList(growable: false);
+      }
+      var end = i + 1;
+      while (end < items.length &&
+          items[end].color == item.color &&
+          items[end].text == item.text &&
+          items[end].siteId == site) {
+        end++;
+      }
+      result
+        ..add(item.text)
+        ..add(item.color)
+        ..add(end - i);
+      i = end;
+    }
+    return result;
+  }
 }
 
 /// 设备媒体音量的真实档位，不是播放器内部增益。
@@ -413,11 +441,7 @@ class NativePlayerBridge {
 
   Future<void> addFullscreenDanmaku(List<FloatingDanmakuItem> items) =>
       _activity.invokeMethod<void>(
-          'addPlayerFullscreenDanmaku',
-          items
-              .map(
-                  (e) => {'text': e.text, 'color': e.color, 'siteId': e.siteId})
-              .toList());
+          'addPlayerFullscreenDanmaku', FloatingDanmakuItem.encodeBatch(items));
 
   static final NativePlayerBridge instance = NativePlayerBridge._();
 
@@ -872,9 +896,7 @@ class NativePlayerBridge {
     }
     try {
       await _method.invokeMethod("addFloatingDanmaku", {
-        "items": items
-            .map((e) => {"text": e.text, "color": e.color, "siteId": e.siteId})
-            .toList(growable: false),
+        "items": FloatingDanmakuItem.encodeBatch(items),
       });
     } catch (_) {}
   }

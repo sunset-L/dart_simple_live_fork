@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/services/danmaku_keyword_matcher.dart';
@@ -22,22 +23,14 @@ class DanmakuShielder {
   /// 仅按用户自定义关键词或正则过滤；不再内置福袋屏蔽规则。
   static bool shouldBlock(LiveMessage msg) {
     final settings = AppSettingsController.instance;
-    if (_matchesUserKeywords(msg.message, settings.shieldList)) {
-      return true;
+    final rules = settings.shieldList;
+    if (rules.isEmpty) return false;
+    final keyword = _keywordMatcher.firstMatch(msg.message, rules,
+        revision: settings.shieldRevision);
+    if (keyword == null) return false;
+    if (!kReleaseMode || settings.logEnable.value) {
+      Log.d("关键词：$keyword\n已屏蔽消息内容：${msg.message}");
     }
-    return false;
-  }
-
-  /// 是否命中用户自定义的关键词 / 正则
-  ///
-  /// 关键词用 `/xxx/` 包裹时按正则处理，其余按纯文本包含匹配。
-  /// 正则写错只跳过这一条规则，绝不能因此把所有弹幕都丢掉。
-  static bool _matchesUserKeywords(String message, Set<String> shieldList) {
-    final keyword = _keywordMatcher.firstMatch(message, shieldList);
-    if (keyword != null) {
-      Log.d("关键词：$keyword\n已屏蔽消息内容：$message");
-      return true;
-    }
-    return false;
+    return true;
   }
 }

@@ -107,6 +107,7 @@ internal object PlatformEmotes {
     ) {
         private var bounds: RectF? = null
         private var textScale = 0f
+        val ready: Boolean get() = image.bitmap != null
 
         fun draw(canvas: Canvas, text: Paint, paint: Paint, baseline: Float = 0f) {
             val bitmap = image.bitmap
@@ -166,6 +167,12 @@ internal object PlatformEmotes {
     private class Run(val part: Part, val x: Float, val icon: Icon?)
 
     class Layout private constructor(val width: Float, private val runs: List<Run>) {
+        // 占位文字不能写入持久的绘制指令，否则解码完成后仍会显示原文。
+        fun readyToRecord(): Boolean {
+            for (i in runs.indices) if (runs[i].icon?.ready == false) return false
+            return true
+        }
+
         fun draw(canvas: Canvas, x: Float, baseline: Float, fill: Paint,
             stroke: Paint, imagePaint: Paint) {
             val saved = canvas.save()

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RenderNode
 import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
@@ -12,12 +13,6 @@ import android.view.View
 import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
-
-data class DanmakuOverlayItem(
-    val text: String,
-    val color: Int,
-    val siteId: String,
-)
 
 /**
  * 播放器全屏与悬浮小窗的滚动弹幕渲染层。
@@ -66,6 +61,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         // 纯文字直接以原文为键，图文仍按资源路径合并别名。
         val mergeKey: Any get() = parts ?: text
         var layout: PlatformEmotes.Layout? = null
+        var drawing: BodyDrawing? = null
         var textWidth = 0f
         var bodyWidth = -1f
 
@@ -102,6 +98,14 @@ class DanmakuOverlayView(context: Context) : View(context) {
             pulseStart = now
             pulsePending = false
         }
+    }
+
+    // 将 API 29 的类型隔离在此类中。只记录静态正文，合并计数独立绘制。
+    @android.annotation.TargetApi(29)
+    private class BodyDrawing {
+        val node = RenderNode("Danmaku").apply { setClipToBounds(false) }
+        var alpha = -1
+        fun release() = node.discardDisplayList()
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -158,6 +162,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             if (running.size > field) {
                 while (running.size > field) {
                     val removed = running.removeAt(running.size - 1)
+                    removed.drawing?.release()
                     forgetMerge(removed)
                     if (removed.track in trackTails.indices &&
                         trackTails[removed.track] === removed
@@ -237,6 +242,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             dedupWindowMs = nextWindowMs
         }
         countReserveWidth = if (dedupWindowMs > 0L) measureCount("×9999") else 0f
+        resizeTracks()
         invalidate()
     }
 
@@ -263,32 +269,40 @@ class DanmakuOverlayView(context: Context) : View(context) {
      * @param siteId 消息来源平台，用于选择独立的表情词表
      */
     fun addDanmaku(text: String, color: Int, siteId: String = "") {
-        val parts = if (dedupWindowMs > 0L) PlatformEmotes.parse(context, siteId, text) else null
-        if (enqueueDanmaku(text, color, siteId, parts)) invalidate()
+        if (enqueueDanmaku(text, color, siteId, 1, SystemClock.uptimeMillis())) invalidate()
     }
 
-    /** 批量接收同一通道帧内的弹幕，并合并为一次重绘请求。 */
-    fun addDanmaku(items: List<DanmakuOverlayItem>) {
-        var changed = false
+    /** 紧凑批次为 [平台, 文本, 颜色, 连续次数, ...]，保留旧版逐条 Map 的入口。 */
+    fun addDanmaku(items: List<*>, fallbackSite: String) {
         if (width == 0 || (dedupWindowMs == 0L && running.size >= maxConcurrent)) return
-        // 只在当前批次复用连续重复的图文解析，合并时间和计数仍逐条判断。
-        var previous: DanmakuOverlayItem? = null
-        var parts: List<PlatformEmotes.Part>? = null
-        for (item in items) {
-            if (dedupWindowMs > 0L &&
-                (previous == null || previous.text != item.text || previous.siteId != item.siteId)
-            ) {
-                parts = PlatformEmotes.parse(context, item.siteId, item.text)
-                previous = item
+        val now = SystemClock.uptimeMillis()
+        var changed = false
+        val siteId = items.firstOrNull() as? String
+        if (siteId != null) {
+            var i = 1
+            while (i + 2 < items.size) {
+                val text = items[i] as? String
+                val color = (items[i + 1] as? Number)?.toInt() ?: Color.WHITE
+                val copies = (items[i + 2] as? Number)?.toInt() ?: 1
+                if (text != null && copies > 0) {
+                    changed = enqueueDanmaku(text, color, siteId, copies, now) || changed
+                }
+                i += 3
             }
-            changed = enqueueDanmaku(item.text, item.color, item.siteId, parts) || changed
+        } else {
+            for (entry in items) {
+                val item = entry as? Map<*, *> ?: continue
+                val text = item["text"] as? String ?: continue
+                val color = (item["color"] as? Number)?.toInt() ?: Color.WHITE
+                val site = item["siteId"] as? String ?: fallbackSite
+                changed = enqueueDanmaku(text, color, site, 1, now) || changed
+            }
         }
         if (changed) invalidate()
     }
 
     private fun enqueueDanmaku(
-        text: String, color: Int, siteId: String,
-        parts: List<PlatformEmotes.Part>?,
+        text: String, color: Int, siteId: String, copies: Int, now: Long,
     ): Boolean {
         // 窗口还没测量出宽高时入队会让轨道计算全错，直接丢掉
         if (text.isEmpty() || width == 0) {
@@ -296,12 +310,12 @@ class DanmakuOverlayView(context: Context) : View(context) {
         }
         val canMerge = dedupWindowMs > 0L
         if (!canMerge && running.size >= maxConcurrent) return false
-        val now = if (canMerge) SystemClock.uptimeMillis() else 0L
+        val parts = if (canMerge) PlatformEmotes.parse(context, siteId, text) else null
         if (canMerge) {
             val existing = mergeable[parts ?: text]
             if (existing != null) {
                 if (now - existing.receivedAt < dedupWindowMs) {
-                    existing.count++
+                    existing.count += copies
                     existing.pulsePending = true
                     return true
                 }
@@ -310,14 +324,20 @@ class DanmakuOverlayView(context: Context) : View(context) {
         }
         if (running.size >= maxConcurrent) return false
         val limit = pendingLimit()
-        while (pending.size >= limit) {
+        // 关闭合并时保留每条弹幕，连续数量超过排队容量时仅构造最终能留在队列里的部分。
+        val additions = if (canMerge) 1 else minOf(copies, limit)
+        while (pending.size + additions > limit) {
             forgetMerge(pending.removeFirst())
         }
-        val item = Item(color, text, if (canMerge) null else siteId, parts, now)
-        pending.addLast(item)
-        if (canMerge) {
-            item.canMerge = true
-            mergeable[item.mergeKey] = item
+        repeat(additions) {
+            val item = Item(color, text, if (canMerge) null else siteId, parts, now)
+            pending.addLast(item)
+            if (canMerge) {
+                item.count = copies.toLong()
+                item.pulsePending = copies > 1
+                item.canMerge = true
+                mergeable[item.mergeKey] = item
+            }
         }
         return true
     }
@@ -349,6 +369,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
     /** 清空所有弹幕：切换房间、关闭弹幕、窗口尺寸变化时调用 */
     fun clearAll() {
         clearMergeable()
+        for (item in running) item.drawing?.release()
         running.clear()
         pending.clear()
         for (i in trackTails.indices) {
@@ -365,7 +386,10 @@ class DanmakuOverlayView(context: Context) : View(context) {
             item.bodyWidth = -1f
             item.countWidth = item.countLabel?.let(::measureCount) ?: 0f
         }
-        for (item in running) forgetMerge(item)
+        for (item in running) {
+            item.drawing?.release()
+            forgetMerge(item)
+        }
         running.clear()
         for (i in trackTails.indices) {
             trackTails[i] = null
@@ -397,7 +421,11 @@ class DanmakuOverlayView(context: Context) : View(context) {
         return content * area
     }
 
-    private fun trackCount(): Int = max(1, (usableHeight() / lineHeight()).toInt())
+    private fun resizeTracks() {
+        val count = max(1, (usableHeight() / lineHeight()).toInt())
+        while (trackTails.size < count) trackTails.add(null)
+        while (trackTails.size > count) trackTails.removeAt(trackTails.lastIndex)
+    }
 
     /**
      * 给一条弹幕分配轨道。
@@ -410,25 +438,18 @@ class DanmakuOverlayView(context: Context) : View(context) {
      *   这里刻意不再「复用最后一轨」：那是重叠的直接来源，
      *   而小窗现在有独立的弹幕量上限，宁可少显示也不要两行字压在一起。
      */
-    private fun assignTrack(itemWidth: Float): Int {
-        val count = trackCount()
-        while (trackTails.size < count) {
-            trackTails.add(null)
-        }
-        while (trackTails.size > count) {
-            trackTails.removeAt(trackTails.size - 1)
-        }
-        for (i in 0 until count) {
+    private fun assignTrack(next: Item): Int {
+        for (i in trackTails.indices) {
             val tail = trackTails[i]
-            if (tail == null) {
-                return i
+            if (tail != null) {
+                // 尾部尚未进入屏幕，或没有留足计数动画空间时，无需测量队首。
+                val right = tail.x + tail.width
+                if (right >= width || (tail.canMerge &&
+                        right + (countReserveWidth - tail.countWidth).coerceAtLeast(0f) >= width)) continue
             }
-            // 前一条的右边缘距屏幕右边还有一条弹幕以上的余量
-            val tailRight = tail.x + tail.width
-            val countGrowth = if (tail.canMerge) (countReserveWidth - tail.countWidth).coerceAtLeast(0f) else 0f
-            if (tailRight + max(itemWidth, countGrowth) < width) {
-                return i
-            }
+            if (next.bodyWidth < 0f) measureBody(next)
+            updateCountLayout(next)
+            if (tail == null || tail.x + tail.width + next.width < width) return i
         }
         // 全忙：交由调用方排队
         return -1
@@ -438,6 +459,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        resizeTracks()
         // 双指缩放会**每一帧**都改窗口尺寸。若每帧都 clearAll()，
         // 整个缩放过程弹幕层始终是空的，还白做一遍列表清空与重绘请求。
         // 只有大幅跳变（「横向占满」这类模式切换，尺寸变化超过 30%）
@@ -473,6 +495,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             item.x -= speed * dt
             if (item.canMerge && now - item.receivedAt >= dedupWindowMs) forgetMerge(item)
             if (item.x + item.width < 0) {
+                item.drawing?.release()
                 forgetMerge(item)
                 if (item.track in trackTails.indices &&
                     trackTails[item.track] === item
@@ -491,9 +514,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         //    任一不满足就留在队列里等下一帧——不叠轨，这是不重叠的关键
         while (pending.isNotEmpty() && running.size < maxConcurrent) {
             val next = pending.peekFirst()!!
-            if (next.bodyWidth < 0f) measureBody(next)
-            updateCountLayout(next)
-            val track = assignTrack(next.width)
+            val track = assignTrack(next)
             if (track < 0) {
                 break
             }
@@ -520,16 +541,18 @@ class DanmakuOverlayView(context: Context) : View(context) {
             }
             // 透明度作用在文字颜色上，而不是 View 的 alpha：
             // View 级 alpha 会触发整层重新合成，代价高得多
-            paint.color = item.color
-            paint.alpha = alpha
-            val layout = item.layout
-            if (layout == null) {
-                if (strokePaint.strokeWidth > 0f) canvas.drawText(item.text, item.x, y, strokePaint)
-                canvas.drawText(item.text, item.x, y, paint)
+            if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated &&
+                (item.drawing != null || item.layout?.readyToRecord() != false)
+            ) {
+                drawRecordedBody(canvas, item, y, alpha)
             } else {
-                layout.draw(canvas, item.x, y, paint, strokePaint, imagePaint)
+                drawBody(canvas, item, item.x, y, alpha)
             }
-            drawCount(canvas, item, y, now)
+            if (item.countLabel != null) {
+                paint.color = item.color
+                paint.alpha = alpha
+                drawCount(canvas, item, y, now)
+            }
         }
 
         // 4) 还有内容就继续请求下一帧，否则停下来（零开销）
@@ -538,6 +561,37 @@ class DanmakuOverlayView(context: Context) : View(context) {
         } else {
             lastFrameTime = 0L
         }
+    }
+
+    private fun drawBody(canvas: Canvas, item: Item, x: Float, baseline: Float, alpha: Int) {
+        paint.color = item.color
+        paint.alpha = alpha
+        val layout = item.layout
+        if (layout == null) {
+            if (strokePaint.strokeWidth > 0f) canvas.drawText(item.text, x, baseline, strokePaint)
+            canvas.drawText(item.text, x, baseline, paint)
+        } else {
+            layout.draw(canvas, x, baseline, paint, strokePaint, imagePaint)
+        }
+    }
+
+    @android.annotation.TargetApi(29)
+    private fun drawRecordedBody(canvas: Canvas, item: Item, baseline: Float, alpha: Int) {
+        val drawing = item.drawing ?: BodyDrawing().also { item.drawing = it }
+        val node = drawing.node
+        if (drawing.alpha != alpha || !node.hasDisplayList()) {
+            node.setPosition(0, 0, item.bodyWidth.toInt() + 1, lineHeight().toInt() + 1)
+            val recording = node.beginRecording()
+            try {
+                drawBody(recording, item, 0f, fontSizePx, alpha)
+            } finally {
+                node.endRecording()
+            }
+            drawing.alpha = alpha
+        }
+        node.setTranslationX(item.x)
+        node.setTranslationY(baseline - fontSizePx)
+        canvas.drawRenderNode(node)
     }
 
     private fun drawCount(canvas: Canvas, item: Item, baseline: Float, now: Long) {

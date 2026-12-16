@@ -2,24 +2,25 @@
 class DanmakuKeywordMatcher {
   final void Function(String keyword)? onInvalidRegex;
   final _patterns = <String, Pattern?>{};
+  final _ordered = <(String, Pattern)>[];
+  int? _revision;
 
   DanmakuKeywordMatcher({this.onInvalidRegex});
 
-  String? firstMatch(String message, Set<String> keywords) {
-    if (_patterns.length != keywords.length ||
-        keywords.any((keyword) => !_patterns.containsKey(keyword))) {
+  String? firstMatch(String message, Set<String> keywords, {int? revision}) {
+    // 未提供版本的调用方可以原地修改集合，仍按本次顺序匹配。
+    if (revision == null || _revision != revision) {
+      _revision = revision;
+      _ordered.clear();
       _patterns.removeWhere((keyword, _) => !keywords.contains(keyword));
       for (final keyword in keywords) {
-        _patterns.putIfAbsent(keyword, () => _compile(keyword));
+        final pattern = _patterns.putIfAbsent(keyword, () => _compile(keyword));
+        if (pattern != null) _ordered.add((keyword, pattern));
       }
     }
 
-    // 使用当前规则的顺序，编辑、删除规则后立即生效。
-    for (final keyword in keywords) {
-      final pattern = _patterns[keyword];
-      if (pattern != null && message.contains(pattern)) {
-        return keyword;
-      }
+    for (final (keyword, pattern) in _ordered) {
+      if (message.contains(pattern)) return keyword;
     }
     return null;
   }

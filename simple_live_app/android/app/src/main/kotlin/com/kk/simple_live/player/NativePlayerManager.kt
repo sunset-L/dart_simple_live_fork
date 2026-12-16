@@ -999,17 +999,7 @@ class NativePlayerManager private constructor() {
                     // 每条一次 channel 往返会明显增加主线程开销。
                     val items = args?.get("items") as? List<*>
                     if (items != null) {
-                        window.addDanmaku(items.mapNotNull { raw ->
-                            val item = raw as? Map<*, *> ?: return@mapNotNull null
-                            val text = item["text"] as? String ?: return@mapNotNull null
-                            if (text.isEmpty()) return@mapNotNull null
-                            DanmakuOverlayItem(
-                                text,
-                                (item["color"] as? Number)?.toInt()
-                                    ?: android.graphics.Color.WHITE,
-                                item["siteId"]?.toString() ?: floatingSiteId.orEmpty(),
-                            )
-                        })
+                        window.addDanmaku(items, floatingSiteId.orEmpty())
                     } else {
                         val text = args?.get("text") as? String
                         if (!text.isNullOrEmpty()) {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -85,7 +86,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 滚动控制
 
   /// 聊天信息
-  RxList<LiveMessage> messages = RxList<LiveMessage>();
+  final messages = ListQueue<LiveMessage>(200);
 
   /// 清晰度数据
   RxList<LivePlayQuality> qualites = RxList<LivePlayQuality>();
@@ -1029,7 +1030,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _rememberCurrentLine();
     _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
-    //messages.clear();
+    clearDanmakuBatch();
     superChats.clear();
     liveDanmaku.stop();
 
@@ -1062,34 +1063,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void onWSMessage(LiveMessage msg) {
     if (_backgroundPlaybackSuspended || isBackground) return;
     if (msg.type == LiveMessageType.chat) {
-      if (messages.length >= 200) {
-        messages.removeAt(0);
-      }
-
-      // 仅保留用户自定义的关键词/正则，与小窗共用一份过滤逻辑。
-      if (DanmakuShielder.shouldBlock(msg)) {
+      if (DanmakuShielder.shouldBlock(msg)) return;
+      _rememberMessage(msg);
+      if (!liveStatus.value ||
+          !fullScreenState.value ||
+          !showDanmakuState.value) {
         return;
       }
-
-      messages.add(msg);
-      _queueNativeMessage(msg);
-
-      if (!liveStatus.value || isBackground) {
-        return;
-      }
-
-      addDanmakuItem(
-        FloatingDanmakuItem(
-          siteId: site.id,
-          text: msg.message,
-          color: Color.fromARGB(
-            255,
-            msg.color.r,
-            msg.color.g,
-            msg.color.b,
-          ).toARGB32(),
-        ),
-      );
+      addDanmakuItem(FloatingDanmakuItem(
+        siteId: site.id,
+        text: msg.message,
+        color:
+            0xff000000 | (msg.color.r << 16) | (msg.color.g << 8) | msg.color.b,
+      ));
     } else if (msg.type == LiveMessageType.online) {
       online.value = msg.data;
     } else if (msg.type == LiveMessageType.superChat) {
@@ -1106,7 +1092,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       message: msg,
       color: LiveMessageColor.white,
     );
-    if (messages.length >= 200) messages.removeAt(0);
+    _rememberMessage(message);
+  }
+
+  void _rememberMessage(LiveMessage message) {
+    if (messages.length >= 200) messages.removeFirst();
     messages.add(message);
     _queueNativeMessage(message);
   }
@@ -3115,7 +3105,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     error = null;
     loadError.value = false;
 
-    // 清除全部消息
+    // 切房时同步取消尚未发送的全屏批次。
+    clearDanmakuBatch();
     liveDanmaku.stop();
     messages.clear();
     _pendingNativeMessages.clear();
@@ -3323,6 +3314,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
   }
 
   void _pausePageUpdates() {
+    clearDanmakuBatch();
     _cancelDouyinResolutionCheck();
     _douyinWebConfirmationTimer?.cancel();
     _douyinWebConfirmationTimer = null;

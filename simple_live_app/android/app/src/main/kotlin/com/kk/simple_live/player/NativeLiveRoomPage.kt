@@ -417,7 +417,10 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             "primaryColor", "tabInactiveColor", "tabDividerColor", "dialogColor", "inputColor",
             "primaryContainerColor", "onPrimaryContainerColor", "errorColor")
         data = values
-        if (themeChanged) style = NativePlayerStyle(activity, data)
+        if (themeChanged) {
+            style = NativePlayerStyle(activity, data)
+            danmakuSettings = null
+        }
         if (changedRoom) {
             if (sheet?.tag in listOf("directLinkQuality", "cast")) clearSheet()
             chat.clear(); unreadChat.clear(); positions.clear(); autoScroll = true
@@ -1055,8 +1058,27 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
+    private class DanmakuSettings(val content: ScrollView, val bind: () -> Unit)
+    private var danmakuSettings: DanmakuSettings? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        danmakuSettings = null
+    }
+
     private fun showDanmakuSettings() {
         val popup = beginSheet("弹幕设置")
+        val settings = danmakuSettings ?: createDanmakuSettings().also { danmakuSettings = it }
+        val content = settings.content
+        (content.parent as? ViewGroup)?.removeView(content)
+        settings.bind()
+        content.scrollTo(0, 0)
+        popup.panel.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun createDanmakuSettings(): DanmakuSettings {
+        val binders = mutableListOf<() -> Unit>()
+        var binding = false
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val dedupToggle = NativePlayerSwitch(activity, style).apply {
             isChecked = data["dedupEnabled"] == true
@@ -1078,7 +1100,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         box.addView(dedupTime)
         dedupToggle.setOnCheckedChangeListener { _, checked ->
             dedupTime.visibility = if (checked) VISIBLE else GONE
-            onAction("dedupEnabled", checked)
+            if (!binding) onAction("dedupEnabled", checked)
         }
         val entries = listOf(
             Triple("合并时间", "dedupWindowSeconds", 1..10),
@@ -1091,30 +1113,52 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             val target = if (key == "dedupWindowSeconds") dedupTime else box
             val percent = key == "opacity" || key == "area"
             val scale = when (key) { "strokeWidth" -> 10.0; "opacity", "area" -> 20.0; else -> 1.0 }
-            val value = (data[key] as? Number)?.toDouble() ?: when (key) {
+            val fallback = when (key) {
                 "dedupWindowSeconds" -> 3.0
                 "strokeWidth" -> 1.5
                 else -> range.first / scale
             }
-            fun displayValue(value: Double) = when {
-                key == "dedupWindowSeconds" -> "${value.toInt()} 秒"
-                key == "strokeWidth" -> String.format(java.util.Locale.ROOT, "%.1f dp", value)
-                percent -> "${(value * 100).roundToInt()}%"
-                else -> value.toInt().toString()
+            fun displayValue(step: Int) = when {
+                key == "dedupWindowSeconds" -> "$step 秒"
+                key == "strokeWidth" -> "${step / 10}.${step % 10} dp"
+                percent -> "${step * 5}%"
+                else -> step.toString()
             }
             val header = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(12), dp(16), 0) }
             header.addView(style.text(label, 16f), LinearLayout.LayoutParams(0, -2, 1f))
-            val heading = style.text(displayValue(value), 16f)
-            header.addView(heading); target.addView(header)
-            val slider = NativePlayerSlider(activity, style).apply { contentDescription = label; max = range.last - range.first; progress = (value * scale - range.first).roundToInt().coerceIn(0, max) }
+            // 数值变化只更新文字，避免滑动时整张面板反复测量。
+            val heading = style.text("", 16f).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                maxLines = 1
+            }
+            val valueWidth = heading.paint.measureText(displayValue(range.last)).roundToInt() + dp(8)
+            header.addView(heading, LinearLayout.LayoutParams(valueWidth, heading.lineHeight))
+            target.addView(header)
+            val slider = NativePlayerSlider(activity, style).apply {
+                contentDescription = label
+                max = range.last - range.first
+            }
+            binders.add {
+                val value = (data[key] as? Number)?.toDouble() ?: fallback
+                slider.progress = (value * scale - range.first).roundToInt().coerceIn(0, slider.max)
+                heading.text = displayValue(slider.progress + range.first)
+            }
             slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { heading.text = displayValue((p + range.first) / scale) }
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    if (!binding) heading.text = displayValue(p + range.first)
+                }
                 override fun onStartTrackingTouch(s: SeekBar) = Unit
                 override fun onStopTrackingTouch(s: SeekBar) { onAction(key, if (scale != 1.0) (s.progress + range.first) / scale else s.progress + range.first) }
             }); target.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
         }
         box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))
-        popup.panel.addView(ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val content = ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }
+        return DanmakuSettings(content) {
+            binding = true
+            dedupToggle.isChecked = data["dedupEnabled"] == true
+            for (bind in binders) bind()
+            binding = false
+        }
     }
     private fun showCast() {
         val manager = NativePlayerManager.instance

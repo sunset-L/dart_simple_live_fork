@@ -345,7 +345,7 @@ class NativePlayerLoading(context: Context, color: Int = Color.WHITE) : View(con
 }
 
 /** 滑动输入条保留 SeekBar 的触摸/无障碍，统一为细轨道与圆形滑块，去除厂商皮肤。 */
-class NativePlayerSlider(context: Context, style: NativePlayerStyle) : SeekBar(context) {
+class NativePlayerSlider(context: Context, style: NativePlayerStyle) : SeekBar(context, null, 0) {
     init {
         fun track(color: Int) = NativeIcons.background(color, style.dp(2).toFloat())
         val active = android.graphics.drawable.ClipDrawable(track(style.primary), Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL)

@@ -8,6 +8,7 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/danmaku_sender.dart';
 import 'package:simple_live_app/services/danmaku_shielder.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
 import 'package:simple_live_app/app/sites.dart';
@@ -369,23 +370,22 @@ class FloatingSession {
   /// 小窗弹幕连接是否已启动
   bool get _danmakuActive => _danmaku != null;
 
-  /// 批量发送缓冲：直播弹幕是高频小消息，逐条走 channel 太贵
-  final List<FloatingDanmakuItem> _danmakuBuffer = [];
-
-  Timer? _danmakuFlushTimer;
-
-  /// 缓冲刷新间隔。40ms 约等于两帧，观感上完全没有延迟，
-  /// 但能把同一瞬间涌进来的十几条合并成一次 channel 调用。
-  static const Duration _danmakuFlushInterval = Duration(milliseconds: 40);
-
-  /// 单批上限，避免一次传太大阻塞主线程
-  static const int _danmakuBatchMax = 20;
+  // 小窗沿用原有的 60 条缓冲上限，全屏不设此限制。
+  late final _danmakuSender = DanmakuSender(
+    NativePlayerBridge.instance.addFloatingDanmaku,
+    () =>
+        !_suspendedForLock &&
+        isFloating.value &&
+        AppSettingsController.instance.floatingDanmuEnable.value,
+    capacity: 60,
+  );
 
   /// 启动小窗弹幕（仅当设置打开时）
   ///
   /// @param danmakuData 平台弹幕连接需要的参数（通常是房间详情里的 danmakuData）
   Future<void> startDanmakuIfEnabled(dynamic danmakuData) async {
-    if (!AppSettingsController.instance.floatingDanmuEnable.value ||
+    if (_suspendedForLock ||
+        !AppSettingsController.instance.floatingDanmuEnable.value ||
         _danmakuActive ||
         _startingDanmaku) {
       return;
@@ -398,6 +398,7 @@ class FloatingSession {
     bool isCurrent() =>
         sessionRevision == _sessionRevision &&
         revision == _danmakuRevision &&
+        !_suspendedForLock &&
         isFloating.value &&
         AppSettingsController.instance.floatingDanmuEnable.value;
     LiveDanmaku? startedDanmaku;
@@ -438,9 +439,7 @@ class FloatingSession {
   Future<void> stopDanmaku() async {
     final revision = ++_danmakuRevision;
     _startingDanmaku = false;
-    _danmakuFlushTimer?.cancel();
-    _danmakuFlushTimer = null;
-    _danmakuBuffer.clear();
+    _danmakuSender.clear();
     final danmaku = _danmaku;
     _danmaku = null;
     if (danmaku != null) {
@@ -511,7 +510,9 @@ class FloatingSession {
 
   /// 收到一条弹幕：过滤后进缓冲，由定时器批量下发
   void _onDanmakuMessage(LiveMessage msg) {
-    if (msg.type != LiveMessageType.chat) {
+    if (_suspendedForLock ||
+        !isFloating.value ||
+        msg.type != LiveMessageType.chat) {
       return;
     }
     if (!AppSettingsController.instance.floatingDanmuEnable.value) {
@@ -526,7 +527,7 @@ class FloatingSession {
       return;
     }
 
-    _danmakuBuffer.add(
+    _danmakuSender.add(
       FloatingDanmakuItem(
         siteId: _site?.id ?? '',
         text: msg.message,
@@ -536,42 +537,6 @@ class FloatingSession {
             msg.color.b,
       ),
     );
-    _scheduleFlush();
-  }
-
-  void _scheduleFlush() {
-    if (_danmakuFlushTimer != null) {
-      return;
-    }
-    _danmakuFlushTimer = Timer(_danmakuFlushInterval, () {
-      _danmakuFlushTimer = null;
-      _flushDanmakuBuffer();
-    });
-  }
-
-  void _flushDanmakuBuffer() {
-    if (_danmakuBuffer.isEmpty) {
-      return;
-    }
-    if (!AppSettingsController.instance.floatingDanmuEnable.value) {
-      _danmakuBuffer.clear();
-      return;
-    }
-    // 积压太多说明消费跟不上，丢掉前面的，只留最新一批：
-    // 小窗弹幕延迟越来越大比丢弹幕更影响观感
-    while (_danmakuBuffer.length > _danmakuBatchMax * 3) {
-      _danmakuBuffer.removeAt(0);
-    }
-    final batch = List<FloatingDanmakuItem>.from(
-      _danmakuBuffer.take(_danmakuBatchMax),
-    );
-    _danmakuBuffer.removeRange(0, batch.length);
-    NativePlayerBridge.instance.addFloatingDanmaku(batch).catchError((e) {
-      Log.logPrint(e);
-    });
-    if (_danmakuBuffer.isNotEmpty) {
-      _scheduleFlush();
-    }
   }
 
   /// 初始化全局监听（在 main 里调用一次）
@@ -606,7 +571,11 @@ class FloatingSession {
             _stopHealthCheck();
             _stopRefreshTimer();
             _stablePlaybackTimer?.cancel();
+            unawaited(stopDanmaku().catchError((e) => Log.logPrint(e)));
           } else if (isFloating.value) {
+            if (AppSettingsController.instance.floatingDanmuEnable.value) {
+              unawaited(_restoreDanmakuForCurrent());
+            }
             _startHealthCheck();
             _startRefreshTimer();
           }
@@ -667,7 +636,7 @@ class FloatingSession {
   /// 这是用户明确要求的「不加载弹幕任何数据」。
   Future<void> _restoreDanmaku(Site site, String roomId) async {
     final revision = _sessionRevision;
-    if (_danmakuActive || _switchingRoom) {
+    if (_suspendedForLock || _danmakuActive || _switchingRoom) {
       return;
     }
     try {
