@@ -370,9 +370,9 @@ class FloatingSession {
   /// 小窗弹幕连接是否已启动
   bool get _danmakuActive => _danmaku != null;
 
-  // 小窗沿用原有的 60 条缓冲上限，全屏不设此限制。
+  // 小窗与全屏分别设置 60 条容量；仅全屏限制排队等待时间。
   late final _danmakuSender = DanmakuSender(
-    NativePlayerBridge.instance.addFloatingDanmaku,
+    (items, _) => NativePlayerBridge.instance.addFloatingDanmaku(items),
     () =>
         !_suspendedForLock &&
         isFloating.value &&

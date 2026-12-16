@@ -463,7 +463,9 @@ class NativePlayerHost(
     }
     fun replaceMessages(items: List<*>) { page?.clearMessages(); page?.addMessages(items) }
     fun addMessages(items: List<*>) { page?.addMessages(items) }
-    fun addDanmaku(items: List<*>) { page?.video?.addDanmaku(items) }
+    fun addDanmaku(items: List<*>, agesMs: List<*>? = null) {
+        page?.video?.addDanmaku(items, agesMs)
+    }
     fun clearDanmaku() { page?.video?.clearDanmaku() }
     fun showDialog(kind: String, data: Map<*, *>, result: MethodChannel.Result) {
         val roomPage = page

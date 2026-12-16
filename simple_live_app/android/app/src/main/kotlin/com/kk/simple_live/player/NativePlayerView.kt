@@ -421,9 +421,14 @@ class NativePlayerView(
     private fun number(key: String, fallback: Float) =
         (data[key] as? Number)?.toFloat() ?: fallback
 
-    fun addDanmaku(items: List<*>) {
+    fun addDanmaku(items: List<*>, agesMs: List<*>? = null) {
         if (danmaku.visibility != VISIBLE || !isShown) return
-        danmaku.addDanmaku(items, data["siteId"]?.toString().orEmpty())
+        danmaku.addDanmaku(
+            items,
+            data["siteId"]?.toString().orEmpty(),
+            agesMs,
+            FULLSCREEN_DANMAKU_PENDING_MAX_AGE_MS,
+        )
     }
 
     fun clearDanmaku() { danmaku.clearAll() }

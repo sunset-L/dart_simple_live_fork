@@ -158,8 +158,10 @@ mixin PlayerStateMixin on PlayerMixin {
 
 mixin PlayerDanmakuMixin on PlayerStateMixin {
   late final _danmakuSender = DanmakuSender(
-    nativePlayer.addFullscreenDanmaku,
+    (items, agesMs) => nativePlayer.addFullscreenDanmaku(items, agesMs: agesMs),
     () => fullScreenState.value && showDanmakuState.value,
+    capacity: 60,
+    maxQueueAge: const Duration(milliseconds: 250),
   );
 
   void addDanmaku(List<FloatingDanmakuItem> items) {

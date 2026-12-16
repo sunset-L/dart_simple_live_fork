@@ -14,6 +14,8 @@ import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.max
 
+internal const val FULLSCREEN_DANMAKU_PENDING_MAX_AGE_MS = 250L
+
 /**
  * 播放器全屏与悬浮小窗的滚动弹幕渲染层。
  *
@@ -57,6 +59,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         val unparsedSiteId: String?,
         val parts: List<PlatformEmotes.Part>?,
         val receivedAt: Long,
+        var expiresAt: Long? = null,
     ) {
         // 纯文字直接以原文为键，图文仍按资源路径合并别名。
         val mergeKey: Any get() = parts ?: text
@@ -270,14 +273,31 @@ class DanmakuOverlayView(context: Context) : View(context) {
      * @param siteId 消息来源平台，用于选择独立的表情词表
      */
     fun addDanmaku(text: String, color: Int, siteId: String = "") {
-        if (enqueueDanmaku(text, color, siteId, 1, SystemClock.uptimeMillis())) invalidate()
+        val now = SystemClock.uptimeMillis()
+        if (enqueueDanmaku(text, color, siteId, 1, now, now = now)) invalidate()
     }
 
     /** 紧凑批次为 [平台, 文本, 颜色, 连续次数, ...]，保留旧版逐条 Map 的入口。 */
-    fun addDanmaku(items: List<*>, fallbackSite: String) {
-        if (width == 0 || (dedupWindowMs == 0L && running.size >= maxConcurrent)) return
+    fun addDanmaku(
+        items: List<*>,
+        fallbackSite: String,
+        agesMs: List<*>? = null,
+        pendingMaxAgeMs: Long? = null,
+    ) {
         val now = SystemClock.uptimeMillis()
-        var changed = false
+        var changed = pruneExpiredPending(now)
+        if (width == 0 || (dedupWindowMs == 0L && running.size >= maxConcurrent)) {
+            if (changed) invalidate()
+            return
+        }
+        var ageIndex = 0
+        fun nextReceivedAt(): Long {
+            val ageMs = (agesMs?.getOrNull(ageIndex++) as? Number)
+                ?.toLong()
+                ?.coerceAtLeast(0L) ?: 0L
+            return now - ageMs
+        }
+
         val siteId = items.firstOrNull() as? String
         if (siteId != null) {
             var i = 1
@@ -286,7 +306,25 @@ class DanmakuOverlayView(context: Context) : View(context) {
                 val color = (items[i + 1] as? Number)?.toInt() ?: Color.WHITE
                 val copies = (items[i + 2] as? Number)?.toInt() ?: 1
                 if (text != null && copies > 0) {
-                    changed = enqueueDanmaku(text, color, siteId, copies, now) || changed
+                    if (agesMs == null || pendingMaxAgeMs == null) {
+                        changed = enqueueDanmaku(text, color, siteId, copies, now, now = now) || changed
+                    } else {
+                        repeat(copies) {
+                            val receivedAt = nextReceivedAt()
+                            val expiresAt = receivedAt + pendingMaxAgeMs
+                            if (expiresAt > now) {
+                                changed = enqueueDanmaku(
+                                    text,
+                                    color,
+                                    siteId,
+                                    1,
+                                    receivedAt,
+                                    expiresAt,
+                                    now,
+                                ) || changed
+                            }
+                        }
+                    }
                 }
                 i += 3
             }
@@ -296,19 +334,42 @@ class DanmakuOverlayView(context: Context) : View(context) {
                 val text = item["text"] as? String ?: continue
                 val color = (item["color"] as? Number)?.toInt() ?: Color.WHITE
                 val site = item["siteId"] as? String ?: fallbackSite
-                changed = enqueueDanmaku(text, color, site, 1, now) || changed
+                val receivedAt = if (agesMs == null || pendingMaxAgeMs == null) {
+                    now
+                } else {
+                    nextReceivedAt()
+                }
+                val expiresAt = pendingMaxAgeMs?.let { receivedAt + it }
+                if (expiresAt == null || expiresAt > now) {
+                    changed = enqueueDanmaku(
+                        text,
+                        color,
+                        site,
+                        1,
+                        receivedAt,
+                        expiresAt,
+                        now,
+                    ) || changed
+                }
             }
         }
         if (changed) invalidate()
     }
 
     private fun enqueueDanmaku(
-        text: String, color: Int, siteId: String, copies: Int, now: Long,
+        text: String,
+        color: Int,
+        siteId: String,
+        copies: Int,
+        receivedAt: Long,
+        expiresAt: Long? = null,
+        now: Long = SystemClock.uptimeMillis(),
     ): Boolean {
         // 窗口还没测量出宽高时入队会让轨道计算全错，直接丢掉
         if (text.isEmpty() || width == 0) {
             return false
         }
+        if (expiresAt != null && expiresAt <= now) return false
         val canMerge = dedupWindowMs > 0L
         if (!canMerge && running.size >= maxConcurrent) return false
         val parts = if (canMerge) PlatformEmotes.parse(context, siteId, text) else null
@@ -318,6 +379,10 @@ class DanmakuOverlayView(context: Context) : View(context) {
                 if (now - existing.receivedAt < dedupWindowMs) {
                     existing.count += copies
                     existing.pulsePending = true
+                    if (existing.track < 0 && expiresAt != null) {
+                        existing.expiresAt = existing.expiresAt?.let { maxOf(it, expiresAt) }
+                            ?: expiresAt
+                    }
                     return true
                 }
                 forgetMerge(existing)
@@ -331,7 +396,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
             forgetMerge(pending.removeFirst())
         }
         repeat(additions) {
-            val item = Item(color, text, if (canMerge) null else siteId, parts, now)
+            val item = Item(color, text, if (canMerge) null else siteId, parts, receivedAt, expiresAt)
             pending.addLast(item)
             if (canMerge) {
                 item.count = copies.toLong()
@@ -365,6 +430,21 @@ class DanmakuOverlayView(context: Context) : View(context) {
     private fun clearMergeable() {
         for (item in mergeable.values) item.canMerge = false
         mergeable.clear()
+    }
+
+    private fun pruneExpiredPending(now: Long): Boolean {
+        var changed = false
+        val iterator = pending.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.expiresAt?.let { now >= it } == true) {
+                iterator.remove()
+                item.drawing?.release()
+                forgetMerge(item)
+                changed = true
+            }
+        }
+        return changed
     }
 
     /** 清空所有弹幕：切换房间、关闭弹幕、窗口尺寸变化时调用 */
@@ -515,6 +595,7 @@ class DanmakuOverlayView(context: Context) : View(context) {
         // 2) 排队弹幕尝试入场：
         //    同时受「弹幕量」与「空闲轨道」两个约束，
         //    任一不满足就留在队列里等下一帧——不叠轨，这是不重叠的关键
+        pruneExpiredPending(now)
         while (pending.isNotEmpty() && running.size < maxConcurrent) {
             val next = pending.peekFirst()!!
             val track = assignTrack(next)

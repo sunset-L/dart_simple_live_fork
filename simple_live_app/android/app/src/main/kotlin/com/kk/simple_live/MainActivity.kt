@@ -107,7 +107,14 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "addPlayerFullscreenDanmaku" -> {
-                    (call.arguments as? List<*>)?.let { playerHost?.addDanmaku(it) }
+                    val payload = call.arguments as? Map<*, *>
+                    val items = payload?.get("items") as? List<*>
+                    val agesMs = payload?.get("agesMs") as? List<*>
+                    if (items != null) {
+                        playerHost?.addDanmaku(items, agesMs)
+                    } else {
+                        (call.arguments as? List<*>)?.let { playerHost?.addDanmaku(it) }
+                    }
                     result.success(null)
                 }
                 else -> result.notImplemented()

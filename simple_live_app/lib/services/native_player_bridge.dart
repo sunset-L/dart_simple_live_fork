@@ -439,9 +439,14 @@ class NativePlayerBridge {
   Future<void> clearFullscreenDanmaku() =>
       _activity.invokeMethod<void>('clearPlayerFullscreenDanmaku');
 
-  Future<void> addFullscreenDanmaku(List<FloatingDanmakuItem> items) =>
-      _activity.invokeMethod<void>(
-          'addPlayerFullscreenDanmaku', FloatingDanmakuItem.encodeBatch(items));
+  Future<void> addFullscreenDanmaku(
+    List<FloatingDanmakuItem> items, {
+    required List<int> agesMs,
+  }) =>
+      _activity.invokeMethod<void>('addPlayerFullscreenDanmaku', {
+        'items': FloatingDanmakuItem.encodeBatch(items),
+        'agesMs': agesMs,
+      });
 
   static final NativePlayerBridge instance = NativePlayerBridge._();
 
