@@ -33,6 +33,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   final _frame = ValueNotifier(0);
   late final _painter = _DanmakuPainter(this);
   final _textCache = _DanmakuTextCache();
+  final _sprites = _DanmakuSprites();
   Paint? _stroke;
   final _messages = <_ScrollingDanmaku>[];
   final _groups = <String, _ScrollingDanmaku>{};
@@ -42,6 +43,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   late final DanmakuController _controller;
   late DanmakuOption _option;
   Size _viewport = Size.zero;
+  double _pixelRatio = 1;
   double _lineHeight = 0;
   double _countGap = 0;
   double _countReserve = 0;
@@ -137,6 +139,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
         x: screenWidth,
       );
       _messages.add(message);
+      _sprites.retain(body);
       if (_merge) _groups[content.text] = message;
       _trackTails[track] = message;
       if (!_ticker.isActive) _ticker.start();
@@ -164,6 +167,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
         if (identical(_trackTails[message.track], message)) {
           _trackTails[message.track] = null;
         }
+        _sprites.release(message.body);
         message.dispose();
       } else {
         if (kept != i) _messages[kept] = message;
@@ -186,6 +190,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     _textCache.clear();
     if (_messages.isEmpty) return;
     _stopTicker();
+    _sprites.clear();
     for (final message in _messages) {
       message.dispose();
     }
@@ -204,7 +209,10 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
           ..strokeWidth = width
           ..color = Colors.black)
         : null;
-    if (_messages.isNotEmpty) _frame.value++;
+    if (_messages.isNotEmpty) {
+      _sprites.invalidate();
+      _frame.value++;
+    }
   }
 
   void _updateOption(DanmakuOption option, {bool modeChanged = false}) {
@@ -246,13 +254,14 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
 
   void _paint(Canvas canvas, Size size) {
     final now = _frameTime;
+    _sprites.beginFrame();
     for (final message in _messages) {
       final x = message.x;
       final y = _merge
           ? (message.track + 1) * _lineHeight - message.body.fill.height
           : message.track * _lineHeight;
       if (x + message.body.width > 0) {
-        message.body.paint(canvas, Offset(x, y), _stroke);
+        _sprites.paint(canvas, message.body, x, y, _pixelRatio, _stroke);
       }
       if (message.count == 1) continue;
       final countX = x + message.body.width + _countGap;
@@ -277,11 +286,13 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
 
   @override
   Widget build(BuildContext context) {
+    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
     return LayoutBuilder(builder: (context, constraints) {
       final size = constraints.biggest;
-      if (size != _viewport) {
+      if (size != _viewport || pixelRatio != _pixelRatio) {
         _clear();
         _viewport = size;
+        _pixelRatio = pixelRatio;
         _measureTracks();
       }
       return ClipRect(
@@ -322,6 +333,114 @@ class _DanmakuPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DanmakuPainter oldDelegate) =>
       oldDelegate.screen != screen;
+}
+
+// 只在正文滚动期间复用其像素。排版缓存可以更早淘汰，也可以保留更久。
+class _DanmakuSprites {
+  static const _maxPixels = 2 * 1024 * 1024; // RGBA 约 8 MiB
+  static const _maxSide = 2048;
+  final _entries = <_DanmakuText, _DanmakuSprite>{};
+  final _paint = Paint()..filterQuality = FilterQuality.low;
+  int _pixels = 0;
+  bool _canCreate = true;
+
+  void retain(_DanmakuText body) {
+    (_entries[body] ??= _DanmakuSprite()).users++;
+  }
+
+  void release(_DanmakuText body) {
+    final entry = _entries[body]!;
+    if (--entry.users > 0) return;
+    _entries.remove(body);
+    _pixels -= entry.reset();
+  }
+
+  void invalidate() {
+    for (final entry in _entries.values) {
+      entry.reset();
+    }
+    _pixels = 0;
+  }
+
+  void clear() {
+    invalidate();
+    _entries.clear();
+  }
+
+  // 消息集中入场、切换描边时，每帧最多新建一张，其余先沿用段落绘制。
+  void beginFrame() => _canCreate = true;
+
+  void paint(Canvas canvas, _DanmakuText body, double x, double y, double ratio,
+      Paint? stroke) {
+    final entry = _entries[body]!;
+    if (_canCreate && entry.image == null && !entry.fallback) {
+      // 描边和字形可能超出排版框，边缘还要留出线性采样的透明像素。
+      final pad =
+          (((stroke?.strokeWidth ?? 0) + body.fill.height * 0.15) * ratio)
+                  .ceil() +
+              1;
+      final width = (body.width * ratio).ceil() + pad * 2;
+      final height = (body.fill.height * ratio).ceil() + pad * 2;
+      if (width > _maxSide ||
+          height > _maxSide ||
+          _pixels + width * height > _maxPixels) {
+        entry.fallback = true;
+      } else {
+        _canCreate = false;
+        final recorder = ui.PictureRecorder();
+        final surface = Canvas(recorder)..scale(ratio);
+        final inset = pad / ratio;
+        body.paint(surface, Offset(inset, inset), stroke);
+        final picture = recorder.endRecording();
+        try {
+          entry.image = picture.toImageSync(width, height);
+          entry.source =
+              Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+          entry.bounds =
+              Rect.fromLTWH(-inset, -inset, width / ratio, height / ratio);
+          _pixels += width * height;
+        } on ui.PictureRasterizationException {
+          entry.fallback = true;
+        } finally {
+          picture.dispose();
+        }
+      }
+    }
+
+    final image = entry.image;
+    if (image != null) {
+      // 纵向对齐物理像素保持清晰，横向保留完整小数位移，让整行字一起插值。
+      final offset = Offset(x, (y * ratio).roundToDouble() / ratio);
+      try {
+        canvas.drawImageRect(
+            image, entry.source, entry.bounds.shift(offset), _paint);
+        return;
+      } on ui.PictureRasterizationException {
+        // toImageSync 的异步栅格化错误可能到绘制时才报告。
+        _pixels -= entry.reset();
+        entry.fallback = true;
+      }
+    }
+    body.paint(canvas, Offset(x, y), stroke);
+  }
+}
+
+class _DanmakuSprite {
+  int users = 0;
+  bool fallback = false;
+  ui.Image? image;
+  late Rect source;
+  late Rect bounds;
+
+  int reset() {
+    fallback = false;
+    final previous = image;
+    if (previous == null) return 0;
+    image = null;
+    final pixels = previous.width * previous.height;
+    previous.dispose();
+    return pixels;
+  }
 }
 
 class _ScrollingDanmaku {
