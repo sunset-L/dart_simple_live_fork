@@ -312,6 +312,7 @@ class NativePlayerView(
         )
         data = values
         if (changed("roomId", "siteId")) {
+            PlatformEmotes.prepare(context, values["siteId"]?.toString().orEmpty())
             danmaku.clearAll()
             clearSuperChat()
             dismissedSC.clear()

@@ -1069,7 +1069,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         return;
       }
 
-      addDanmaku([
+      addDanmakuItem(
         FloatingDanmakuItem(
           siteId: site.id,
           text: msg.message,
@@ -1080,7 +1080,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             msg.color.b,
           ).toARGB32(),
         ),
-      ]);
+      );
     } else if (msg.type == LiveMessageType.online) {
       online.value = msg.data;
     } else if (msg.type == LiveMessageType.superChat) {

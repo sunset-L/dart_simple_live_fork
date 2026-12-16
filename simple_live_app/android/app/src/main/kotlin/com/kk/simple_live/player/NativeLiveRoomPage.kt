@@ -698,7 +698,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 val content = item["message"]?.toString() ?: ""
                 val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
                 val rendered = if (name == "LiveSysMessage") content else
-                    PlatformEmotes.chatText(activity, siteId, content, text.textSize * 1.4f)
+                    PlatformEmotes.chatText(text, siteId, content, text.textSize * 1.4f)
                 text.text = SpannableStringBuilder(prefix).apply {
                     append(rendered)
                     if (prefix.isNotEmpty()) {

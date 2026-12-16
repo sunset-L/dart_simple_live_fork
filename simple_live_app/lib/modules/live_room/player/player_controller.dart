@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:collection/collection.dart';
 import 'package:get/get.dart';
@@ -159,49 +160,43 @@ mixin PlayerDanmakuMixin on PlayerStateMixin {
   static const _danmakuBatchInterval = Duration(milliseconds: 40);
   static const _danmakuBatchSize = 20;
 
-  final _pendingDanmaku = <FloatingDanmakuItem>[];
+  final _pendingDanmaku = Queue<List<FloatingDanmakuItem>>();
   Timer? _danmakuBatchTimer;
 
   void addDanmaku(List<FloatingDanmakuItem> items) {
-    if (items.isEmpty) {
-      return;
+    for (final item in items) {
+      addDanmakuItem(item);
     }
+  }
+
+  void addDanmakuItem(FloatingDanmakuItem item) {
     if (!fullScreenState.value || !showDanmakuState.value) {
       clearDanmakuBatch();
       return;
     }
-    _pendingDanmaku.addAll(items);
-    if (_pendingDanmaku.length >= _danmakuBatchSize &&
-        _danmakuBatchTimer == null) {
-      _flushDanmakuBatch();
-    } else {
-      _scheduleDanmakuBatch();
+    // 按发送批次分组，积压时取走队首无需搬移剩余弹幕。
+    if (_pendingDanmaku.isEmpty ||
+        _pendingDanmaku.last.length >= _danmakuBatchSize) {
+      _pendingDanmaku.addLast(<FloatingDanmakuItem>[]);
     }
-  }
-
-  void _scheduleDanmakuBatch() {
-    if (_danmakuBatchTimer != null || _pendingDanmaku.isEmpty) return;
-    _danmakuBatchTimer = Timer(_danmakuBatchInterval, () {
-      _danmakuBatchTimer = null;
-      _flushDanmakuBatch();
-    });
+    _pendingDanmaku.last.add(item);
+    _danmakuBatchTimer ??= Timer(_danmakuBatchInterval, _flushDanmakuBatch);
   }
 
   void _flushDanmakuBatch() {
-    _danmakuBatchTimer?.cancel();
-    _danmakuBatchTimer = null;
     if (!fullScreenState.value || !showDanmakuState.value) {
       clearDanmakuBatch();
       return;
     }
+    _danmakuBatchTimer = null;
     if (_pendingDanmaku.isEmpty) return;
-    final count = _pendingDanmaku.length.clamp(1, _danmakuBatchSize).toInt();
-    final batch = _pendingDanmaku.take(count).toList(growable: false);
-    _pendingDanmaku.removeRange(0, count);
+    final batch = _pendingDanmaku.removeFirst();
     unawaited(nativePlayer.addFullscreenDanmaku(batch).catchError((e) {
       Log.logPrint(e);
     }));
-    _scheduleDanmakuBatch();
+    if (_pendingDanmaku.isNotEmpty) {
+      _danmakuBatchTimer = Timer(_danmakuBatchInterval, _flushDanmakuBatch);
+    }
   }
 
   void clearDanmakuBatch() {

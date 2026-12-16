@@ -6,11 +6,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ReplacementSpan
 import android.util.LruCache
+import android.widget.TextView
 import org.json.JSONObject
+import java.util.WeakHashMap
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /** 聊天区、主画面和悬浮小窗共用平台词表；资源只在收到表情时加载。 */
@@ -23,10 +28,102 @@ internal object PlatformEmotes {
         "huya" to null,
     )
     private val tokenPattern = Regex("\\[[^\\[\\]\\r\\n]+\\]")
-    private val mappings = mutableMapOf<String, Map<String, String>>()
+    private val main = Handler(Looper.getMainLooper())
+    private val decoder = Executors.newSingleThreadExecutor { job -> Thread(job, "platform-emotes") }
+    // 仅主线程访问集合。任务按内置词表里的路径去重，数量不会随消息数增长。
+    private val mappings = mutableMapOf<String, Map<String, String>?>()
+    private val loading = mutableMapOf<String, Image>()
     private val missingImages = mutableSetOf<String>()
-    private val bitmaps = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    private val bitmaps = object : LruCache<String, Image>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Image) = value.bitmap!!.allocationByteCount
+    }
+
+    private class Image {
+        var bitmap: Bitmap? = null
+        private var targets: WeakHashMap<TextView, Unit>? = null
+
+        fun watch(view: TextView) {
+            if (bitmap != null) return
+            val views = targets ?: WeakHashMap<TextView, Unit>().also { targets = it }
+            views[view] = Unit
+        }
+
+        fun finish(result: Bitmap?) {
+            bitmap = result
+            // 聊天行可能已经复用，只请求重绘。滚动弹幕自行逐帧绘制。
+            targets?.keys?.forEach { it.invalidate() }
+            targets = null
+        }
+    }
+
+    fun prepare(context: Context, siteId: String) {
+        val basePath = packs[siteId] ?: return
+        if (mappings.containsKey(basePath)) return
+        mappings[basePath] = null
+        val assets = context.applicationContext.assets
+        decoder.execute {
+            val images = runCatching {
+                val json = assets.open("$basePath.json").bufferedReader().use {
+                    JSONObject(it.readText())
+                }
+                json.keys().asSequence().associateWith { "$basePath/" + json.getString(it) }
+            }.getOrDefault(emptyMap())
+            main.post { mappings[basePath] = images }
+        }
+    }
+
+    private fun image(context: Context, path: String): Image {
+        bitmaps.get(path)?.let { return it }
+        loading[path]?.let { return it }
+        val image = Image()
+        if (path in missingImages) return image
+        loading[path] = image
+        val assets = context.applicationContext.assets
+        decoder.execute {
+            val bitmap = runCatching {
+                assets.open(path).use { stream ->
+                    BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply {
+                        inScaled = false
+                    })
+                }
+            }.getOrNull()
+            main.post {
+                loading.remove(path)
+                image.finish(bitmap)
+                // 淘汰缓存时不 recycle，在场弹幕及聊天 Span 可能仍持有图片。
+                if (bitmap == null) missingImages.add(path) else bitmaps.put(path, image)
+            }
+        }
+        return image
+    }
+
+    /** 预留固定宽度，异步加载时临时缩放原文，图片到达后不用重新排轨。 */
+    private class Icon(
+        private val image: Image,
+        private val name: String,
+        private val size: Float,
+        private val x: Float,
+        private val top: Float,
+    ) {
+        private var bounds: RectF? = null
+        private var textScale = 0f
+
+        fun draw(canvas: Canvas, text: Paint, paint: Paint, baseline: Float = 0f) {
+            val bitmap = image.bitmap
+            if (bitmap == null) {
+                if (textScale == 0f) textScale = minOf(1f, size / text.measureText(name))
+                val saved = canvas.save()
+                canvas.scale(textScale, 1f, x, baseline)
+                canvas.drawText(name, x, baseline, text)
+                canvas.restoreToCount(saved)
+                return
+            }
+            val rect = bounds ?: imageBounds(bitmap, size).also {
+                it.offset(x, top)
+                bounds = it
+            }
+            canvas.drawBitmap(bitmap, null, rect, paint)
+        }
     }
 
     sealed class Part(val text: String) {
@@ -35,92 +132,73 @@ internal object PlatformEmotes {
             override fun hashCode() = text.hashCode()
         }
 
-        class Emote(text: String, val bitmap: Bitmap, private val assetPath: String) : Part(text) {
+        class Emote(text: String, val assetPath: String) : Part(text) {
             // 同一张表情可能有多个别名，缓存淘汰后也会产生新的 Bitmap 实例。
             override fun equals(other: Any?) = other is Emote && assetPath == other.assetPath
             override fun hashCode() = assetPath.hashCode()
         }
     }
 
-    private fun mapping(context: Context, basePath: String): Map<String, String> =
-        mappings.getOrPut(basePath) {
-            runCatching {
-                val json = context.assets.open("$basePath.json").bufferedReader().use {
-                    JSONObject(it.readText())
-                }
-                json.keys().asSequence().associateWith { json.getString(it) }
-            }.getOrDefault(emptyMap())
+    /** 纯文字直接使用原字符串。这里只解析合并所需的路径，实际排版时才请求图片。 */
+    fun parse(context: Context, siteId: String, text: String): List<Part>? {
+        if ('[' !in text) return null
+        val basePath = packs[siteId] ?: return null
+        val images = mappings[basePath] ?: run {
+            prepare(context, siteId)
+            return null
         }
-
-    private fun bitmap(context: Context, path: String): Bitmap? {
-        bitmaps.get(path)?.let { return it }
-        if (path in missingImages) return null
-        val image = runCatching {
-            context.assets.open(path).use { stream ->
-                BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply {
-                    inScaled = false
-                })
-            }
-        }.getOrNull()
-        if (image == null) missingImages.add(path) else bitmaps.put(path, image)
-        // 淘汰缓存时不 recycle：在场弹幕或聊天 Span 可能仍持有该图片。
-        return image
-    }
-
-    fun parse(context: Context, siteId: String, text: String): List<Part> {
-        val basePath = packs[siteId]
-        if (basePath == null || '[' !in text) return listOf(Part.Text(text))
-        val images = mapping(context, basePath)
-        val parts = mutableListOf<Part>()
+        var parts: MutableList<Part>? = null
         var start = 0
         for (match in tokenPattern.findAll(text)) {
-            val name = images[match.value] ?: continue
-            val assetPath = "$basePath/$name"
-            val image = bitmap(context, assetPath) ?: continue
+            val assetPath = images[match.value] ?: continue
+            if (assetPath in missingImages) continue
+            if (parts == null) parts = mutableListOf()
             if (match.range.first > start)
                 parts.add(Part.Text(text.substring(start, match.range.first)))
-            parts.add(Part.Emote(match.value, image, assetPath))
+            parts.add(Part.Emote(match.value, assetPath))
             start = match.range.last + 1
         }
+        if (parts == null) return null
         if (start < text.length) parts.add(Part.Text(text.substring(start)))
         return parts
     }
 
-    private class Run(val part: Part, val x: Float, val bounds: RectF?)
+    private class Run(val part: Part, val x: Float, val icon: Icon?)
 
     class Layout private constructor(val width: Float, private val runs: List<Run>) {
         fun draw(canvas: Canvas, x: Float, baseline: Float, fill: Paint,
             stroke: Paint, imagePaint: Paint) {
             val saved = canvas.save()
             canvas.translate(x, baseline)
-            for (run in runs) {
+            for (i in runs.indices) {
+                val run = runs[i]
                 when (val part = run.part) {
                     is Part.Text -> {
                         if (stroke.strokeWidth > 0f) canvas.drawText(part.text, run.x, 0f, stroke)
                         canvas.drawText(part.text, run.x, 0f, fill)
                     }
-                    is Part.Emote -> canvas.drawBitmap(part.bitmap, null, run.bounds!!, imagePaint)
+                    is Part.Emote -> run.icon!!.draw(canvas, fill, imagePaint)
                 }
             }
             canvas.restoreToCount(saved)
         }
 
         companion object {
-            fun measure(parts: List<Part>, paint: Paint): Layout {
+            fun measure(context: Context, parts: List<Part>, paint: Paint): Layout {
                 var width = 0f
                 val size = paint.textSize
                 val metrics = paint.fontMetrics
                 val top = (metrics.ascent + metrics.descent - size) / 2f
                 val runs = parts.map { part ->
                     val xOffset = width
-                    val bounds = if (part is Part.Emote) {
+                    val icon = if (part is Part.Emote) {
                         width += size
-                        imageBounds(part.bitmap, size).apply { offset(xOffset, top) }
+                        Icon(image(context, part.assetPath), part.text, size, xOffset, top)
                     } else {
                         width += paint.measureText(part.text)
                         null
                     }
-                    Run(part, xOffset, bounds)
+                    Run(part, xOffset, icon)
                 }
                 return Layout(width, runs)
             }
@@ -136,21 +214,24 @@ internal object PlatformEmotes {
     }
 
     /** Span 内保留原始名称，长按复制与屏蔽词操作仍得到原文。 */
-    fun chatText(context: Context, siteId: String, text: String, sizePx: Float): CharSequence {
-        val parts = parse(context, siteId, text)
-        if (parts.none { it is Part.Emote }) return text
+    fun chatText(view: TextView, siteId: String, text: String, sizePx: Float): CharSequence {
+        val parts = parse(view.context, siteId, text) ?: return text
+        val size = sizePx.roundToInt().coerceAtLeast(1)
         return SpannableStringBuilder().apply {
             for (part in parts) {
                 val start = length
                 append(part.text)
-                if (part is Part.Emote) setSpan(EmoteSpan(part.bitmap, sizePx.roundToInt().coerceAtLeast(1)),
-                    start, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (part is Part.Emote) {
+                    val image = image(view.context, part.assetPath)
+                    image.watch(view)
+                    val icon = Icon(image, part.text, size.toFloat(), 0f, 0f)
+                    setSpan(EmoteSpan(icon, size), start, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
         }
     }
 
-    private class EmoteSpan(private val bitmap: Bitmap, private val size: Int) : ReplacementSpan() {
-        private val bounds = imageBounds(bitmap, size.toFloat())
+    private class EmoteSpan(private val icon: Icon, private val size: Int) : ReplacementSpan() {
         private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int,
             fm: Paint.FontMetricsInt?): Int {
@@ -170,9 +251,10 @@ internal object PlatformEmotes {
             x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
             val metrics = paint.fontMetrics
             val saved = canvas.save()
-            canvas.translate(x, y + (metrics.ascent + metrics.descent - size) / 2f)
+            val offset = (metrics.ascent + metrics.descent - size) / 2f
+            canvas.translate(x, y + offset)
             imagePaint.alpha = paint.alpha
-            canvas.drawBitmap(bitmap, null, bounds, imagePaint)
+            icon.draw(canvas, paint, imagePaint, -offset)
             canvas.restoreToCount(saved)
         }
     }

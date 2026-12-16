@@ -85,6 +85,10 @@ class NativePlayerManager private constructor() {
      * 所以房间里必须由原生侧保管，Dart 启动后再读回去。
      */
     private var floatingSiteId: String? = null
+        set(value) {
+            field = value
+            if (value != null) appContext?.let { PlatformEmotes.prepare(it, value) }
+        }
     private var floatingRoomRevision = 0
     private var floatingRoomId: String? = null
 
