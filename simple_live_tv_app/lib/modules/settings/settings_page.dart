@@ -397,16 +397,7 @@ class SettingsPage extends GetView<SettingsController> {
             foucsNode: controller.danmakuStorkeFoucsNode,
             autofocus: controller.danmakuStorkeFoucsNode.isFoucsed.value,
             title: "描边宽度",
-            items: {
-              2.0: "2",
-              4.0: "4",
-              6.0: "6",
-              8.0: "8",
-              10.0: "10",
-              12.0: "12",
-              14.0: "14",
-              16.0: "16",
-            },
+            items: AppSettingsController.danmuStrokeChoices,
             value: AppSettingsController.instance.danmuStrokeWidth.value,
             onChanged: (e) {
               AppSettingsController.instance.setDanmuStrokeWidth(e);

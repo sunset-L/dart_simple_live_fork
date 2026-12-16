@@ -226,8 +226,10 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
   return Positioned.fill(
     child: Obx(() {
       final enabled = controller.showDanmakuState.value;
+      final strokeWidth = settings.danmuStrokeWidth.value;
       final option = DanmakuOption(
         fontSize: settings.danmuSize.value.w,
+        showStroke: strokeWidth > 0,
         area: settings.danmuArea.value,
         duration: settings.danmuSpeed.value.toInt(),
         opacity: settings.danmuOpacity.value,
@@ -244,6 +246,7 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
           child: RepeatDanmakuScreen(
             key: controller.globalDanmuKey,
             option: option,
+            strokeWidth: strokeWidth,
             enabled: enabled,
             windowSeconds: settings.danmuDedupEnabled.value
                 ? settings.danmuDedupSeconds.value
@@ -402,6 +405,7 @@ class _PlayerSettingsPanelState extends State<_PlayerSettingsPanel> {
   final _speedFocus = AppFocusNode();
   final _areaFocus = AppFocusNode();
   final _opacityFocus = AppFocusNode();
+  final _strokeFocus = AppFocusNode();
 
   @override
   void dispose() {
@@ -415,6 +419,7 @@ class _PlayerSettingsPanelState extends State<_PlayerSettingsPanel> {
     _speedFocus.dispose();
     _areaFocus.dispose();
     _opacityFocus.dispose();
+    _strokeFocus.dispose();
     super.dispose();
   }
 
@@ -604,6 +609,16 @@ class _PlayerSettingsPanelState extends State<_PlayerSettingsPanel> {
                   items: _opacityChoices,
                   value: settings.danmuOpacity.value,
                   onChanged: (e) => settings.setDanmuOpacity(e),
+                ),
+              ),
+              AppStyle.vGap24,
+              Obx(
+                () => SettingsItemWidget(
+                  foucsNode: _strokeFocus,
+                  title: "描边宽度",
+                  items: AppSettingsController.danmuStrokeChoices,
+                  value: settings.danmuStrokeWidth.value,
+                  onChanged: (e) => settings.setDanmuStrokeWidth(e),
                 ),
               ),
             ],

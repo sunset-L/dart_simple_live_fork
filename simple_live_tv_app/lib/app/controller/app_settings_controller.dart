@@ -7,6 +7,13 @@ class AppSettingsController extends GetxController {
       Get.find<AppSettingsController>();
 
   static const danmuDedupMaxSeconds = 10;
+  // 原绘制层固定使用 2，未保存过描边设置时沿用原来的粗细。
+  static const _defaultStrokeWidth = 2.0;
+  static final danmuStrokeChoices = <double, String>{
+    0.0: '0（关闭）',
+    1.0: '1',
+    for (var width = 2; width <= 16; width += 2) width.toDouble(): '$width',
+  };
 
   /// 缩放模式
   var scaleMode = 0.obs;
@@ -33,7 +40,9 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuDedupSeconds, 3)
         .clamp(1, danmuDedupMaxSeconds);
     danmuStrokeWidth.value = LocalStorageService.instance
-        .getValue(LocalStorageService.kDanmuStrokeWidth, 4.0);
+        .getValue<num>(
+            LocalStorageService.kDanmuStrokeWidth, _defaultStrokeWidth)
+        .toDouble();
     danmuTopMargin.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDanmuTopMargin, 0.0);
     danmuBottomMargin.value = LocalStorageService.instance
@@ -190,8 +199,9 @@ class AppSettingsController extends GetxController {
         .setValue(LocalStorageService.kDanmuDedupSeconds, value);
   }
 
-  var danmuStrokeWidth = 4.0.obs;
+  var danmuStrokeWidth = _defaultStrokeWidth.obs;
   void setDanmuStrokeWidth(double e) {
+    if (danmuStrokeWidth.value == e) return;
     danmuStrokeWidth.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kDanmuStrokeWidth, e);

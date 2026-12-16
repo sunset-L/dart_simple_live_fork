@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 
 class RepeatDanmakuScreen extends StatefulWidget {
   final DanmakuOption option;
+  final double strokeWidth;
   // 0 表示普通滚动，不预留合并计数的位置。
   final int windowSeconds;
   final bool enabled;
@@ -13,6 +15,7 @@ class RepeatDanmakuScreen extends StatefulWidget {
 
   const RepeatDanmakuScreen({
     required this.option,
+    this.strokeWidth = 2,
     required this.windowSeconds,
     required this.enabled,
     required this.createdController,
@@ -27,12 +30,10 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     with SingleTickerProviderStateMixin {
   static const _maxMergedMessages = 120;
   bool get _merge => widget.windowSeconds > 0;
-  final _clock = Stopwatch()..start();
   final _frame = ValueNotifier(0);
   late final _painter = _DanmakuPainter(this);
   final _textCache = _DanmakuTextCache();
-  final _layerPaint = Paint();
-  int _alpha = 255;
+  Paint? _stroke;
   final _messages = <_ScrollingDanmaku>[];
   final _groups = <String, _ScrollingDanmaku>{};
   List<_ScrollingDanmaku?> _trackTails = [];
@@ -44,19 +45,15 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   double _lineHeight = 0;
   double _countGap = 0;
   double _countReserve = 0;
-  int _frameTime = 0;
+  int _lastTickUs = 0;
+  int get _frameTime => _lastTickUs ~/ Duration.microsecondsPerMillisecond;
 
   @override
   void initState() {
     super.initState();
     _option = widget.option;
-    _setOpacity(_option.opacity);
-    _ticker = createTicker((_) {
-      _frameTime = _clock.elapsedMilliseconds;
-      _advanceFrame(_frameTime);
-      if (_messages.isEmpty) _ticker.stop();
-      _frame.value++;
-    });
+    _updateStroke();
+    _ticker = createTicker(_advanceFrame);
     _controller = DanmakuController(
       onAddDanmaku: _addDanmaku,
       onUpdateOption: (option) {
@@ -94,12 +91,12 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
         content.text.trim().isEmpty) {
       return;
     }
-    final now = _clock.elapsedMilliseconds;
+    final now = _frameTime;
     if (_merge) {
       final repeat = _groups[content.text];
       if (repeat != null &&
           now - repeat.receivedAt < widget.windowSeconds * 1000 &&
-          repeat.positionAt(now) + repeat.body.width > 0) {
+          repeat.x + repeat.body.width > 0) {
         repeat.count++;
         repeat.pulsePending = true;
         return;
@@ -114,7 +111,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     var width = 0.0;
     for (var track = 0; track < _trackTails.length; track++) {
       final tail = _trackTails[track];
-      final right = tail == null ? 0.0 : tail.positionAt(now) + tail.width;
+      final right = tail == null ? 0.0 : tail.x + tail.width;
       if (right > screenWidth) continue;
       if (body == null) {
         body = _textCache.acquire(content.text, content.color, _option);
@@ -137,8 +134,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
         width: width,
         track: track,
         receivedAt: now,
-        startX: screenWidth,
-        speed: _speedFor(width, _option.duration),
+        x: screenWidth,
       );
       _messages.add(message);
       if (_merge) _groups[content.text] = message;
@@ -149,17 +145,18 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     body?.release();
   }
 
-  double _speedFor(double width, int seconds) =>
-      (_viewport.width + width) / (math.max(1, seconds) * 1000);
-
-  // 每帧只算一次坐标，按原顺序压紧列表，避免每条新消息扫描整屏。
-  void _advanceFrame(int now) {
+  // 使用屏幕帧时间，避免主线程回调早晚造成相邻两帧的位移忽大忽小。
+  void _advanceFrame(Duration elapsed) {
+    final tick = elapsed.inMicroseconds;
+    final progress = (tick - _lastTickUs) /
+        (math.max(1, _option.duration) * Duration.microsecondsPerSecond);
+    _lastTickUs = tick;
+    final screenWidth = _viewport.width;
     var kept = 0;
     for (var i = 0; i < _messages.length; i++) {
       final message = _messages[i];
-      final x = message.positionAt(now);
-      message.x = x;
-      if (x + message.width <= 0) {
+      message.x -= (screenWidth + message.width) * progress;
+      if (message.x + message.width <= 0) {
         // 合并时效在收消息时检查。旧消息离场不能删除同文的新分组。
         if (_merge && identical(_groups[message.content.text], message)) {
           _groups.remove(message.content.text);
@@ -174,6 +171,13 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       }
     }
     if (kept < _messages.length) _messages.removeRange(kept, _messages.length);
+    if (kept == 0) _stopTicker();
+    _frame.value++;
+  }
+
+  void _stopTicker() {
+    _ticker.stop();
+    _lastTickUs = 0;
   }
 
   void _clear({bool repaint = true}) {
@@ -181,7 +185,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     // 即使最后一条弹幕已离场，切房、暂停或更改排版也要释放缓存。
     _textCache.clear();
     if (_messages.isEmpty) return;
-    _ticker.stop();
+    _stopTicker();
     for (final message in _messages) {
       message.dispose();
     }
@@ -191,32 +195,28 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     if (repaint) _frame.value++;
   }
 
-  void _setOpacity(double opacity) {
-    _alpha = (opacity.clamp(0.0, 1.0) * 255).round();
-    _layerPaint.color = Colors.white.withAlpha(_alpha);
+  void _updateStroke() {
+    final width = _option.showStroke ? widget.strokeWidth : 0.0;
+    if ((_stroke?.strokeWidth ?? 0.0) == width) return;
+    _stroke = width > 0
+        ? (Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..color = Colors.black)
+        : null;
+    if (_messages.isNotEmpty) _frame.value++;
   }
 
   void _updateOption(DanmakuOption option, {bool modeChanged = false}) {
     final layoutChanged = modeChanged ||
         option.fontSize != _option.fontSize ||
         option.fontWeight != _option.fontWeight ||
-        option.showStroke != _option.showStroke ||
         option.area != _option.area ||
         option.safeArea != _option.safeArea ||
         option.hideScroll != _option.hideScroll;
-    if (layoutChanged) {
-      _clear();
-    } else if (option.duration != _option.duration) {
-      final now = _clock.elapsedMilliseconds;
-      for (final message in _messages) {
-        message.changeSpeed(now, _speedFor(message.width, option.duration));
-      }
-    }
-    if (option.opacity != _option.opacity) {
-      _setOpacity(option.opacity);
-      if (_messages.isNotEmpty) _frame.value++;
-    }
+    if (layoutChanged) _clear();
     _option = option;
+    _updateStroke();
     _controller.option = option;
     if (layoutChanged) _measureTracks();
   }
@@ -245,37 +245,6 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
   }
 
   void _paint(Canvas canvas, Size size) {
-    if (_messages.isEmpty || _alpha == 0) return;
-    if (_alpha == 255) {
-      _paintMessages(canvas, size);
-      return;
-    }
-    // 正文、黑色描边与计数一起应用透明度，避免相交处叠加变暗。
-    // 合成区域上下各多留一行，容纳字体外伸和计数放大动画。
-    var first = 0;
-    var last = _trackTails.length - 1;
-    while (first < last && _trackTails[first] == null) {
-      first++;
-    }
-    while (last > first && _trackTails[last] == null) {
-      last--;
-    }
-    final bounds = Rect.fromLTRB(
-      0,
-      math.max(0.0, (first - 1) * _lineHeight),
-      size.width,
-      math.min(size.height, (last + 2) * _lineHeight),
-    );
-    // saveLayer 的 bounds 只是提示，先裁切以限制离屏缓冲区的范围。
-    canvas.save();
-    canvas.clipRect(bounds, doAntiAlias: false);
-    canvas.saveLayer(bounds, _layerPaint);
-    _paintMessages(canvas, size);
-    canvas.restore();
-    canvas.restore();
-  }
-
-  void _paintMessages(Canvas canvas, Size size) {
     final now = _frameTime;
     for (final message in _messages) {
       final x = message.x;
@@ -283,7 +252,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
           ? (message.track + 1) * _lineHeight - message.body.fill.height
           : message.track * _lineHeight;
       if (x + message.body.width > 0) {
-        message.body.paint(canvas, Offset(x, y));
+        message.body.paint(canvas, Offset(x, y), _stroke);
       }
       if (message.count == 1) continue;
       final countX = x + message.body.width + _countGap;
@@ -301,7 +270,7 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       canvas.save();
       canvas.translate(countX, y + message.body.baseline);
       canvas.scale(fitting * message.scaleAt(now));
-      badge.paint(canvas, Offset(0, -badge.baseline));
+      badge.paint(canvas, Offset(0, -badge.baseline), _stroke);
       canvas.restore();
     }
   }
@@ -317,10 +286,14 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
       }
       return ClipRect(
         child: IgnorePointer(
-          child: RepaintBoundary(
-            child: CustomPaint(
-              painter: _painter,
-              child: const SizedBox.expand(),
+          child: Opacity(
+            opacity: _option.opacity,
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _painter,
+                willChange: true,
+                child: const SizedBox.expand(),
+              ),
             ),
           ),
         ),
@@ -333,7 +306,6 @@ class _RepeatDanmakuScreenState extends State<RepeatDanmakuScreen>
     _controller.running = false;
     _clear(repaint: false);
     _ticker.dispose();
-    _clock.stop();
     _frame.dispose();
     super.dispose();
   }
@@ -362,9 +334,6 @@ class _ScrollingDanmaku {
   final double width;
   final int track;
   final int receivedAt;
-  int startedAt;
-  double startX;
-  double speed;
   double x;
 
   int count = 1;
@@ -380,18 +349,8 @@ class _ScrollingDanmaku {
     required this.width,
     required this.track,
     required this.receivedAt,
-    required this.startX,
-    required this.speed,
-  })  : startedAt = receivedAt,
-        x = startX;
-
-  double positionAt(int now) => startX - (now - startedAt) * speed;
-
-  void changeSpeed(int now, double newSpeed) {
-    x = startX = positionAt(now);
-    startedAt = now;
-    speed = newSpeed;
-  }
+    required this.x,
+  });
 
   _DanmakuText countText(DanmakuOption option, _DanmakuTextCache cache) {
     if (_measuredCount != count) {
@@ -426,7 +385,7 @@ class _ScrollingDanmaku {
   }
 }
 
-// 每个弹幕层独立缓存。字号、字重或描边变化时由 _clear 清空。
+// 每个弹幕层独立缓存。字号或字重变化时由 _clear 清空。
 class _DanmakuTextCache {
   static const _capacity = 48;
   static const _maxLength = 64;
@@ -452,51 +411,63 @@ class _DanmakuTextCache {
 }
 
 class _DanmakuText {
-  static final _strokeStyle = TextStyle(
-    foreground: Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..color = Colors.black,
+  static const _unbounded = ui.ParagraphConstraints(width: double.infinity);
+  // 只跳过整条都是表情的消息，混排仍用同一段落，避免拆字和额外测量。
+  static final _emojiOnly = RegExp(
+    r'^(?:[\u{1F000}-\u{1FAFF}\u2600-\u27BF]|[0-9#*]\uFE0F?\u20E3)'
+    r'(?:[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D\u{E0020}-\u{E007F}\s]|[0-9#*]\uFE0F?\u20E3)*$',
+    unicode: true,
   );
 
-  final TextPainter fill;
   final String _text;
-  final DanmakuOption _option;
-  TextPainter? _outline;
+  final ui.ParagraphStyle _style;
+  late final ui.Paragraph fill;
+  ui.Paragraph? _outline;
+  Paint? _lastStroke;
   // 缓存和每个使用者各持一份引用，淘汰缓存时在场弹幕仍可绘制。
   int _references = 1;
 
-  _DanmakuText(this._text, Color color, this._option)
-      : fill = _makePainter(_text, _option, TextStyle(color: color));
-
-  double get width => fill.width;
-  late final double baseline =
-      fill.computeDistanceToActualBaseline(TextBaseline.alphabetic);
-
-  static TextPainter _makePainter(
-    String text,
-    DanmakuOption option,
-    TextStyle style,
-  ) {
-    return TextPainter(
-      text: TextSpan(
-        text: text,
-        style: style.copyWith(
+  _DanmakuText(this._text, Color color, DanmakuOption option)
+      : _style = ui.ParagraphStyle(
+          textAlign: TextAlign.left,
+          textDirection: TextDirection.ltr,
           fontSize: option.fontSize,
           fontWeight: FontWeight.values[option.fontWeight],
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
+          maxLines: 1,
+        ) {
+    // 普通模式沿用 canvas_danmaku 的 Paragraph 字体设置和直接绘制方式。
+    final builder = ui.ParagraphBuilder(_style)
+      ..pushStyle(ui.TextStyle(color: color))
+      ..addText(_text);
+    fill = builder.build()..layout(_unbounded);
   }
 
-  void paint(Canvas canvas, Offset offset) {
-    if (_option.showStroke) {
-      final outline = _outline ??= _makePainter(_text, _option, _strokeStyle);
-      outline.paint(canvas, offset);
+  late final double width = fill.maxIntrinsicWidth;
+  late final double baseline = fill.alphabeticBaseline;
+
+  ui.Paragraph? _buildOutline(Paint stroke) {
+    final first = _text.codeUnitAt(0);
+    if ((first >= 0xd800 && first <= 0xd83e ||
+            first >= 0x2600 && first <= 0x27bf ||
+            first <= 0x39 && _text.contains('\u20e3')) &&
+        _emojiOnly.hasMatch(_text)) {
+      return null;
     }
-    fill.paint(canvas, offset);
+    final builder = ui.ParagraphBuilder(_style)
+      ..pushStyle(ui.TextStyle(foreground: stroke))
+      ..addText(_text);
+    return builder.build()..layout(_unbounded);
+  }
+
+  void paint(Canvas canvas, Offset offset, Paint? stroke) {
+    if (!identical(_lastStroke, stroke)) {
+      _lastStroke = stroke;
+      _outline?.dispose();
+      _outline = stroke == null ? null : _buildOutline(stroke);
+    }
+    final outline = _outline;
+    if (outline != null) canvas.drawParagraph(outline, offset);
+    canvas.drawParagraph(fill, offset);
   }
 
   _DanmakuText retain() {
