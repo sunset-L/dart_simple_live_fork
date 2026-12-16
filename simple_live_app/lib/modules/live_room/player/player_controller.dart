@@ -404,6 +404,8 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     if (_activeSession == null) await WakelockPlus.disable();
   }
 
+  void onFullScreenChanged(bool fullscreen) {}
+
   Future<void> enterFullScreen() async {
     if (_systemDisposed ||
         fullScreenState.value ||
@@ -417,10 +419,14 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       if (_systemDisposed) return;
       _fullScreenLandscape = isLandscapeVideo;
       fullScreenState.value = true;
+      onFullScreenChanged(true);
       await nativePlayer.setPlayerFullscreen(true, _fullScreenLandscape);
     } catch (e) {
       Log.logPrint(e);
-      if (!_systemDisposed) fullScreenState.value = false;
+      if (!_systemDisposed) {
+        fullScreenState.value = false;
+        onFullScreenChanged(false);
+      }
     } finally {
       if (!_systemDisposed) fullScreenTransitioning.value = false;
     }
@@ -438,9 +444,13 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     clearDanmakuBatch();
     try {
       await nativePlayer.setPlayerFullscreen(false, false);
+      if (!_systemDisposed) onFullScreenChanged(false);
     } catch (e) {
       Log.logPrint(e);
-      if (!_systemDisposed) fullScreenState.value = true;
+      if (!_systemDisposed) {
+        fullScreenState.value = true;
+        onFullScreenChanged(true);
+      }
     } finally {
       if (!_systemDisposed) fullScreenTransitioning.value = false;
     }

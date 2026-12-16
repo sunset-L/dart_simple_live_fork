@@ -14,6 +14,7 @@ import android.text.style.ReplacementSpan
 import android.util.LruCache
 import android.widget.TextView
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
@@ -34,8 +35,17 @@ internal object PlatformEmotes {
     private val mappings = mutableMapOf<String, Map<String, String>?>()
     private val loading = mutableMapOf<String, Image>()
     private val missingImages = mutableSetOf<String>()
-    private val bitmaps = object : LruCache<String, Image>(4 * 1024 * 1024) {
+    // 在场弹幕和聊天 Span 仍持有图片时可以复用，弱引用不延长其生命周期。
+    private val decoded = mutableMapOf<String, WeakReference<Image>>()
+    private var cacheRevision = 0
+    private val bitmaps = object : LruCache<String, Image>(2 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Image) = value.bitmap!!.allocationByteCount
+    }
+
+    fun clearCache() {
+        cacheRevision++
+        bitmaps.evictAll()
+        decoded.clear()
     }
 
     private class Image {
@@ -74,10 +84,15 @@ internal object PlatformEmotes {
 
     private fun image(context: Context, path: String): Image {
         bitmaps.get(path)?.let { return it }
+        decoded[path]?.get()?.let {
+            bitmaps.put(path, it)
+            return it
+        }
         loading[path]?.let { return it }
         val image = Image()
         if (path in missingImages) return image
         loading[path] = image
+        val revision = cacheRevision
         val assets = context.applicationContext.assets
         decoder.execute {
             val bitmap = runCatching {
@@ -91,7 +106,11 @@ internal object PlatformEmotes {
                 loading.remove(path)
                 image.finish(bitmap)
                 // 淘汰缓存时不 recycle，在场弹幕及聊天 Span 可能仍持有图片。
-                if (bitmap == null) missingImages.add(path) else bitmaps.put(path, image)
+                if (bitmap == null) missingImages.add(path)
+                else if (revision == cacheRevision) {
+                    decoded[path] = WeakReference(image)
+                    bitmaps.put(path, image)
+                }
             }
         }
         return image

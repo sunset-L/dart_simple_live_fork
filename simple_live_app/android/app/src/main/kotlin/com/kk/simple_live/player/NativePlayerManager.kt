@@ -551,6 +551,7 @@ class NativePlayerManager private constructor() {
         val audioOnly = !activityVisible && !isFloating && !isFloatingVisible()
         if (backgroundAudioOnly == audioOnly) return
         backgroundAudioOnly = audioOnly
+        if (audioOnly) PlatformEmotes.clearCache()
         val p = player ?: return
         // 回前台先重绑有效输出，再恢复视频；进后台不走截图和过渡动画。
         applySurface()
@@ -1816,6 +1817,7 @@ class NativePlayerManager private constructor() {
     }
 
     fun release() {
+        PlatformEmotes.clearCache()
         pendingFloatingTap = false
         restoreFloatingOnResume = false
         suspendedForLock = false

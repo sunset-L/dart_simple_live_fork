@@ -10,6 +10,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
+import android.os.Looper
+import android.os.MessageQueue
 import android.text.SpannableStringBuilder
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
@@ -75,9 +77,17 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
     private val bottom = LinearLayout(activity)
     private val follow = NativePlayerAction(activity)
     private val latest = TextView(activity)
-    private val chat = ArrayList<Map<*, *>>()
+    private val chat = ArrayDeque<Map<*, *>>(200)
     // 阅读旧消息时冻结显示列表，新消息另存为有界队列，避免截断旧消息挤动视口。
-    private val unreadChat = ArrayList<Map<*, *>>()
+    private val unreadChat = ArrayDeque<Map<*, *>>()
+    private var chatStyleRevision = 0
+    private class ChatBinding(var item: Map<*, *>, var revision: Int)
+    // 第 0 行为直播间标题。ListView 在主线程按位置读取，避免每批复制全部记录。
+    private val chatRows = object : AbstractList<Map<*, *>>() {
+        override val size get() = chat.size + 1
+        override fun get(index: Int): Map<*, *> =
+            if (index == 0) emptyMap<Any, Any>() else chat[index - 1]
+    }
     private var chatScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE
     private val lists = LinkedHashMap<String, ListView>()
     private val adapters = LinkedHashMap<String, RoomAdapter>()
@@ -417,9 +427,11 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             "primaryColor", "tabInactiveColor", "tabDividerColor", "dialogColor", "inputColor",
             "primaryContainerColor", "onPrimaryContainerColor", "errorColor")
         data = values
+        if (themeChanged || changed("chatSize", "chatGap", "chatBubble")) chatStyleRevision++
         if (themeChanged) {
             style = NativePlayerStyle(activity, data)
             danmakuSettings = null
+            scheduleSettingsWarmup()
         }
         if (changedRoom) {
             if (sheet?.tag in listOf("directLinkQuality", "cast")) clearSheet()
@@ -598,23 +610,25 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
     private fun updateLatestButton() {
         latest.visibility = if (!fullscreen && activeTab == "聊天" && !autoScroll) VISIBLE else GONE
     }
-    private fun trimMessages(items: ArrayList<Map<*, *>>) {
-        if (items.size > 200) items.subList(0, items.size - 200).clear()
+    private fun appendChat(queue: ArrayDeque<Map<*, *>>, item: Map<*, *>) {
+        if (queue.size == 200) queue.removeFirst()
+        queue.addLast(item)
     }
     fun addMessages(items: List<*>) {
-        val messages = items.filterIsInstance<Map<*, *>>()
-        if (!autoScroll) {
-            unreadChat.addAll(messages); trimMessages(unreadChat)
-            updateLatestButton()
-            return
+        if (disposed || fullscreen || items.isEmpty()) return
+        // 列表仍绑定在其他标签页后面，未通知 ListView 时不能改变它看到的行数。
+        val visible = autoScroll && activeTab == "聊天"
+        val queue = if (visible) chat else unreadChat
+        for (item in items) if (item is Map<*, *>) appendChat(queue, item)
+        if (visible) {
+            adapters["聊天"]?.refresh()
+            scrollLatest()
         }
-        chat.addAll(messages); trimMessages(chat)
-        if (!fullscreen && activeTab == "聊天") { adapters["聊天"]?.refresh(); scrollLatest() }
     }
     fun clearMessages() { chat.clear(); unreadChat.clear(); if (!fullscreen) adapters["聊天"]?.refresh() }
     private fun scrollLatest() {
         if (unreadChat.isNotEmpty()) {
-            chat.addAll(unreadChat); unreadChat.clear(); trimMessages(chat)
+            while (unreadChat.isNotEmpty()) appendChat(chat, unreadChat.removeFirst())
             adapters["聊天"]?.refresh()
         }
         latest.visibility = GONE
@@ -653,7 +667,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         var items: List<Map<*, *>> = emptyList()
         fun refresh() {
             items = when (mode) {
-                "聊天" -> listOf(mapOf("title" to (data["title"] ?: "直播间"))) + chat
+                "聊天" -> chatRows
                 "SC" -> maps("superChats"); "关注" -> maps("follows"); "历史" -> maps("history")
                 else -> (if (data["autoExitEnabled"] == true) listOf(mapOf("action" to "countdown")) else emptyList()) + listOf(
                     mapOf("text" to "聊天区", "action" to "heading"), mapOf("action" to "chatGroup"),
@@ -686,6 +700,10 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 }
             }
             val gap = (data["chatGap"] as? Number)?.toInt() ?: 4
+            val oldText = if (recycled is ChatBubbleRow) recycled.message else recycled as? TextView
+            val bound = oldText?.tag as? ChatBinding
+            if (recycled != null && bound != null && bound.item === item &&
+                bound.revision == chatStyleRevision) return recycled
             val bubble = if (getItemViewType(position) == 2) {
                 (recycled as? ChatBubbleRow ?: ChatBubbleRow()).apply { bind(gap) }
             } else null
@@ -696,18 +714,18 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 text.text = item["text"]?.toString() ?: ""; text.setPadding(dp(12), dp(12), dp(12), dp(12))
                 text.background = NativeIcons.background((item["color"] as? Number)?.toInt() ?: style.surface, dp(8).toFloat())
             } else {
+                if (bound == null) text.tag = ChatBinding(item, chatStyleRevision)
+                else { bound.item = item; bound.revision = chatStyleRevision }
                 if (bubble == null) text.setPadding(dp(12), dp(gap), dp(12), dp(gap))
                 val name = item["userName"]?.toString() ?: ""; val prefix = if (name.isEmpty() || name == "LiveSysMessage") "" else "$name："
                 val content = item["message"]?.toString() ?: ""
                 val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
                 val rendered = if (name == "LiveSysMessage") content else
                     PlatformEmotes.chatText(text, siteId, content, text.textSize * 1.4f)
-                text.text = SpannableStringBuilder(prefix).apply {
+                text.text = if (prefix.isEmpty()) rendered else SpannableStringBuilder(prefix).apply {
                     append(rendered)
-                    if (prefix.isNotEmpty()) {
-                        val color = if (bubble == null) Color.GRAY else style.chatNicknameColor
-                        setSpan(ForegroundColorSpan(color), 0, prefix.length, 0)
-                    }
+                    val color = if (bubble == null) Color.GRAY else style.chatNicknameColor
+                    setSpan(ForegroundColorSpan(color), 0, prefix.length, 0)
                 }
                 if (name == "LiveSysMessage") text.setTextColor(Color.GRAY)
             }
@@ -1058,17 +1076,57 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
-    private class DanmakuSettings(val content: ScrollView, val bind: () -> Unit)
+    private class DanmakuSettings(
+        val content: ScrollView,
+        val buildNext: () -> Boolean,
+        val bind: () -> Unit,
+    )
     private var danmakuSettings: DanmakuSettings? = null
+    // 进房动画结束后，每次主线程空闲只准备一行，避免集中创建所有滑块。
+    private val prepareSettingsRow = MessageQueue.IdleHandler {
+        if (disposed || !isShown || windowVisibility != VISIBLE) false
+        else settingsPanel().buildNext()
+    }
+    private val startSettingsWarmup = Runnable {
+        Looper.myQueue().addIdleHandler(prepareSettingsRow)
+    }
+
+    private fun settingsPanel(): DanmakuSettings =
+        danmakuSettings ?: createDanmakuSettings().also { danmakuSettings = it }
+
+    private fun stopSettingsWarmup() {
+        removeCallbacks(startSettingsWarmup)
+        Looper.myQueue().removeIdleHandler(prepareSettingsRow)
+    }
+
+    private fun scheduleSettingsWarmup() {
+        if (disposed || !isAttachedToWindow) return
+        stopSettingsWarmup()
+        postDelayed(startSettingsWarmup, 600L)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        scheduleSettingsWarmup()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopSettingsWarmup()
+        super.onDetachedFromWindow()
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         danmakuSettings = null
+        scheduleSettingsWarmup()
     }
 
     private fun showDanmakuSettings() {
+        stopSettingsWarmup()
+        val settings = settingsPanel()
+        // 提前打开时同步补齐余下的行，再开始弹窗入场动画。
+        while (settings.buildNext()) { }
         val popup = beginSheet("弹幕设置")
-        val settings = danmakuSettings ?: createDanmakuSettings().also { danmakuSettings = it }
         val content = settings.content
         (content.parent as? ViewGroup)?.removeView(content)
         settings.bind()
@@ -1109,7 +1167,10 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             Triple("显示区域", "area", 2..20), Triple("滚动时长", "duration", 5..15),
             Triple("顶部边距", "topMargin", 0..72), Triple("底部边距", "bottomMargin", 0..72),
         )
-        for ((label, key, range) in entries) {
+        val remaining = entries.iterator()
+        fun buildNext(): Boolean {
+            if (!remaining.hasNext()) return false
+            val (label, key, range) = remaining.next()
             val target = if (key == "dedupWindowSeconds") dedupTime else box
             val percent = key == "opacity" || key == "area"
             val scale = when (key) { "strokeWidth" -> 10.0; "opacity", "area" -> 20.0; else -> 1.0 }
@@ -1140,8 +1201,11 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             }
             binders.add {
                 val value = (data[key] as? Number)?.toDouble() ?: fallback
-                slider.progress = (value * scale - range.first).roundToInt().coerceIn(0, slider.max)
-                heading.text = displayValue(slider.progress + range.first)
+                val step = (value * scale - range.first).roundToInt().coerceIn(0, slider.max)
+                if (slider.progress != step || heading.text.isEmpty()) {
+                    slider.progress = step
+                    heading.text = displayValue(step + range.first)
+                }
             }
             slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
@@ -1150,10 +1214,12 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 override fun onStartTrackingTouch(s: SeekBar) = Unit
                 override fun onStopTrackingTouch(s: SeekBar) { onAction(key, if (scale != 1.0) (s.progress + range.first) / scale else s.progress + range.first) }
             }); target.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
+            if (remaining.hasNext()) return true
+            box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))
+            return false
         }
-        box.addView(action("settings", "关键词屏蔽") { onAction("shieldSettings", null) }, LinearLayout.LayoutParams(-1, dp(48)))
         val content = ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(box) }
-        return DanmakuSettings(content) {
+        return DanmakuSettings(content, ::buildNext) {
             binding = true
             dedupToggle.isChecked = data["dedupEnabled"] == true
             for (bind in binders) bind()
@@ -1436,5 +1502,17 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         popup.panel.addView(action("followFilled", "确定取消") { onAction("unfollow", null); popup.dismiss() }, LinearLayout.LayoutParams(-1, dp(48)))
     }
     private fun showMessageActions(text: String) { choose("弹幕操作", listOf("复制", "屏蔽该关键词"), -1) { onAction(if (it == 0) "copyMessage" else "addShield", text) } }
-    fun dispose() { disposed = true; clearAutoExitPrompt(); clearSheet(); pager.dispose(); lists.values.forEach { it.adapter = null }; chat.clear(); unreadChat.clear(); NativeAvatar.clear(avatar); video.dispose() }
+    fun dispose() {
+        disposed = true
+        stopSettingsWarmup()
+        danmakuSettings = null
+        clearAutoExitPrompt()
+        clearSheet()
+        pager.dispose()
+        lists.values.forEach { it.adapter = null }
+        chat.clear()
+        unreadChat.clear()
+        NativeAvatar.clear(avatar)
+        video.dispose()
+    }
 }

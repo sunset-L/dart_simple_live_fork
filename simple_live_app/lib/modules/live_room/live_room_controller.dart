@@ -83,10 +83,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   RxList<LiveSuperChatMessage> superChats = RxList<LiveSuperChatMessage>();
 
-  /// 滚动控制
-
-  /// 聊天信息
-  final messages = ListQueue<LiveMessage>(200);
+  /// 已显示的记录由原生列表保管，全屏期间只保留最近 200 条未同步的消息引用。
+  static const _chatLimit = 200;
+  final messages = ListQueue<LiveMessage>(_chatLimit);
 
   /// 清晰度数据
   RxList<LivePlayQuality> qualites = RxList<LivePlayQuality>();
@@ -394,7 +393,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   List<Map<String, dynamic>> _nativeFollows = [];
   List<Map<String, dynamic>> _nativeHistory = [];
-  final _pendingNativeMessages = <Map<String, dynamic>>[];
   Timer? _nativeMessageTimer;
 
   Map<String, dynamic> _nativeMessage(LiveMessage message) => {
@@ -403,21 +401,42 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         'message': message.message,
       };
 
-  void _queueNativeMessage(LiveMessage message) {
-    if (_disposed || isBackground || fullScreenState.value) return;
-    _pendingNativeMessages.add(_nativeMessage(message));
-    _nativeMessageTimer ??= Timer(const Duration(milliseconds: 50), () {
-      _nativeMessageTimer = null;
-      if (_disposed || fullScreenState.value) {
-        _pendingNativeMessages.clear();
-        return;
-      }
-      final batch = _pendingNativeMessages.toList();
-      _pendingNativeMessages.clear();
-      unawaited(nativePlayer.addPlayerMessages(batch).catchError((e) {
-        Log.logPrint(e);
-      }));
-    });
+  void _queueNativeMessage(LiveMessage message, {required bool fullscreen}) {
+    if (messages.length >= _chatLimit) messages.removeFirst();
+    messages.add(message);
+    if (fullscreen) return;
+    _nativeMessageTimer ??=
+        Timer(const Duration(milliseconds: 50), _flushNativeMessages);
+  }
+
+  void _cancelChatTimer() {
+    _nativeMessageTimer?.cancel();
+    _nativeMessageTimer = null;
+  }
+
+  void _flushNativeMessages() {
+    _cancelChatTimer();
+    if (_disposed ||
+        isBackground ||
+        fullScreenState.value ||
+        messages.isEmpty) {
+      return;
+    }
+    final batch = messages.map(_nativeMessage).toList(growable: false);
+    messages.clear();
+    unawaited(nativePlayer.addPlayerMessages(batch).catchError((e) {
+      Log.logPrint(e);
+    }));
+  }
+
+  @override
+  void onFullScreenChanged(bool fullscreen) {
+    if (fullscreen) {
+      _cancelChatTimer();
+    } else {
+      // 只追加未发送的消息，保留用户正在阅读的旧消息和滚动位置。
+      _flushNativeMessages();
+    }
   }
 
   Future<void> _reloadNativeRooms({
@@ -516,17 +535,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _nativeRoomRefreshRevision++;
       if (!_disposed) syncNativePage();
     }
-  }
-
-  @override
-  Future<void> exitFull() async {
-    await super.exitFull();
-    if (_disposed || fullScreenState.value) return;
-    _pendingNativeMessages.clear();
-    _nativeMessageTimer?.cancel();
-    _nativeMessageTimer = null;
-    await nativePlayer
-        .replacePlayerMessages(messages.map(_nativeMessage).toList());
   }
 
   @override
@@ -1061,15 +1069,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 接收到WebSocket信息
   void onWSMessage(LiveMessage msg) {
-    if (_backgroundPlaybackSuspended || isBackground) return;
+    if (_disposed || _backgroundPlaybackSuspended || isBackground) return;
     if (msg.type == LiveMessageType.chat) {
       if (DanmakuShielder.shouldBlock(msg)) return;
-      _rememberMessage(msg);
-      if (!liveStatus.value ||
-          !fullScreenState.value ||
-          !showDanmakuState.value) {
-        return;
-      }
+      final fullscreen = fullScreenState.value;
+      _queueNativeMessage(msg, fullscreen: fullscreen);
+      if (!fullscreen || !liveStatus.value || !showDanmakuState.value) return;
       addDanmakuItem(FloatingDanmakuItem(
         siteId: site.id,
         text: msg.message,
@@ -1086,19 +1091,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 添加一条系统消息
   void addSysMsg(String msg) {
+    if (_disposed || isBackground || fullScreenState.value) return;
     final message = LiveMessage(
       type: LiveMessageType.chat,
       userName: "LiveSysMessage",
       message: msg,
       color: LiveMessageColor.white,
     );
-    _rememberMessage(message);
-  }
-
-  void _rememberMessage(LiveMessage message) {
-    if (messages.length >= 200) messages.removeFirst();
-    messages.add(message);
-    _queueNativeMessage(message);
+    _queueNativeMessage(message, fullscreen: false);
   }
 
   /// 接收到WebSocket关闭信息
@@ -3108,8 +3108,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 切房时同步取消尚未发送的全屏批次。
     clearDanmakuBatch();
     liveDanmaku.stop();
+    _cancelChatTimer();
     messages.clear();
-    _pendingNativeMessages.clear();
     superChats.clear();
 
     unawaited(nativePlayer.clearFullscreenDanmaku().catchError((e) {
@@ -3322,9 +3322,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
       Log.logPrint(e);
     });
     _liveDurationTimer?.cancel();
-    _nativeMessageTimer?.cancel();
-    _nativeMessageTimer = null;
-    _pendingNativeMessages.clear();
+    _cancelChatTimer();
     superChats.clear();
     unawaited(nativePlayer.clearFullscreenDanmaku().catchError((e) {
       Log.logPrint(e);
@@ -3347,6 +3345,7 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     final streamStopped = _backgroundPlaybackSuspended;
     _backgroundPlaybackSuspended = false;
     isBackground = false;
+    _flushNativeMessages();
     _resumeAutoExitCountdown();
     if (streamStopped) {
       _shouldAdoptStream = false;
@@ -3471,8 +3470,8 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     _nativeRoomWorker?.dispose();
     _nativeFollowWorker?.dispose();
     _historyLiveStatus.dispose();
-    _nativeMessageTimer?.cancel();
-    _pendingNativeMessages.clear();
+    _cancelChatTimer();
+    messages.clear();
     _cancelDouyinResolutionCheck();
     _clearPendingDouyinWebSwitch();
     _stablePlaybackTimer?.cancel();
