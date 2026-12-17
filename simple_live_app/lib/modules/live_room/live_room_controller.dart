@@ -137,6 +137,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   Timer? autoExitTimer;
   DateTime? _autoExitDeadline;
+  Duration? _autoExitRemainingBeforeFloating;
 
   /// 设置的自动关闭时间（分钟）
   var autoExitMinutes = 60.obs;
@@ -570,6 +571,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _cancelUrlRefresh();
       disposeStream();
       autoExitTimer?.cancel();
+      if (_autoExitDeadline != null) {
+        final remaining = _autoExitDeadline!.difference(DateTime.now());
+        _autoExitRemainingBeforeFloating =
+            remaining.isNegative ? Duration.zero : remaining;
+        _autoExitDeadline = null;
+      }
       _pausePageUpdates();
       _handOverToFloating();
       return;
@@ -792,6 +799,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     isFloating.value = false;
     isPlayerHandedOver = false;
     if (resumePage) {
+      final remaining = _autoExitRemainingBeforeFloating;
+      if (remaining != null) {
+        _autoExitDeadline = DateTime.now().add(remaining);
+        _autoExitRemainingBeforeFloating = null;
+      }
       initStream();
       _resumeAutoExitCountdown();
     }
@@ -905,6 +917,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void setAutoExit() {
     autoExitTimer?.cancel();
     autoExitTimer = null;
+    _autoExitRemainingBeforeFloating = null;
     if (!autoExitEnable.value) {
       _autoExitDeadline = null;
       countdown.value = 0;
@@ -926,9 +939,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       // 后台只保留一次到点唤醒，不逐秒刷新不可见倒计时。
       final delay = _autoExitDeadline!.difference(DateTime.now());
       autoExitTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
-        if (_disposed || !isBackground || !autoExitEnable.value) return;
+        if (_disposed ||
+            !autoExitEnable.value ||
+            isFloating.value ||
+            FloatingSession.instance.isFloating.value ||
+            isPlayerHandedOver) {
+          return;
+        }
         _autoExitDeadline = null;
-        unawaited(showAutoExitPrompt());
+        if (isBackground || _backgroundAudioEnabled) {
+          _stopBackgroundPlaybackStream(explicitStop: true);
+        } else {
+          unawaited(showAutoExitPrompt());
+        }
       });
       return;
     }
@@ -953,10 +976,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   bool _closingLiveRoom = false;
 
   Future<void> showAutoExitPrompt() async {
-    if (_disposed || _closingLiveRoom || _autoExitPromptShowing) {
+    if (_disposed ||
+        _closingLiveRoom ||
+        _autoExitPromptShowing ||
+        isFloating.value ||
+        FloatingSession.instance.isFloating.value ||
+        isPlayerHandedOver) {
       return;
     }
-    if (isBackground) {
+    if (isBackground || _backgroundAudioEnabled) {
       // 后台没有用户可以确认倒计时弹窗；到点直接停播，不创建隐藏的界面。
       _stopBackgroundPlaybackStream(explicitStop: true);
       return;
