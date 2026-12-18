@@ -226,6 +226,9 @@ class LocalStorageService extends GetxService {
   }
 
   static const _sensitiveKeys = {
+    kDouyuAuth,
+    kDouyuAuthorization,
+    kDouyuRenewalCredentials,
     kDouyinCookie,
     kDouyinAuthorization,
     kKuaishouCookie,

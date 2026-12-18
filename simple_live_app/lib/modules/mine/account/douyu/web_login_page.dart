@@ -3,6 +3,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/modules/mine/account/douyu/web_login_controller.dart';
+import 'package:simple_live_app/services/douyu_web_login.dart';
 
 /// 斗鱼网页登录授权页
 ///
@@ -53,25 +54,7 @@ class DouyuWebLoginPage extends GetView<DouyuWebLoginController> {
               onWebViewCreated: controller.onWebViewCreated,
               onLoadStop: controller.onLoadStop,
               onUpdateVisitedHistory: controller.onUpdateVisitedHistory,
-              initialSettings: InAppWebViewSettings(
-                // 用桌面端 UA，不用移动端。
-                //
-                // 原因：移动 UA 下斗鱼会把 www.douyu.com 重定向到 m.douyu.com，
-                // 登录态可能只落在移动站域名下。而 Android 的
-                // CookieManager.getCookie(url) 是**按域名匹配**的，
-                // 域名一旦错位就读不到 dy_auth（表现为「明明登录了却说没登录」）。
-                // 桌面端 UA 加上 sec-ch-ua 缺失时斗鱼仍会重定向，
-                // 但在 www 与 m 两处都查一遍即可覆盖（见 controller 的候选域名）。
-                userAgent:
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43",
-                useShouldOverrideUrlLoading: false,
-                javaScriptEnabled: true,
-                domStorageEnabled: true,
-                thirdPartyCookiesEnabled: true,
-                // 让 WebView 与 CookieManager 共用同一份 cookie store。
-                // 不开这个，WebView 内的登录态可能不落到能被 getCookies 读到的地方。
-                sharedCookiesEnabled: true,
-              ),
+              initialSettings: DouyuWebLogin.settings(),
             ),
           ),
         ],

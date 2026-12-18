@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/web_login_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
+import 'package:simple_live_app/services/douyu_web_login.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 /// 从原生 Cookie store 读取同一 URL 下的完整授权快照，包含 HttpOnly 票据。
@@ -38,7 +39,7 @@ class DouyuWebLoginController extends WebLoginController {
     }
     await controller.loadUrl(
       urlRequest: URLRequest(
-        url: WebUri('https://www.douyu.com/member/login'),
+        url: WebUri(DouyuWebLogin.url),
       ),
     );
   }
@@ -151,7 +152,8 @@ class DouyuWebLoginController extends WebLoginController {
             service.authInvalid.value && values['dy_auth'] == service.auth;
         await service.saveAuthorization(records);
         if (isWebLoginClosed) return false;
-        if (sameRejectedAuth && !await service.renewAuthorization()) {
+        if (sameRejectedAuth &&
+            !await service.renewAuthorization(allowWebRefresh: false)) {
           failureMessage.value = '当前斗鱼票据仍未恢复，请在页面完成登录后重试';
           return false;
         }
