@@ -234,11 +234,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           return changed;
         }
         Map<String, dynamic> result = fallback;
-        if (liveSite is BiliBiliSite || liveSite is DouyuSite) {
+        if (liveSite is BiliBiliSite ||
+            liveSite is DouyuSite ||
+            _huyaUrlExpired(expectedUrl)) {
           if (selectedQuality == null || roomDetail == null) {
             return {'error': '当前画质尚未确认，请等待播放后重试投屏'};
           }
-          if (liveSite is BiliBiliSite) {
+          if (liveSite is HuyaSite) {
+            // 电视需要新建连接，单独取同画质、同线路的地址，不打断手机播放。
+            final sources = await liveSite.getPlayUrls(
+                detail: roomDetail, quality: selectedQuality);
+            if (!isCurrent()) return changed;
+            final line =
+                _PlaybackLineSelection.fromUrl(currentLineIndex, expectedUrl);
+            final url = sources.urls.firstWhere(line.matches, orElse: () => '');
+            if (url.isEmpty || _huyaUrlExpired(url)) {
+              return {'error': '当前虎牙线路暂不可用，请更换线路后重试投屏'};
+            }
+            result = {
+              ...fallback,
+              'urls': [_effectivePlayUrl(url)],
+            };
+          } else if (liveSite is BiliBiliSite) {
             final sources = await liveSite.getCastPlayUrlsByRoomId(
               roomId: roomDetail.roomId,
               quality: selectedQuality,
@@ -1352,10 +1369,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       } else {
         final actual = await nativePlayer.getCurrentUrl();
         if (!_isPlaybackCurrent(generation)) return;
-        currentQuality = playQualites.indexWhere((item) =>
-            item.data is List &&
-            (item.data as List).any((url) =>
-                _lineIdentity(url.toString()) == _lineIdentity(actual ?? '')));
+        currentQuality = FloatingSession.instance
+            .findPlayingQuality(site, playQualites, actual ?? '');
         if (currentQuality < 0) {
           currentQualityInfo.value = "当前画质待确认";
           throw const _PlaybackSelectionUnavailable("无法确认小窗当前画质，请手动选择，未切换默认画质");
@@ -1653,9 +1668,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   /// 重新获取播放地址并恢复到当前线路继续播放
-  /// - 直播平台的取流地址普遍带时效签名（斗鱼的 wsSecret/wsTime，虎牙的 txSecret 等），
-  ///   长时间播放后地址会失效。此时单纯 player.jump() 回到旧地址没有任何意义，
-  ///   必须重新请求后端换取新地址。
+  /// - 虎牙已建立的连接可继续播放，断流后按原画质、线路重新取址。
   /// - [lineIndex] 为恢复后要使用的线路下标，默认沿用当前线路。
   Future<void> refreshPlayUrlAndResume({
     int? lineIndex,
@@ -1809,6 +1822,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         playHeaders = playUrl.headers;
         currentLineIndex = -1;
         throw const _PlaybackSelectionUnavailable("所选线路暂不可用，请手动选择其他线路，画质未更改");
+      }
+      if (_huyaUrlExpired(playUrl.urls[targetLine])) {
+        throw StateError('虎牙返回的直播地址已过期');
       }
       playUrls.value = playUrl.urls;
       playHeaders = playUrl.headers;
@@ -2281,6 +2297,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _resetPlaybackRecovery();
     currentLineIndex = index;
     startHealthCheck();
+    if (_huyaUrlExpired(playUrls[index])) {
+      _rememberCurrentLine();
+      _beginLineConnection();
+      unawaited(refreshPlayUrlAndResume(forceReload: true));
+      return;
+    }
     _playCurrentLine(forceReload: true, preserveFrame: true);
   }
 
@@ -2317,9 +2339,18 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _urlFetchedAt = DateTime.now();
   }
 
+  bool _huyaUrlExpired(String url) {
+    if (site.id != Constant.kHuya) return false;
+    final now = DateTime.now();
+    final expiry = LiveStreamExpiry.expiresAt(url,
+        siteId: site.id, fetchedAt: _urlFetchedAt ?? now);
+    return expiry != null && !expiry.isAfter(now);
+  }
+
   void _scheduleUrlRefresh() {
-    _urlRefreshTimer?.cancel();
-    _urlRefreshTimer = null;
+    _cancelUrlRefresh();
+    // 虎牙签名到期不代表已建立的 FLV 连接中断，健康播放时不主动换源。
+    if (site.id == Constant.kHuya) return;
     if (_disposed ||
         _closingLiveRoom ||
         _recoveryStopped ||
@@ -2527,7 +2558,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         if (!isCurrent()) return;
         Log.d(
             "直播恢复：$cause，线路${currentLineIndex + 1}，重试=$mediaErrorRetryCount，轮次=$_recoveryRounds");
-        if (!immediate && playUrls.isNotEmpty && mediaErrorRetryCount < 2) {
+        // 虎牙不定时续期，首次故障重新取当前线路，再失败则走下方的备用线路。
+        if (site.id == Constant.kHuya) {
+          if (mediaErrorRetryCount == 0 &&
+              currentQuality >= 0 &&
+              currentQuality < qualites.length &&
+              detail.value != null) {
+            mediaErrorRetryCount++;
+            await refreshPlayUrlAndResume(forceReload: true);
+            continue;
+          }
+        } else if (!immediate &&
+            playUrls.isNotEmpty &&
+            mediaErrorRetryCount < 2) {
           mediaErrorRetryCount++;
           await _switchToCurrentLine();
           continue;

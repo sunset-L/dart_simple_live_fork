@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
+import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/models/db/history.dart';
@@ -111,6 +112,26 @@ class FloatingSession {
     return uri == null ? url : '${uri.host}${uri.path}';
   }
 
+  /// 引擎重建后按原生播放器的实际地址恢复画质，无法确认时不自动选档。
+  int findPlayingQuality(
+      Site site, List<LivePlayQuality> qualities, String url) {
+    if (url.isEmpty) return -1;
+    if (site.id == Constant.kHuya) {
+      // HuyaSite 的画质数据是线路和码率，原始码率为 0 时地址省略 ratio。
+      final uri = Uri.tryParse(url);
+      if (uri == null || !uri.path.endsWith('.flv')) return -1;
+      final rate = int.tryParse(uri.queryParameters['ratio'] ?? '0');
+      if (rate == null) return -1;
+      return qualities.indexWhere(
+          (item) => item.data is Map && item.data['bitRate'] == rate);
+    }
+    final identity = _lineIdentity(url);
+    return qualities.indexWhere((item) =>
+        item.data is List &&
+        (item.data as List)
+            .any((entry) => _lineIdentity(entry.toString()) == identity));
+  }
+
   void updatePlaybackMetadata({
     LivePlayQuality? quality,
     required int lineIndex,
@@ -166,13 +187,9 @@ class FloatingSession {
         final qualities = await _requests
             .run(() => targetSite.liveSite.getPlayQualites(detail: detail));
         if (!isCurrent()) return;
-        // 引擎重建后通过实际地址找回档位，不擅自切到另一画质。
-        final matches = qualities.where((item) =>
-            item.data is List &&
-            (item.data as List).any((url) =>
-                _lineIdentity(url.toString()) == _lineIdentity(_lineUrl)));
-        if (matches.isEmpty) throw StateError("无法确认小窗当前画质，请返回直播页重新选择");
-        quality = matches.first;
+        final index = findPlayingQuality(targetSite, qualities, _lineUrl);
+        if (index < 0) throw StateError("无法确认小窗当前画质，请返回直播页重新选择");
+        quality = qualities[index];
       }
       final fetchedAt = DateTime.now();
       final selectedQuality = quality;
@@ -269,11 +286,12 @@ class FloatingSession {
     }
   }
 
-  /// 小窗与直播页使用相同的平台期限，未知期限不猜成固定 7 分钟。
+  /// 虎牙和直播页一样只在发生故障时重新取流，小窗健康检查独立运行。
   void _startRefreshTimer() {
-    _refreshTimer?.cancel();
+    _stopRefreshTimer();
     if (_suspendedForLock ||
         _site == null ||
+        _site!.id == Constant.kHuya ||
         _lineUrl.isEmpty ||
         !isFloating.value) {
       return;
