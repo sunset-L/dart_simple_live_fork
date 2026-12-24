@@ -79,8 +79,6 @@ object NativeIcons {
                 "link" -> Pair(material, 0xe380)
                 "openApp" -> Pair(material, 0xe45c)
                 "aspect" -> Pair(material, 0xee94)
-                "vidicon" -> Pair(remix, 0xf288)
-                "warning" -> Pair(remix, 0xeca1)
                 else -> Pair(material, 0xe5d3)
         }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; typeface = glyph.first; textAlign = Paint.Align.CENTER }

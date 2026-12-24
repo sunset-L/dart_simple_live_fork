@@ -74,8 +74,6 @@ class NativePlayerView(
     }
     private val title = TextView(activity)
     private val tip = TextView(activity)
-    private val statusIcon = android.widget.ImageView(activity)
-    private val statusCard = LinearLayout(activity)
     private val statusBackground = NativeIcons.background(0xD9181A1F.toInt(), dp(20).toFloat()).apply {
         setStroke(dp(1), 0x33FFFFFF)
     }
@@ -139,14 +137,6 @@ class NativePlayerView(
         addView(superChatScroll, LayoutParams(dp(280), -2, Gravity.START or Gravity.BOTTOM).apply {
             leftMargin = dp(24); topMargin = dp(64); bottomMargin = dp(64)
         })
-        statusCard.orientation = LinearLayout.HORIZONTAL
-        statusCard.gravity = Gravity.CENTER_VERTICAL
-        statusCard.setPadding(dp(14), dp(9), dp(16), dp(9))
-        statusCard.background = statusBackground
-        statusCard.elevation = dp(4).toFloat()
-        statusCard.visibility = GONE
-        statusIcon.setImageDrawable(NativeIcons.drawable("vidicon", 0xFFD7DBE2.toInt()))
-        statusCard.addView(statusIcon, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) })
         status.setTextColor(Color.WHITE)
         status.textSize = 15f
         status.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -155,8 +145,11 @@ class NativePlayerView(
         status.maxLines = 3
         status.ellipsize = TextUtils.TruncateAt.END
         status.maxWidth = dp(280)
-        statusCard.addView(status, LinearLayout.LayoutParams(-2, -2))
-        addView(statusCard, LayoutParams(-2, -2, Gravity.CENTER).apply {
+        status.setPadding(dp(18), dp(10), dp(18), dp(10))
+        status.background = statusBackground
+        status.elevation = dp(3).toFloat()
+        status.visibility = GONE
+        addView(status, LayoutParams(-2, -2, Gravity.CENTER).apply {
             leftMargin = dp(20); rightMargin = dp(20)
         })
         topBar.gravity = Gravity.CENTER_VERTICAL
@@ -356,11 +349,7 @@ class NativePlayerView(
             val isError = values["statusKind"] == "error"
             statusBackground.setColor(if (isError) 0xE82B2321.toInt() else 0xD9181A1F.toInt())
             statusBackground.setStroke(dp(1), if (isError) 0x66FFD166 else 0x33FFFFFF)
-            statusIcon.setImageDrawable(NativeIcons.drawable(
-                if (isError) "warning" else "vidicon",
-                if (isError) 0xFFFFD166.toInt() else 0xFFD7DBE2.toInt(),
-            ))
-            statusCard.visibility = if (status.text.isEmpty()) GONE else VISIBLE
+            status.visibility = if (status.text.isEmpty()) GONE else VISIBLE
         }
         if (changed("status", "preparingPlayback", "playbackSuspended")) updateLoading()
         if (changed("floatingEnabled")) floating?.visibility = if (values["floatingEnabled"] == true) VISIBLE else GONE
