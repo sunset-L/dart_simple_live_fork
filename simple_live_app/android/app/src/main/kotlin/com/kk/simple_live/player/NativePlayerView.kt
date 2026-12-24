@@ -74,6 +74,8 @@ class NativePlayerView(
     }
     private val title = TextView(activity)
     private val tip = TextView(activity)
+    private val statusIcon = android.widget.ImageView(activity)
+    private val statusCard = LinearLayout(activity)
     private val status = TextView(activity)
     private var metricsText: TextView? = null
     private val superChat = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -134,12 +136,27 @@ class NativePlayerView(
         addView(superChatScroll, LayoutParams(dp(280), -2, Gravity.START or Gravity.BOTTOM).apply {
             leftMargin = dp(24); topMargin = dp(64); bottomMargin = dp(64)
         })
+        statusCard.orientation = LinearLayout.HORIZONTAL
+        statusCard.gravity = Gravity.CENTER_VERTICAL
+        statusCard.setPadding(dp(14), dp(10), dp(16), dp(10))
+        statusCard.background = NativeIcons.background(0xD9181A1F.toInt(), dp(20).toFloat()).apply {
+            setStroke(dp(1), 0x33FFFFFF)
+        }
+        statusCard.elevation = dp(4).toFloat()
+        statusCard.visibility = GONE
+        statusIcon.setImageDrawable(NativeIcons.drawable("vidicon", 0xFFD7DBE2.toInt()))
+        statusCard.addView(statusIcon, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) })
         status.setTextColor(Color.WHITE)
         status.textSize = 16f
         status.gravity = Gravity.CENTER
-        status.setBackgroundColor(0xBB000000.toInt())
-        status.visibility = GONE
-        addView(status, LayoutParams(-1, dp(72), Gravity.CENTER))
+        status.includeFontPadding = false
+        status.maxLines = 3
+        status.ellipsize = TextUtils.TruncateAt.END
+        status.maxWidth = dp(280)
+        statusCard.addView(status, LinearLayout.LayoutParams(-2, -2))
+        addView(statusCard, LayoutParams(-2, -2, Gravity.CENTER).apply {
+            leftMargin = dp(24); rightMargin = dp(24)
+        })
         topBar.gravity = Gravity.CENTER_VERTICAL
         topBar.setBackgroundColor(0x99000000.toInt())
         topBar.background = android.graphics.drawable.GradientDrawable(
@@ -332,9 +349,14 @@ class NativePlayerView(
             val line = (values["lineIndex"] as? Number)?.toInt() ?: -1
             lineChip.text = if (line >= 0) "线路 ${line + 1}" else "线路"
         }
-        if (changed("status")) {
+        if (changed("status", "statusKind")) {
             status.text = (values["status"]?.toString() ?: "").takeUnless { it.startsWith("正在加载") } ?: ""
-            status.visibility = if (status.text.isEmpty()) GONE else VISIBLE
+            val isError = values["statusKind"] == "error"
+            statusIcon.setImageDrawable(NativeIcons.drawable(
+                if (isError) "warning" else "vidicon",
+                if (isError) 0xFFFFD166.toInt() else 0xFFD7DBE2.toInt(),
+            ))
+            statusCard.visibility = if (status.text.isEmpty()) GONE else VISIBLE
         }
         if (changed("status", "preparingPlayback", "playbackSuspended")) updateLoading()
         if (changed("floatingEnabled")) floating?.visibility = if (values["floatingEnabled"] == true) VISIBLE else GONE

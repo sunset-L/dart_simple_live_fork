@@ -398,6 +398,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                   'endTime': sc.endTime.millisecondsSinceEpoch,
                 })
             .toList(),
+        'statusKind': loadError.value || errorMsg.value.isNotEmpty
+            ? 'error'
+            : detailLoaded.value && !liveStatus.value
+                ? 'offline'
+                : '',
         'status': loadError.value
             ? errorInfo.title
             : errorMsg.value.isNotEmpty
@@ -405,7 +410,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                 : !detailLoaded.value
                     ? '正在加载直播间…'
                     : !liveStatus.value
-                        ? '主播未开播'
+                        ? '主播暂未开播'
                         : '',
       };
 
