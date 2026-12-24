@@ -140,7 +140,7 @@ export function usePlaybackSession(site: string, roomId: string) {
     };
   }, [site, roomId, reload]);
   useEffect(() => {
-    if (!source?.expiresAt || !quality) return;
+    if (site === "huya" || !source?.expiresAt || !quality) return;
     const remaining = Math.max(30000, source.expiresAt - Date.now() - 30000);
     const timer = setTimeout(
       () => void choose(quality),
@@ -171,6 +171,24 @@ export function usePlaybackSession(site: string, roomId: string) {
       setSource(playing);
     },
     refresh: useCallback(() => setReload((value) => value + 1), []),
+    renewLine: useCallback(
+      async (target: Source): Promise<Source | null> => {
+        const currentQuality = selected.current;
+        if (site !== "huya" || !currentQuality) return null;
+        const result = await playbackApi.sources(site, roomId, currentQuality);
+        const items = result.items;
+        if (!items.length) return null;
+        remember(items, currentQuality);
+        setSources(items);
+        setAuthNotice(
+          result.authWarning
+            ? { site, roomId, warning: result.authWarning }
+            : null,
+        );
+        return items.find((item) => sameLine(item, target)) ?? items[0] ?? null;
+      },
+      [site, roomId],
+    ),
     selectLine: (target: Source) => quality && void choose(quality, target),
   };
 }

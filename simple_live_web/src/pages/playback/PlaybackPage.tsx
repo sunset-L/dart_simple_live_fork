@@ -468,6 +468,7 @@ export function PlaybackPage({
                   onState={setStatus}
                   onPausedChange={setPaused}
                   onFailure={failed}
+                  onRenewLine={site === "huya" ? session.renewLine : undefined}
                   onConfirmed={session.confirm}
                   qualities={session.qualities}
                   quality={session.quality}

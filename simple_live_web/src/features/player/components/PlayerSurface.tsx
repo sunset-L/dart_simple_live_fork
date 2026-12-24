@@ -41,6 +41,7 @@ interface Props {
   onPausedChange: (paused: boolean) => void;
   onFailure: (message: string) => void;
   onConfirmed: (source: Source) => void;
+  onRenewLine?: (failed: Source) => Promise<Source | null>;
 }
 export function PlayerSurface(props: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -134,6 +135,9 @@ export function PlayerSurface(props: Props) {
       confirmed: (source) => latest.current.onConfirmed(source),
       failure: (text) => latest.current.onFailure(text),
       autoplayBlocked: setAutoplayBlocked,
+      renewLine: latest.current.onRenewLine
+        ? (target) => latest.current.onRenewLine!(target)
+        : undefined,
     });
     const stopIdleWatch = watchIdlePlayback(
       art.video,

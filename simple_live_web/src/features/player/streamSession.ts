@@ -8,6 +8,9 @@ interface Events {
   confirmed: (source: Source) => void;
   failure: (text: string) => void;
   autoplayBlocked: (blocked: boolean) => void;
+  // Optional per-line URL refresh (Huya): fetch a fresh signed URL on fault
+  // instead of rotating the connection or switching lines immediately.
+  renewLine?: (failed: Source) => Promise<Source | null>;
 }
 
 // Each load owns its engine and generation. Late events cannot replace a newer stream.
@@ -23,9 +26,12 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
     firstFrame = false,
     idlePaused = false;
   let lastProgress = performance.now(),
-    position = -1;
+    position = -1,
+    stableSince = 0;
   let healthTimer: ReturnType<typeof setTimeout> | undefined;
   const attempted = new Set<Source>();
+  const renewed = new Set<string>();
+  let renewing = false;
   const autoplay = createAutoplay(
     video,
     events.autoplayBlocked,
@@ -68,6 +74,7 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
     settled = firstFrame = faulting = false;
     lastProgress = performance.now();
     position = -1;
+    stableSince = 0;
     events.state(idlePaused ? "已暂停" : "缓冲中");
     try {
       const cleanup = await attachStream(
@@ -104,10 +111,47 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
       }
     }
   }
+  const lineKey = (source: Source) => {
+    try {
+      const uri = new URL(source.url, location.href);
+      return `${uri.host}${uri.pathname}`;
+    } catch {
+      return source.url;
+    }
+  };
   function fail() {
-    if (stopped || !active || faulting || idlePaused) return;
+    if (stopped || !active || faulting || renewing || idlePaused) return;
+    if (stableSince > 0 && performance.now() - stableSince >= 30000) {
+      attempted.clear();
+      renewed.clear();
+      stableSince = 0;
+    }
     faulting = true;
     clearHealthTimer();
+    if (events.renewLine && !renewed.has(lineKey(active))) {
+      renewed.add(lineKey(active));
+      renewing = true;
+      const version = generation;
+      void events
+        .renewLine(active)
+        .then((fresh) => {
+          renewing = false;
+          if (stopped || version !== generation || idlePaused) return;
+          if (fresh) {
+            void start(fresh, !fresh.direct);
+            return;
+          }
+          faulting = false;
+          fail();
+        })
+        .catch(() => {
+          renewing = false;
+          if (stopped || version !== generation || idlePaused) return;
+          faulting = false;
+          fail();
+        });
+      return;
+    }
     if (!proxy) {
       void start(active, true);
       return;
@@ -128,6 +172,7 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
   const playing = () => {
     if (!active || faulting) return;
     firstFrame = settled = true;
+    if (!stableSince) stableSince = performance.now();
     lastProgress = performance.now();
     position = video.currentTime;
     scheduleHealthCheck();
@@ -174,6 +219,7 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
       if (source === active) return;
       if (firstFrame && active) previous = active;
       attempted.clear();
+      renewed.clear();
       void start(source, !source.direct);
     },
     stop() {
@@ -181,6 +227,8 @@ export function createStreamSession(video: HTMLVideoElement, events: Events) {
       faulting = true;
       clearHealthTimer();
       idlePaused = false;
+      renewing = false;
+      renewed.clear();
       autoplay.reset();
       active = previous = null;
       dispose?.();

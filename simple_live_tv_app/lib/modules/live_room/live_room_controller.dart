@@ -77,6 +77,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Future<void>? _douyinWebLinesRequest;
   int _playbackRevision = 0;
   int? _kuaishouRecoveryRevision;
+  bool _huyaRecovering = false;
+  int _huyaRecoveryRounds = 0;
+  final Set<String> _huyaFailedLines = {};
+  Timer? _huyaStableTimer;
+  bool _huyaSwitchingLine = false;
   int _douyinWebRequestRevision = 0;
   int? _douyinWebLineStart;
   bool _douyinWebLinesRequested = false;
@@ -258,6 +263,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 加载直播间信息
   void loadData({bool stopPlayer = false}) async {
+    _resetHuyaRecovery();
     final revision = ++_roomRevision;
     _roomReady = false;
     _stopDanmaku();
@@ -298,6 +304,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 初始化播放器
   void getPlayQualites() async {
+    _resetHuyaRecovery();
     qualites.clear();
     currentQuality = -1;
     _resetDouyinPlaybackFallback();
@@ -334,6 +341,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void getPlayUrl() async {
+    if (!_huyaSwitchingLine) _resetHuyaRecovery();
     _resetDouyinPlaybackFallback();
     final revision = _playbackRevision;
     playUrls.clear();
@@ -695,13 +703,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   void changePlayLine(int index) {
     if (_pendingDouyinWebSwitch != null) _clearPendingDouyinWebSwitch();
+    _resetHuyaRecovery();
     currentLineIndex = index;
     //重置错误次数
     mediaErrorRetryCount = 0;
     setPlayer();
   }
 
-  void setPlayer() async {
+  Future<void> setPlayer() async {
     final revision = ++_playbackRevision;
     _douyinResolutionTimer?.cancel();
     _douyinResolutionTimer = null;
@@ -717,13 +726,153 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
     final url = playUrls[currentLineIndex];
     player.open(Media(url, httpHeaders: playHeaders));
+    if (isClosed || revision != _playbackRevision) return;
+    _scheduleHuyaStableReset();
 
     if (site.id != Constant.kKuaishou) {
       Log.d("播放链接\r\n：$url");
     }
   }
 
+  void _resetHuyaRecovery() {
+    _huyaStableTimer?.cancel();
+    _huyaStableTimer = null;
+    _huyaRecoveryRounds = 0;
+    _huyaFailedLines.clear();
+  }
+
+  String _huyaLineIdentity(String url) {
+    final uri = Uri.tryParse(url);
+    return uri == null ? url : '${uri.host}${uri.path}';
+  }
+
+  /// 虎牙签名到期不代表已建立的 FLV 连接中断，不按预测过期时间换源。
+  /// 仅在断流/报错时按当前画质重新取址，优先保持当前 CDN 线路重连。
+  Future<bool> _recoverHuyaPlayback(String reason) async {
+    if (site.id != Constant.kHuya ||
+        isClosed ||
+        !_roomReady ||
+        detail.value?.isRecord == true) {
+      return false;
+    }
+    if (_huyaRecovering) return true;
+    _huyaStableTimer?.cancel();
+    _huyaStableTimer = null;
+    final roomRevision = _roomRevision;
+    _huyaRecovering = true;
+    bool isCurrent() =>
+        !isClosed &&
+        _roomReady &&
+        roomRevision == _roomRevision &&
+        site.id == Constant.kHuya;
+    try {
+      while (isCurrent()) {
+        final currentLine =
+            currentLineIndex >= 0 && currentLineIndex < playUrls.length
+                ? playUrls[currentLineIndex]
+                : '';
+        // 首次故障先重新取当前线路地址（getPlayUrls 每次都会取新 token），不立刻切线路。
+        if (mediaErrorRetryCount == 0 &&
+            currentQuality >= 0 &&
+            currentQuality < qualites.length) {
+          mediaErrorRetryCount++;
+          Log.d('虎牙重连：$reason，重新取当前线路地址');
+          try {
+            var playUrl = await site.liveSite.getPlayUrls(
+                detail: detail.value!, quality: qualites[currentQuality]);
+            if (!isCurrent()) return true;
+            if (playUrl.urls.isEmpty) {
+              final fresh = await site.liveSite.getRoomDetail(roomId: roomId);
+              if (!isCurrent()) return true;
+              if (!fresh.status) {
+                _markOffline();
+                return true;
+              }
+              detail.value = fresh;
+              playUrl = await site.liveSite.getPlayUrls(
+                  detail: fresh, quality: qualites[currentQuality]);
+              if (!isCurrent()) return true;
+            }
+            if (playUrl.urls.isNotEmpty) {
+              final host = Uri.tryParse(currentLine)?.host;
+              final nextIndex = host == null
+                  ? -1
+                  : playUrl.urls
+                      .indexWhere((url) => Uri.tryParse(url)?.host == host);
+              playUrls.assignAll(playUrl.urls);
+              playHeaders = playUrl.headers;
+              currentLineIndex = nextIndex >= 0
+                  ? nextIndex
+                  : currentLineIndex.clamp(0, playUrls.length - 1);
+              currentLineInfo.value = '线路${currentLineIndex + 1}';
+              await setPlayer();
+              return true;
+            }
+          } catch (e) {
+            Log.logPrint(e);
+          }
+          if (!isCurrent()) return true;
+        }
+
+        if (currentLine.isNotEmpty) {
+          _huyaFailedLines.add(_huyaLineIdentity(currentLine));
+        }
+        var next = -1;
+        for (var step = 1; step <= playUrls.length; step++) {
+          final index = (currentLineIndex + step) % playUrls.length;
+          if (!_huyaFailedLines.contains(_huyaLineIdentity(playUrls[index]))) {
+            next = index;
+            break;
+          }
+        }
+        if (next >= 0) {
+          Log.d('虎牙自动切换到线路${next + 1}');
+          changePlayLine(next);
+          return true;
+        }
+
+        _huyaRecoveryRounds++;
+        if (_huyaRecoveryRounds > 2) {
+          errorMsg.value = '播放失败';
+          SmartDialog.showToast('虎牙播放失败，请稍后刷新');
+          return true;
+        }
+        _huyaFailedLines.clear();
+        mediaErrorRetryCount = 0;
+        _huyaSwitchingLine = true;
+        try {
+          getPlayUrl();
+        } finally {
+          _huyaSwitchingLine = false;
+        }
+        return true;
+      }
+      return true;
+    } finally {
+      _huyaRecovering = false;
+    }
+  }
+
+  void _scheduleHuyaStableReset() {
+    if (site.id != Constant.kHuya || isClosed) return;
+    _huyaStableTimer?.cancel();
+    final roomRevision = _roomRevision;
+    final playbackRevision = _playbackRevision;
+    _huyaStableTimer = Timer(const Duration(seconds: 30), () {
+      if (isClosed ||
+          !_roomReady ||
+          roomRevision != _roomRevision ||
+          playbackRevision != _playbackRevision) {
+        return;
+      }
+      mediaErrorRetryCount = 0;
+      _huyaRecoveryRounds = 0;
+      _huyaFailedLines.clear();
+    });
+  }
+
   void _markOffline() {
+    _resetHuyaRecovery();
     liveStatus.value = false;
     _roomReady = false;
     _stopDanmaku();
@@ -732,6 +881,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void mediaEnd() async {
     if (isClosed || !_roomReady) return;
+    _huyaStableTimer?.cancel();
+    if (await _recoverHuyaPlayback('直播流结束')) return;
     final revision = _playbackRevision;
     final pending = _pendingDouyinWebSwitch;
     if (pending != null) {
@@ -770,6 +921,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   @override
   void mediaError(String error) async {
     if (isClosed || !_roomReady) return;
+    _huyaStableTimer?.cancel();
+    if (await _recoverHuyaPlayback('播放报错：$error')) return;
     final revision = _playbackRevision;
     final pending = _pendingDouyinWebSwitch;
     if (pending != null) {
@@ -939,6 +1092,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   @override
   void onClose() {
+    _resetHuyaRecovery();
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     doubleClickTimer?.cancel();

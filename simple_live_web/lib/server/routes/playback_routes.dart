@@ -135,11 +135,14 @@ class PlaybackRoutes {
         'format': format,
         'direct': headers.isEmpty || directUrl != null,
         'proxyUrl': '/api/playback/proxy/$token',
-        'expiresAt': LiveStreamExpiry.expiresAt(
-          url,
-          siteId: site,
-          fetchedAt: now,
-        )?.millisecondsSinceEpoch,
+        // 虎牙已建立的 FLV 连接不因签名到期主动换源，不下发预测期限。
+        'expiresAt': site == 'huya'
+            ? null
+            : LiveStreamExpiry.expiresAt(
+                url,
+                siteId: site,
+                fetchedAt: now,
+              )?.millisecondsSinceEpoch,
       };
       // 部分 HTTPS FLV 线路会跳回 HTTP；优先同画质的 HTTPS HLS。
       (directUrl != null && format == 'hls' ? preferred : others).add(source);
