@@ -175,6 +175,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   LiveRoomErrorInfo get errorInfo =>
       describeLiveRoomError(error, siteName: site.name);
 
+  String get _nativeStatusKind {
+    if (loadError.value) {
+      return errorInfo.kind == LiveRoomErrorKind.notLive ? 'offline' : 'error';
+    }
+    if (detailLoaded.value && !liveStatus.value) return 'offline';
+    if (errorMsg.value.isNotEmpty) return 'error';
+    return '';
+  }
+
   // 开播时长状态变量
   var liveDuration = "".obs;
   Timer? _liveDurationTimer;
@@ -398,11 +407,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                   'endTime': sc.endTime.millisecondsSinceEpoch,
                 })
             .toList(),
-        'statusKind': loadError.value || errorMsg.value.isNotEmpty
-            ? 'error'
-            : detailLoaded.value && !liveStatus.value
-                ? 'offline'
-                : '',
+        'statusKind': _nativeStatusKind,
         'status': loadError.value
             ? errorInfo.title
             : errorMsg.value.isNotEmpty
