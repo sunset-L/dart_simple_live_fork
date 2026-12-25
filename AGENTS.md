@@ -165,6 +165,7 @@ cd simple_live_tv_app && fvm flutter analyze --no-pub
 ## 用户交流与交付约定
 
 - 用户询问、选项、操作说明、进度更新和结果说明优先使用中文；新增或调整的界面文案使用中文，第三方工具的英文输出以中文概述。
+- 每次完成本地 Git 提交后，在最终回复中同时展示提交 ID（可用短 SHA）和完整提交信息（commit message）。一次任务有多个提交时，逐条列出对应的 ID 和提交信息。
 - 仅当本次改动涉及 `simple_live_app` 的 Android 客户端代码，或修改了会影响该 Android 客户端的共享代码时，才为 `simple_live_app` 构建 64 位 Android 正式安装包（ARM64 / `arm64-v8a`）；纯 Web 等不影响 Android 客户端的改动不构建 APK。
 - 在当前 worktree 的 `simple_live_app` 目录按“当前 Windows 构建环境”和“手机端 ARM64 Release 构建、符号与交付”执行统一命令，默认带 `--split-debug-info`，不开 `--obfuscate`，并保留同次构建的符号与记录。依赖发生变化时，先按上面的要求获取依赖并完成代码检查。
 - 构建成功后，将 APK 直接复制到 `D:\本地分享\workspace`，文件名应能识别版本、架构和本次修改内容。
