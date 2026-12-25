@@ -463,11 +463,13 @@ class _FollowFilterPageState extends State<_FollowFilterPage>
     void onTap() => AppNavigator.toLiveRoomDetail(
           site: Sites.allSites[item.siteId]!,
           roomId: item.roomId,
+          avatar: item.face,
         );
     final VoidCallback? onLongPress = GetPlatform.isAndroid
         ? () => AppNavigator.toLiveRoomDetail(
               site: Sites.allSites[item.siteId]!,
               roomId: item.roomId,
+              avatar: item.face,
               preferFloating: true,
             )
         : null;

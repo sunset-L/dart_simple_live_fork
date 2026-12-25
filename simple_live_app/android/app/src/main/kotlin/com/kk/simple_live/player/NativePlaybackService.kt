@@ -188,8 +188,8 @@ class NativePlaybackService : Service() {
             artworkRequest?.cancel()
             artworkSource = state.avatarUrl
             artwork = NativeAvatar.placeholder(this)
-            artworkRequest = NativeAvatar.loadBitmap(state.avatarUrl) { bitmap ->
-                if (!stopping && artworkSource == state.avatarUrl &&
+            artworkRequest = NativeAvatar.loadBitmap(this, state.avatarUrl) { bitmap ->
+                if (bitmap != null && !stopping && artworkSource == state.avatarUrl &&
                     manager.playbackNotificationAvatarUrl() == state.avatarUrl &&
                     manager.needsPlaybackService()) {
                     artwork = bitmap

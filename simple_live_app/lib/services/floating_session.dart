@@ -6,7 +6,6 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
-import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/danmaku_sender.dart';
@@ -971,18 +970,12 @@ class FloatingSession {
             final roomDetail = detail ?? await detailFuture;
             // 同房间只展开窗口会更新选择代次，但不应丢弃仍有效的弹幕资料。
             if (!isSessionCurrent()) return;
-            final id = '${site.id}_$roomId';
-            final history = DBService.instance.getHistory(id) ??
-                History(
-                  id: id,
-                  roomId: roomId,
-                  siteId: site.id,
-                  userName: roomDetail.userName,
-                  face: roomDetail.userAvatar,
-                  updateTime: DateTime.now(),
-                );
-            history.updateTime = DateTime.now();
-            DBService.instance.addOrUpdateHistory(history);
+            unawaited(DBService.instance.recordRoomVisit(
+              siteId: site.id,
+              roomId: roomId,
+              userName: roomDetail.userName,
+              avatar: roomDetail.userAvatar,
+            ));
             // 旧连接的释放与取流并行，新连接仍等旧连接停止后再启动。
             await stoppedDanmaku;
             if (!isSessionCurrent()) return;

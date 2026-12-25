@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
+import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 
@@ -42,6 +43,24 @@ class DBService extends GetxService {
       return historyBox.get(id);
     }
     return null;
+  }
+
+  Future<void> recordRoomVisit({
+    required String siteId,
+    required String roomId,
+    required String userName,
+    required String avatar,
+  }) {
+    final id = '${siteId}_$roomId';
+    final previous = getHistory(id);
+    return addOrUpdateHistory(History(
+      id: id,
+      roomId: roomId,
+      siteId: siteId,
+      userName: previous?.userName ?? userName,
+      face: Utils.usableImageUrl(avatar) ?? previous?.face ?? '',
+      updateTime: DateTime.now(),
+    ));
   }
 
   Future<void> addOrUpdateHistory(History history) async {

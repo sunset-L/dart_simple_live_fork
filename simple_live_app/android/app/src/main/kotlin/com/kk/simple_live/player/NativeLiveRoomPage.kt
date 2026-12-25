@@ -457,7 +457,12 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         if (changed("siteName")) siteName.text = values["siteName"]?.toString() ?: ""
         if (changed("siteLogo")) loadLogo(siteLogo, values["siteLogo"]?.toString() ?: "")
         if (changed("popularity")) popularity.text = values["popularity"]?.toString() ?: "0"
-        if (changed("avatar")) NativeAvatar.load(avatar, values["avatar"]?.toString() ?: "")
+        if (changedRoom || changed("avatar")) {
+            // null 表示还在等房间资料。同一房间换地址时保留已显示的头像。
+            val url = values["avatar"] as? String
+            if (url == null) NativeAvatar.clear(avatar)
+            else NativeAvatar.load(avatar, url, keepCurrent = !changedRoom)
+        }
         if (themeChanged || changed("followed")) follow.bind(
             if (values["followed"] == true) "followFilled" else "follow",
             if (values["followed"] == true) "取消关注" else "关注", style.primary)

@@ -15,7 +15,6 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
-import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/live_room_error.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
 import 'package:simple_live_app/services/native_player_bridge.dart';
@@ -38,9 +37,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   LiveRoomController({
     required this.pSite,
     required this.pRoomId,
+    String initialAvatar = '',
   }) {
     rxSite = pSite.obs;
     rxRoomId = pRoomId.obs;
+    _entryAvatar = _resolveEntryAvatar(initialAvatar);
     liveDanmaku = site.liveSite.getDanmaku();
     // 抖音应该默认是竖屏的
     if (site.id == "douyin") {
@@ -52,6 +53,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Site get site => rxSite.value;
   late Rx<String> rxRoomId;
   String get roomId => rxRoomId.value;
+
+  // 原生页推入期间会合并更新，首次打开就带上同一平台、同一房间的已知头像。
+  String? _entryAvatar;
+  String? _resolveEntryAvatar(String? selected) {
+    final id = '${site.id}_$roomId';
+    return Utils.usableImageUrl(selected) ??
+        Utils.usableImageUrl(DBService.instance.getHistory(id)?.face) ??
+        FollowService.instance.knownAvatar(id);
+  }
 
   // 只缓存刚刚移交小窗的同一房间资料；接回画面不等网络详情。
   static MapEntry<String, LiveRoomDetail>? _floatingDetail;
@@ -359,7 +369,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             .getValue(LocalStorageService.kPlayerRoomListLocked, true),
         'accent': AppSettingsController.instance.styleColor.value,
         'userName': displayUserName,
-        'avatar': detail.value?.userAvatar ?? '',
+        'avatar': Utils.usableImageUrl(detail.value?.userAvatar) ??
+            _entryAvatar ??
+            (detailLoaded.value || loadError.value ? '' : null),
         'siteName': site.name,
         'hasSC': site.id == Constant.kBiliBili,
         'popularity': Utils.onlineToString(roomPopularity.value),
@@ -478,7 +490,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
               'siteId': item.siteId,
               'roomId': item.roomId,
               'userName': item.userName,
-              'avatar': item.face,
+              'avatar': FollowService.instance.knownAvatar(item.id) ??
+                  DBService.instance.getHistory(item.id)?.face ??
+                  '',
               'liveStartTime': item.liveStartTime,
               'siteName': Sites.allSites[item.siteId]?.name ?? item.siteId,
               'siteLogo': Sites.allSites[item.siteId]?.logo ?? '',
@@ -499,7 +513,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           'siteId': item.siteId,
           'roomId': item.roomId,
           'userName': item.userName,
-          'avatar': item.face,
+          'avatar': Utils.usableImageUrl(item.face) ??
+              FollowService.instance.knownAvatar(item.id) ??
+              '',
           'siteName': Sites.allSites[item.siteId]?.name ?? item.siteId,
           'siteLogo': Sites.allSites[item.siteId]?.logo ?? '',
           'status': status == null
@@ -692,7 +708,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           final selectedSite = Sites.allSites[value['siteId']];
           final selectedRoom = value['roomId'];
           if (selectedSite != null && selectedRoom is String) {
-            resetRoom(selectedSite, selectedRoom);
+            resetRoom(selectedSite, selectedRoom,
+                avatar: value['avatar'] as String?);
           }
         }
         return;
@@ -2811,24 +2828,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 添加历史记录
   void addHistory() {
-    if (detail.value == null) {
-      return;
-    }
-    var id = "${site.id}_$roomId";
-    var history = DBService.instance.getHistory(id);
-    if (history != null) {
-      history.updateTime = DateTime.now();
-    }
-    history ??= History(
-      id: id,
-      roomId: roomId,
+    final room = detail.value;
+    if (room == null) return;
+    unawaited(DBService.instance.recordRoomVisit(
       siteId: site.id,
-      userName: detail.value?.userName ?? "",
-      face: detail.value?.userAvatar ?? "",
-      updateTime: DateTime.now(),
-    );
-
-    DBService.instance.addOrUpdateHistory(history);
+      roomId: roomId,
+      userName: room.userName,
+      avatar: room.userAvatar,
+    ));
   }
 
   /// 关注用户
@@ -3150,7 +3157,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  void resetRoom(Site site, String roomId, {bool fromFloating = false}) async {
+  void resetRoom(Site site, String roomId,
+      {bool fromFloating = false, String? avatar}) async {
     if (_disposed ||
         _closingLiveRoom ||
         (!fromFloating && this.site == site && this.roomId == roomId)) {
@@ -3169,6 +3177,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _douyinWebLinesRequest = null;
     rxSite.value = site;
     rxRoomId.value = roomId;
+    _entryAvatar = _resolveEntryAvatar(avatar);
 
     // 新房间加载失败时，也不能继续展示上一位主播的资料和播放线路。
     detail.value = null;

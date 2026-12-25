@@ -1,6 +1,7 @@
 // ignore_for_file: prefer_inlined_adds
 
 import 'package:get/get.dart';
+import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/category/detail/category_detail_controller.dart';
 import 'package:simple_live_app/modules/category/detail/category_detail_page.dart';
 import 'package:simple_live_app/modules/indexed/indexed_controller.dart';
@@ -109,12 +110,17 @@ class AppPages {
       opaque: true,
       transition: Transition.noTransition,
       transitionDuration: Duration.zero,
-      binding: BindingsBuilder.put(
-        () => LiveRoomController(
-          pSite: Get.arguments,
+      binding: BindingsBuilder.put(() {
+        final args = Get.arguments;
+        final entry = args is Site
+            ? (site: args, avatar: '')
+            : args as ({Site site, String avatar});
+        return LiveRoomController(
+          pSite: entry.site,
           pRoomId: Get.parameters["roomId"] ?? "",
-        ),
-      ),
+          initialAvatar: entry.avatar,
+        );
+      }),
     ),
     //弹幕设置
     GetPage(

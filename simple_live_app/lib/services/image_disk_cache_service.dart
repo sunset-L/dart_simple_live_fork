@@ -9,7 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:simple_live_app/app/log.dart';
 
-/// 只维护 extended_image 的图片缓存，不清理账号、日志或其他临时文件。
+/// 维护 extended_image 和 Android 原生头像共用的图片缓存目录。
 class ImageDiskCacheService extends GetxService with WidgetsBindingObserver {
   static ImageDiskCacheService get instance =>
       Get.find<ImageDiskCacheService>();

@@ -229,15 +229,16 @@ class FollowService extends GetxService {
       // 空值或离线响应不覆盖最近一次可用的封面。
       cached.value = LiveRoomProfile(
         status: profile.status,
-        cover: _usableImage(profile.cover) ?? previous?.cover ?? '',
+        cover: Utils.usableImageUrl(profile.cover) ?? previous?.cover ?? '',
         title: profile.title.trim().isNotEmpty
             ? profile.title
             : previous?.title ?? '',
         userName: profile.userName.trim().isNotEmpty
             ? profile.userName
             : previous?.userName ?? '',
-        userAvatar:
-            _usableImage(profile.userAvatar) ?? previous?.userAvatar ?? '',
+        userAvatar: Utils.usableImageUrl(profile.userAvatar) ??
+            previous?.userAvatar ??
+            '',
         online: profile.online,
         showTime: profile.status ? profile.showTime : null,
       );
@@ -254,17 +255,9 @@ class FollowService extends GetxService {
     }
   }
 
-  String? _usableImage(String value) {
-    final normalized = value.trim();
-    final uri = Uri.tryParse(
-        normalized.startsWith('//') ? 'https:$normalized' : normalized);
-    if (uri == null ||
-        !{'http', 'https'}.contains(uri.scheme) ||
-        uri.host.isEmpty) {
-      return null;
-    }
-    return uri.toString();
-  }
+  String? knownAvatar(String id) =>
+      Utils.usableImageUrl(DBService.instance.followBox.get(id)?.face) ??
+      Utils.usableImageUrl(_roomProfiles[id]?.value?.userAvatar);
 
   void filterData() {
     followList.assignAll(sortFollowUsers(followList));

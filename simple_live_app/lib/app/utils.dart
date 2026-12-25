@@ -21,6 +21,20 @@ class Utils {
   static DateFormat dateFormatWithYear = DateFormat("yyyy-MM-dd HH:mm");
   static DateFormat timeFormat = DateFormat("HH:mm:ss");
 
+  static String? usableImageUrl(String? value) {
+    final normalized = value?.trim() ?? '';
+    if (normalized.isEmpty) return null;
+    final url = normalized.startsWith('//') ? 'https:$normalized' : normalized;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !{'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    // 保留 URL 原文，确保与 NetImage 使用相同的磁盘缓存键。
+    return url;
+  }
+
   /// 处理时间
   static String parseTime(DateTime? dt) {
     if (dt == null) {

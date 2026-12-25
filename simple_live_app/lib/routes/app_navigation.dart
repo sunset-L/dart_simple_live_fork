@@ -34,6 +34,7 @@ class AppNavigator {
   static void toLiveRoomDetail({
     required Site site,
     required String roomId,
+    String avatar = '',
     bool preferFloating = false,
   }) async {
     final revision = ++_roomEntryRevision;
@@ -82,7 +83,7 @@ class AppNavigator {
       if (revision != _roomEntryRevision) return;
       await Get.toNamed(
         RoutePath.kLiveRoomDetail,
-        arguments: site,
+        arguments: (site: site, avatar: avatar),
         parameters: {
           "roomId": roomId,
         },
