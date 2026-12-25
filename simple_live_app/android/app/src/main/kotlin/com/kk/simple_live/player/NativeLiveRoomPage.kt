@@ -503,7 +503,8 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             }, FrameLayout.LayoutParams(-1, -1))
             style.click(cell) { savePositions(); pager.select(names.indexOf(name)) }
             tabs.addView(cell, LinearLayout.LayoutParams(0, -1, 1f))
-            val list = newList(); val adapter = RoomAdapter(name); lists[name] = list; adapters[name] = adapter
+            val list = if (name == "关注") newRoomList() else newList()
+            val adapter = RoomAdapter(name); lists[name] = list; adapters[name] = adapter
             if (name == "聊天") list.setOnScrollListener(object : AbsListView.OnScrollListener {
                 override fun onScrollStateChanged(v: AbsListView, state: Int) {
                     val wasScrolling = chatScrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
@@ -603,11 +604,29 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         return content
     }
     private fun newList() = ListView(activity).apply { setSelector(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); divider = null; isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER; clipToPadding = false }
+    private fun newRoomList() = newList().apply {
+        // ListView 暂存离屏行时可能只做临时分离，不触发头像的窗口分离回调。
+        setRecyclerListener { row ->
+            NativeAvatar.clear((row as LinearLayout).getChildAt(0) as ImageView)
+        }
+    }
     private fun savePositions() { for ((name, list) in lists) if (list.adapter != null) positions[name] = Pair(list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0) }
     private fun bindVisibleList() {
         for ((name, list) in lists) {
-            if (fullscreen) { if (list.adapter != null) positions[name] = Pair(list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0); list.adapter = null }
-            else { if (name == activeTab || list.adapter == null) adapters[name]?.refresh(); if (list.adapter == null) { list.adapter = adapters[name]; positions[name]?.let { list.setSelectionFromTop(it.first, it.second) } } }
+            if (fullscreen) {
+                if (list.adapter != null) {
+                    positions[name] = Pair(list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0)
+                    list.adapter = null
+                }
+                continue
+            }
+            // 初次停在聊天页时不加载关注头像。横向拖动由 onScrollPosition 提前绑定。
+            if (name == "关注" && name != activeTab) continue
+            if (name == activeTab || list.adapter == null) adapters[name]?.refresh()
+            if (list.adapter == null) {
+                list.adapter = adapters[name]
+                positions[name]?.let { list.setSelectionFromTop(it.first, it.second) }
+            }
         }
         updateLatestButton()
         if (!fullscreen && activeTab == "聊天" && autoScroll) scrollLatest()
@@ -1423,12 +1442,19 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         val pages = NativePlayerPager(activity).apply { panelOpensLeft = leftSide }
         roomPager = pages
         pages.onPanelDrag = popup::drag
-        val followList = newList()
-        val historyList = newList()
+        val followList = newRoomList()
+        val historyList = newRoomList()
         val followAdapter = RoomAdapter("\u5173\u6ce8")
         val historyAdapter = RoomAdapter("\u5386\u53f2")
         followList.adapter = followAdapter
-        historyList.adapter = historyAdapter
+        // 弹窗默认展示关注，开始切向历史时才绑定历史行，兼容从左右两侧打开。
+        val followIndex = if (leftSide) 1 else 0
+        val historyIndex = if (leftSide) 0 else 1
+        pages.onScrollPosition = { position ->
+            if (historyList.adapter == null && position != followIndex.toFloat()) {
+                historyList.adapter = historyAdapter
+            }
+        }
         val followPull = NativePlayerRefresh(activity, followList, style,
             listWithEmpty(followList, "\u6682\u65e0\u76f4\u64ad\u4e2d\u7684\u5173\u6ce8")) { onAction("reloadFollow", null) }
         val historyPull = NativePlayerRefresh(activity, historyList, style,
@@ -1441,15 +1467,15 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             pages.addView(historyPull)
         }
         var locked = data["roomListLocked"] != false
-        val followTab = action("followTab", "\u5173\u6ce8") { pages.select(if (leftSide) 1 else 0) }
-        val historyTab = action("history", "\u5386\u53f2") { pages.select(if (leftSide) 0 else 1) }
+        val followTab = action("followTab", "\u5173\u6ce8") { pages.select(followIndex) }
+        val historyTab = action("history", "\u5386\u53f2") { pages.select(historyIndex) }
         enableDoubleTapToTop(followTab) {
-            if (sheet === popup && pages.index == (if (leftSide) 1 else 0)) {
+            if (sheet === popup && pages.index == followIndex) {
                 scrollListToTop(followList)
             }
         }
         enableDoubleTapToTop(historyTab) {
-            if (sheet === popup && pages.index == (if (leftSide) 0 else 1)) {
+            if (sheet === popup && pages.index == historyIndex) {
                 scrollListToTop(historyList)
             }
         }
@@ -1499,7 +1525,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             historyPull.setRefreshing(data["historyRefreshing"] == true)
         }
         sheetRefresh?.invoke()
-        pages.select(if (leftSide) 1 else 0, false)
+        pages.select(followIndex, false)
     }
     private fun confirmUnfollow() {
         val popup = beginSheet("取消关注", side = false, heightPx = dp(164) + safeBottom)
