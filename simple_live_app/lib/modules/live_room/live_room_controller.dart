@@ -91,7 +91,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 但详情页刷新后会用它覆盖列表页可能过期的封面，留给其它 UI 使用。
   var coverUrl = "".obs;
 
-  RxList<LiveSuperChatMessage> superChats = RxList<LiveSuperChatMessage>();
+  // 同一房间内保留 SC，原生页只在新增留言时接收新快照。
+  final superChats = <LiveSuperChatMessage>[].obs;
+  final _superChatKeys = <(int, int, String, String)>{};
+  List<Map<String, Object>> _nativeSuperChats = const [];
 
   /// 已显示的记录由原生列表保管，全屏期间只保留最近 200 条未同步的消息引用。
   static const _chatLimit = 200;
@@ -405,20 +408,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         'floatingEnabled': floatingEnabled,
         'superChatEnabled':
             AppSettingsController.instance.playershowSuperChat.value,
-        'superChats': superChats
-            .where((sc) => sc.endTime.isAfter(DateTime.now()))
-            .map((sc) => {
-                  'key':
-                      '${sc.startTime.millisecondsSinceEpoch}_${sc.userName}_${sc.message}',
-                  'text': '${sc.userName} ¥${sc.price}\n${sc.message}',
-                  'color': sc.backgroundColor,
-                  'message': sc.message,
-                  'userName': sc.userName,
-                  'price': sc.price,
-                  'face': sc.face,
-                  'endTime': sc.endTime.millisecondsSinceEpoch,
-                })
-            .toList(),
+        'superChats': _nativeSuperChats,
         'statusKind': _nativeStatusKind,
         'status': loadError.value
             ? errorInfo.title
@@ -1111,7 +1101,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _invalidatePlaybackGeneration();
     _shouldAdoptStream = false;
     clearDanmakuBatch();
-    superChats.clear();
     liveDanmaku.stop();
 
     _resetPlaybackRecovery();
@@ -1156,8 +1145,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     } else if (msg.type == LiveMessageType.online) {
       online.value = msg.data;
     } else if (msg.type == LiveMessageType.superChat) {
-      removeSuperChats();
-      superChats.add(msg.data);
+      _addSuperChats([msg.data as LiveSuperChatMessage]);
     }
   }
 
@@ -2807,10 +2795,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (isBackground || _disposed) return;
     final generation = _playbackGeneration;
     try {
-      var sc = await _playbackRequests.run(() =>
+      final sc = await _playbackRequests.run(() =>
           site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId));
       if (!_isPlaybackCurrent(generation) || isBackground) return;
-      superChats.addAll(sc);
+      _addSuperChats(
+          sc.toList()..sort((a, b) => a.startTime.compareTo(b.startTime)));
     } catch (e) {
       if (!_isPlaybackCurrent(generation)) return;
       Log.logPrint(e);
@@ -2818,12 +2807,28 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  /// 移除掉已到期的SC
-  void removeSuperChats() async {
-    var now = DateTime.now().millisecondsSinceEpoch;
-    superChats.value = superChats
-        .where((x) => x.endTime.millisecondsSinceEpoch > now)
-        .toList();
+  void _addSuperChats(List<LiveSuperChatMessage> incoming) {
+    final additions = <Map<String, Object>>[];
+    final newMessages = <LiveSuperChatMessage>[];
+    for (final sc in incoming) {
+      final start = sc.startTime.millisecondsSinceEpoch;
+      // 首次拉取、刷新和实时弹幕可能包含同一条留言。
+      final key = (start, sc.price, sc.userName, sc.message);
+      if (!_superChatKeys.add(key)) continue;
+      newMessages.add(sc);
+      additions.add({
+        'key': _superChatKeys.length.toString(),
+        'color': sc.backgroundColor,
+        'message': sc.message,
+        'userName': sc.userName,
+        'price': sc.price,
+        'face': sc.face,
+        'startTime': start,
+      });
+    }
+    if (additions.isEmpty) return;
+    _nativeSuperChats = [..._nativeSuperChats, ...additions];
+    superChats.addAll(newMessages);
   }
 
   /// 添加历史记录
@@ -3200,6 +3205,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     liveDanmaku.stop();
     _cancelChatTimer();
     messages.clear();
+    _superChatKeys.clear();
+    _nativeSuperChats = const [];
     superChats.clear();
 
     unawaited(nativePlayer.clearFullscreenDanmaku().catchError((e) {
@@ -3413,7 +3420,6 @@ ${error is Error ? (error as Error).stackTrace : ""}''');
     });
     _liveDurationTimer?.cancel();
     _cancelChatTimer();
-    superChats.clear();
     unawaited(nativePlayer.clearFullscreenDanmaku().catchError((e) {
       Log.logPrint(e);
     }));
