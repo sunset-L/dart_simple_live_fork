@@ -11,6 +11,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.kk.simple_live.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -345,7 +346,8 @@ class NativePlayerLoading(context: Context, color: Int = Color.WHITE) : View(con
 }
 
 /** 滑动输入条保留 SeekBar 的触摸/无障碍，统一为细轨道与圆形滑块，去除厂商皮肤。 */
-class NativePlayerSlider(context: Context, style: NativePlayerStyle) : SeekBar(context, null, 0) {
+class NativePlayerSlider(context: Context, style: NativePlayerStyle) :
+    SeekBar(context, null, 0, R.style.NativePlayerSlider) {
     init {
         fun track(color: Int) = NativeIcons.background(color, style.dp(2).toFloat())
         val active = android.graphics.drawable.ClipDrawable(track(style.primary), Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL)
@@ -356,7 +358,6 @@ class NativePlayerSlider(context: Context, style: NativePlayerStyle) : SeekBar(c
             shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(style.primary); setSize(style.dp(20), style.dp(20))
         }
         thumbOffset = style.dp(10); splitTrack = false; background = null
-        minHeight = style.dp(4); maxHeight = style.dp(4)
         setPadding(style.dp(24), 0, style.dp(24), 0)
     }
 }
