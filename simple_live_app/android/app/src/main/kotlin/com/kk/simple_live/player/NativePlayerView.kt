@@ -24,6 +24,8 @@ import androidx.media3.ui.PlayerView
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private const val SUPER_CHAT_DURATION_MS = 15_000L
+
 /** 竖屏与全屏共用 Android View；不嵌入 Flutter、PlatformView 或外部 Flutter 纹理。 */
 class NativePlayerView(
     private val activity: Activity,
@@ -85,8 +87,7 @@ class NativePlayerView(
         overScrollMode = OVER_SCROLL_NEVER
         addView(superChat, LayoutParams(-1, -2))
     }
-    private val seenSC = linkedSetOf<String>()
-    private val dismissedSC = linkedSetOf<String>()
+    private val scDeadlines = mutableMapOf<String, Long>()
     private val scTimers = mutableMapOf<String, Runnable>()
     private val lock = icon("unlock", "锁定控件") { setLocked(!locked) }.apply { visibility = GONE }
     private val danmakuButton = icon("danmaku", "弹幕开关") {
@@ -327,7 +328,7 @@ class NativePlayerView(
             PlatformEmotes.prepare(context, values["siteId"]?.toString().orEmpty())
             danmaku.clearAll()
             clearSuperChat()
-            dismissedSC.clear()
+            scDeadlines.clear()
         }
         if (changed("title", "userName")) title.text = "${values["title"] ?: "直播间"} - ${values["userName"] ?: ""}"
         if (changed("popularity")) subtitle.text = values["popularity"]?.toString() ?: "0"
@@ -375,36 +376,33 @@ class NativePlayerView(
     }
 
     private fun updateSuperChat(values: Map<*, *>) {
+        // 列表只追加，浮层只跟踪最后四条。首次收到后用本机单调时钟计时，切换全屏不重播。
+        val entries = (values["superChats"] as? List<*>).orEmpty().takeLast(4).filterIsInstance<Map<*, *>>()
+        val keys = entries.mapNotNull { it["key"] as? String }
+        val now = SystemClock.elapsedRealtime()
+        scDeadlines.keys.retainAll(keys)
+        for (key in keys) scDeadlines.getOrPut(key) { now + SUPER_CHAT_DURATION_MS }
         if (!fullscreen || values["superChatEnabled"] != true || values["playbackSuspended"] == true) {
             clearSuperChat()
             return
         }
-        val entries = values["superChats"] as? List<*> ?: return
-        val keys = entries.mapNotNull { (it as? Map<*, *>)?.get("key")?.toString() }.toSet()
         for (key in scTimers.keys.toList()) {
-            if (key !in keys) removeSuperChat(key)
+            if (key !in scDeadlines) removeSuperChat(key)
         }
-        for (raw in entries) {
-            val item = raw as? Map<*, *> ?: continue
-            val key = item["key"]?.toString() ?: continue
-            if (key in seenSC || key in dismissedSC) continue
-            val remain = (item["endTime"] as? Number)?.toLong()?.minus(System.currentTimeMillis()) ?: 0L
-            if (remain <= 0) continue
-            seenSC.add(key)
-            if (seenSC.size > 128) seenSC.remove(seenSC.first())
-            if (superChat.childCount >= 4) removeSuperChat(scTimers.keys.first())
+        for (item in entries) {
+            val key = item["key"] as? String ?: continue
+            val deadline = scDeadlines[key] ?: continue
+            if (key in scTimers || deadline <= now) continue
             val card = NativeSuperChatCard(activity, item) { dismissSuperChat(key) }.apply { tag = key }
             superChat.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-            val duration = remain.coerceAtMost(15000L)
-            val deadline = SystemClock.elapsedRealtime() + duration
             val tick = object : Runnable {
                 override fun run() {
                     // 移除、切房或替换后，旧的回调不能再改动当前卡片。
                     if (scTimers[key] !== this) return
                     val remaining = deadline - SystemClock.elapsedRealtime()
                     if (remaining <= 0L) { removeSuperChat(key); return }
-                    card.updateRemaining(remaining, duration)
-                    postDelayed(this, minOf(1000L, remaining))
+                    card.updateRemaining(remaining, SUPER_CHAT_DURATION_MS)
+                    postOnAnimation(this)
                 }
             }
             scTimers[key] = tick
@@ -421,15 +419,13 @@ class NativePlayerView(
     }
 
     private fun dismissSuperChat(key: String) {
-        dismissedSC.add(key)
-        if (dismissedSC.size > 128) dismissedSC.remove(dismissedSC.first())
+        scDeadlines[key] = 0L
         removeSuperChat(key)
     }
 
     private fun clearSuperChat() {
         scTimers.values.forEach { removeCallbacks(it) }
         scTimers.clear()
-        seenSC.clear()
         superChat.removeAllViews()
     }
 
@@ -648,7 +644,7 @@ class NativePlayerView(
         holdFrame(null)
         stopMetrics()
         clearSuperChat()
-        dismissedSC.clear()
+        scDeadlines.clear()
         removeCallbacks(hideControls)
         for (view in listOf(topBar, bottomBar, lock)) view.animate().cancel()
         player.removeListener(playerListener)

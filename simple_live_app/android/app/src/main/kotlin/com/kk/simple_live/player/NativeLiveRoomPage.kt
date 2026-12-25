@@ -416,6 +416,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         savePositions(); fullscreen = value; video.setFullscreen(value)
         for (view in listOf(header, profile, tabs, pager, bottom)) view.visibility = if (value) GONE else VISIBLE
         latest.visibility = GONE; bindVisibleList()
+        if (!value) paintTabs()
         ViewCompat.getRootWindowInsets(this)?.let { updateInsets(it) }
         onWindowChanged()
     }
@@ -473,7 +474,7 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             for ((name, adapter) in adapters) {
                 val listChanged = themeChanged || when (name) {
                     "聊天" -> changed("roomKey", "title", "userName", "siteName", "siteLogo", "chatSize", "chatGap", "chatBubble")
-                    "SC" -> changed("superChats", "chatSize", "chatGap", "chatBubble")
+                    "SC" -> changed("superChats", "chatSize", "chatGap")
                     "关注" -> changed("follows", "roomKey")
                     else -> changed("autoExitEnabled", "chatSize", "chatGap", "chatBubble", "superChatEnabled")
                 }
@@ -531,6 +532,9 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 followRefresh = NativePlayerRefresh(activity, list, style,
                     listWithEmpty(list, "暂无直播中的关注")) { onAction("reloadFollow", null) }
                 pager.addView(followRefresh)
+            } else if (name == "SC") {
+                list.setPadding(0, dp(6), 0, dp(6))
+                pager.addView(listWithEmpty(list, "暂无醒目留言"))
             } else pager.addView(list)
         }
         pager.select(names.indexOf(activeTab), false); paintTabs()
@@ -673,7 +677,8 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
         fun refresh() {
             items = when (mode) {
                 "聊天" -> chatRows
-                "SC" -> maps("superChats"); "关注" -> maps("follows"); "历史" -> maps("history")
+                "SC" -> maps("superChats").asReversed()
+                "关注" -> maps("follows"); "历史" -> maps("history")
                 else -> (if (data["autoExitEnabled"] == true) listOf(mapOf("action" to "countdown")) else emptyList()) + listOf(
                     mapOf("text" to "聊天区", "action" to "heading"), mapOf("action" to "chatGroup"),
                     mapOf("text" to "更多设置", "action" to "heading"), mapOf("action" to "moreGroup"))
@@ -705,6 +710,11 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
                 }
             }
             val gap = (data["chatGap"] as? Number)?.toInt() ?: 4
+            if (mode == "SC") {
+                return (recycled as? NativeSuperChatRow ?: NativeSuperChatRow(activity)).apply {
+                    bind(item, style, size, gap)
+                }
+            }
             val oldText = if (recycled is ChatBubbleRow) recycled.message else recycled as? TextView
             val bound = oldText?.tag as? ChatBinding
             if (recycled != null && bound != null && bound.item === item &&
@@ -715,25 +725,20 @@ class NativeLiveRoomPage(private val activity: Activity, private val player: Exo
             val text = bubble?.message ?: (recycled as? TextView ?: style.text(""))
             text.setTextColor(style.foreground)
             text.textSize = size
-            if (mode == "SC") {
-                text.text = item["text"]?.toString() ?: ""; text.setPadding(dp(12), dp(12), dp(12), dp(12))
-                text.background = NativeIcons.background((item["color"] as? Number)?.toInt() ?: style.surface, dp(8).toFloat())
-            } else {
-                if (bound == null) text.tag = ChatBinding(item, chatStyleRevision)
-                else { bound.item = item; bound.revision = chatStyleRevision }
-                if (bubble == null) text.setPadding(dp(12), dp(gap), dp(12), dp(gap))
-                val name = item["userName"]?.toString() ?: ""; val prefix = if (name.isEmpty() || name == "LiveSysMessage") "" else "$name："
-                val content = item["message"]?.toString() ?: ""
-                val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
-                val rendered = if (name == "LiveSysMessage") content else
-                    PlatformEmotes.chatText(text, siteId, content, text.textSize * 1.4f)
-                text.text = if (prefix.isEmpty()) rendered else SpannableStringBuilder(prefix).apply {
-                    append(rendered)
-                    val color = if (bubble == null) Color.GRAY else style.chatNicknameColor
-                    setSpan(ForegroundColorSpan(color), 0, prefix.length, 0)
-                }
-                if (name == "LiveSysMessage") text.setTextColor(Color.GRAY)
+            if (bound == null) text.tag = ChatBinding(item, chatStyleRevision)
+            else { bound.item = item; bound.revision = chatStyleRevision }
+            if (bubble == null) text.setPadding(dp(12), dp(gap), dp(12), dp(gap))
+            val name = item["userName"]?.toString() ?: ""; val prefix = if (name.isEmpty() || name == "LiveSysMessage") "" else "$name："
+            val content = item["message"]?.toString() ?: ""
+            val siteId = item["siteId"]?.toString() ?: data["siteId"]?.toString().orEmpty()
+            val rendered = if (name == "LiveSysMessage") content else
+                PlatformEmotes.chatText(text, siteId, content, text.textSize * 1.4f)
+            text.text = if (prefix.isEmpty()) rendered else SpannableStringBuilder(prefix).apply {
+                append(rendered)
+                val color = if (bubble == null) Color.GRAY else style.chatNicknameColor
+                setSpan(ForegroundColorSpan(color), 0, prefix.length, 0)
             }
+            if (name == "LiveSysMessage") text.setTextColor(Color.GRAY)
             return bubble ?: text
         }
     }
