@@ -12,6 +12,8 @@ import 'package:simple_live_app/widgets/settings/settings_number.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'package:simple_live_app/widgets/scroll_to_top.dart';
 
+enum _PermissionAction { check, requestIfNeeded, openSettings }
+
 class FloatingWindowSettingsPage extends StatefulWidget {
   const FloatingWindowSettingsPage({super.key});
 
@@ -31,7 +33,7 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refreshPermission(request: true);
+      if (mounted) _refreshPermission(_PermissionAction.requestIfNeeded);
     });
   }
 
@@ -40,7 +42,9 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
     if (state == AppLifecycleState.resumed) _refreshPermission();
   }
 
-  Future<void> _refreshPermission({bool request = false}) async {
+  Future<void> _refreshPermission([
+    _PermissionAction action = _PermissionAction.check,
+  ]) async {
     if (!_supported || _checkingPermission) return;
     _checkingPermission = true;
     try {
@@ -52,14 +56,15 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
       final granted = await native.hasOverlayPermission();
       if (!mounted) return;
       setState(() => _permission = granted);
-      if (request && !granted) {
+      if (action == _PermissionAction.openSettings ||
+          (action == _PermissionAction.requestIfNeeded && !granted)) {
         await native.requestOverlayPermission();
-        final updated = await native.hasOverlayPermission();
-        if (mounted) setState(() => _permission = updated);
       }
     } catch (e) {
       Log.logPrint(e);
-      if (mounted && request) SmartDialog.showToast("无法打开悬浮窗权限设置");
+      if (mounted && action != _PermissionAction.check) {
+        SmartDialog.showToast("无法打开悬浮窗权限设置");
+      }
     } finally {
       _checkingPermission = false;
     }
@@ -92,7 +97,10 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                         value: settings.floatingWindowEnable.value,
                         onChanged: (value) {
                           settings.setFloatingWindowEnable(value);
-                          if (value) _refreshPermission(request: true);
+                          if (value) {
+                            _refreshPermission(
+                                _PermissionAction.requestIfNeeded);
+                          }
                         },
                       ),
                     ),
@@ -109,7 +117,7 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                               ? "已授权"
                               : "未授权",
                   onTap: _supported
-                      ? () => _refreshPermission(request: true)
+                      ? () => _refreshPermission(_PermissionAction.openSettings)
                       : null,
                 ),
                 AppStyle.divider,
@@ -126,7 +134,10 @@ class _FloatingWindowSettingsPageState extends State<FloatingWindowSettingsPage>
                         value: settings.floatingWindowOnLeave.value,
                         onChanged: (value) {
                           settings.setFloatingWindowOnLeave(value);
-                          if (value) _refreshPermission(request: true);
+                          if (value) {
+                            _refreshPermission(
+                                _PermissionAction.requestIfNeeded);
+                          }
                         },
                       ),
                     ),
