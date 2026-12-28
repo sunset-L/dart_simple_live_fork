@@ -431,10 +431,12 @@ class NativePlayerHost(
         // 退出中退到后台时 Flutter 不一定再出帧；即使已经交接小窗，也要
         // 结束原生页与关闭等待，不能把释放流程挂到下次回前台。
         if (closing) { dispose(); return }
-        if (background || manager.isFloating) return
-        background = true
+        // 自动开窗已先置 background；仍须同步停掉旧页的逐帧动画与 UI 更新，
+        // 不依赖后台 Dart 回调，也不改变正在交接的播放器或 Surface。
         finishNavigation()
         page?.video?.suspendPlaybackUi()
+        if (background || manager.isFloating) return
+        background = true
         onAction("background", manager.needsPlaybackService())
     }
 
@@ -445,6 +447,7 @@ class NativePlayerHost(
             brightnessNeedsReset = false
         }
         roomPage.setMenuActionsEnabled(!closing)
+        if (!closing) roomPage.video.resumePlaybackUi()
         if (!background) return
         background = false
         onAction("foreground", null)

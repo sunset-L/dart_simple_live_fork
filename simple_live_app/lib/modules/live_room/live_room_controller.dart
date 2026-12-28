@@ -135,12 +135,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   Map<String, String>? playHeaders;
 
-  /// 当前线路
+  /// 当前选择或正在连接的线路，供线路面板立即显示选中状态。
   final _currentLineIndex = (-1).obs;
   int get currentLineIndex => _currentLineIndex.value;
   set currentLineIndex(int value) => _currentLineIndex.value = value;
 
-  /// 只有原生播放器确认正在播放后才选中，连接中不冒充已成功切线。
+  /// 原生播放器确认已起播的线路，仅用于播放确认和恢复逻辑。
   final playingLineIndex = (-1).obs;
   final lineConnecting = false.obs;
   var currentLineInfo = "".obs;
@@ -403,7 +403,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                 (liveStatus.value && lineConnecting.value)),
         'lineCount':
             currentLineIndex >= 0 ? effectiveLineCount : playUrls.length,
-        'lineIndex': playingLineIndex.value,
+        'lineIndex': currentLineIndex,
         'lineLabels': List.generate(effectiveLineCount, _lineLabel),
         'floatingEnabled': floatingEnabled,
         'superChatEnabled':
@@ -775,6 +775,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       qualites,
       _currentQuality,
       playUrls,
+      _currentLineIndex,
       playingLineIndex,
       loadError,
       detailLoaded,
@@ -907,6 +908,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (_shouldAdoptStream) {
       isFloating.value = false;
       isPlayerHandedOver = false;
+      // 先恢复小窗记录的选中线路，不等待房间资料、画质或起播事件。
+      if (session.isSameRoom(site, roomId) && playUrls.isEmpty) {
+        adaptedLineCount = session.lineCount;
+        currentLineIndex =
+            session.lineIndex >= 0 && session.lineIndex < effectiveLineCount
+                ? session.lineIndex
+                : -1;
+      }
       await session.detachKeepAlive();
       if (!isCurrent()) return;
       // 关闭窗口不等待首帧，播放器和网络流保持存活。
@@ -1306,12 +1315,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 以原生实际地址匹配新线路列表；元数据暂不可用时才沿用小窗记录。
     // 不插入空地址占位，不重开正在播放的流。
     final session = FloatingSession.instance;
+    adaptedLineCount = session.lineCount;
     final actualIndex = playUrls.indexWhere(
         (url) => _lineIdentity(url) == _lineIdentity(currentPlayUrl.value));
     currentLineIndex = actualIndex >= 0
         ? actualIndex
-        : (session.quality != null ? session.lineIndex : -1);
-    adaptedLineCount = session.lineCount;
+        : (session.isSameRoom(site, roomId) &&
+                session.lineIndex >= 0 &&
+                session.lineIndex < effectiveLineCount
+            ? session.lineIndex
+            : -1);
     _urlFetchedAt = session.urlFetchedAt ?? DateTime.now();
     currentLineInfo.value =
         currentLineIndex >= 0 ? "线路${currentLineIndex + 1}" : "当前线路待确认";

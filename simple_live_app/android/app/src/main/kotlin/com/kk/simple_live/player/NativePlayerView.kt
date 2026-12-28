@@ -40,6 +40,7 @@ class NativePlayerView(
     }
     private var heldBitmap: android.graphics.Bitmap? = null
     private var exiting = false
+    private var playbackUiSuspended = false
     fun holdFrame(bitmap: android.graphics.Bitmap?) {
         heldBitmap = bitmap
         heldFrame.setImageBitmap(bitmap)
@@ -125,7 +126,7 @@ class NativePlayerView(
             }
         }
         override fun onEvents(player: Player, events: Player.Events) {
-            updateLoading()
+            if (!playbackUiSuspended) updateLoading()
         }
     }
 
@@ -295,7 +296,7 @@ class NativePlayerView(
         fun slide(view: View, shown: Boolean, x: Float = 0f, y: Float = 0f) {
             view.animate().withEndAction(null).cancel()
             // 初始化/已隐藏的控件不能为了播放“退出动画”而先变成可见。
-            if (!animate || !isLaidOut || (!shown && view.visibility != VISIBLE)) {
+            if (!animate || playbackUiSuspended || !isLaidOut || (!shown && view.visibility != VISIBLE)) {
                 view.visibility = if (shown) VISIBLE else GONE
                 view.translationX = 0f; view.translationY = 0f
                 return
@@ -313,7 +314,7 @@ class NativePlayerView(
 
     private fun scheduleHide() {
         removeCallbacks(hideControls)
-        if (!locked) postDelayed(hideControls, 5000L)
+        if (!locked && !playbackUiSuspended) postDelayed(hideControls, 5000L)
     }
 
     fun update(values: Map<*, *>) {
@@ -372,7 +373,7 @@ class NativePlayerView(
 
     private fun updateLoading() {
         val preparing = data["preparingPlayback"] == true
-        loading.visibility = if (data["playbackSuspended"] != true && status.text.isEmpty() && (preparing || player.playbackState == Player.STATE_BUFFERING)) VISIBLE else GONE
+        loading.visibility = if (!playbackUiSuspended && data["playbackSuspended"] != true && status.text.isEmpty() && (preparing || player.playbackState == Player.STATE_BUFFERING)) VISIBLE else GONE
     }
 
     private fun updateSuperChat(values: Map<*, *>) {
@@ -382,7 +383,7 @@ class NativePlayerView(
         val now = SystemClock.elapsedRealtime()
         scDeadlines.keys.retainAll(keys)
         for (key in keys) scDeadlines.getOrPut(key) { now + SUPER_CHAT_DURATION_MS }
-        if (!fullscreen || values["superChatEnabled"] != true || values["playbackSuspended"] == true) {
+        if (playbackUiSuspended || !fullscreen || values["superChatEnabled"] != true || values["playbackSuspended"] == true) {
             clearSuperChat()
             return
         }
@@ -433,7 +434,7 @@ class NativePlayerView(
         (data[key] as? Number)?.toFloat() ?: fallback
 
     fun addDanmaku(items: List<*>, agesMs: List<*>? = null) {
-        if (danmaku.visibility != VISIBLE || !isShown) return
+        if (playbackUiSuspended || danmaku.visibility != VISIBLE || !isShown) return
         danmaku.addDanmaku(
             items,
             data["siteId"]?.toString().orEmpty(),
@@ -467,6 +468,7 @@ class NativePlayerView(
     }
 
     fun showMetrics() {
+        if (playbackUiSuspended) return
         if (metricsText != null) { stopMetrics(); return }
         removeCallbacks(hideControls)
         val text = TextView(activity).apply {
@@ -631,12 +633,26 @@ class NativePlayerView(
     }
 
     fun suspendPlaybackUi() {
+        if (playbackUiSuspended) return
+        playbackUiSuspended = true
         cancelGesture()
         stopMetrics()
         clearSuperChat()
         danmaku.clearAll()
         loading.visibility = GONE
         removeCallbacks(hideControls)
+        for (view in listOf(topBar, bottomBar, lock)) {
+            view.animate().withEndAction(null).cancel()
+        }
+    }
+
+    fun resumePlaybackUi() {
+        if (!playbackUiSuspended || exiting) return
+        playbackUiSuspended = false
+        // 清理被后台打断的控件位移；SC 仅恢复仍在原截止时间内的项目。
+        setControlsVisible(bottomBar.visibility == VISIBLE, animate = false)
+        updateLoading()
+        updateSuperChat(data)
     }
 
     fun dispose() {
