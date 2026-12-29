@@ -31,6 +31,7 @@ class NativePlayerView(
     private val activity: Activity,
     private val player: ExoPlayer,
     private val onAction: (String, Any?) -> Unit,
+    private val onLockChanged: (Boolean) -> Unit,
 ) : FrameLayout(activity) {
     val video = android.view.LayoutInflater.from(activity)
         .inflate(com.kk.simple_live.R.layout.native_player_video, this, false) as NativeVideoView
@@ -267,6 +268,7 @@ class NativePlayerView(
 
     fun setFullscreen(value: Boolean) {
         cancelGesture()
+        if (locked) onLockChanged(false)
         fullscreen = value
         locked = false
         expand.setImageDrawable(NativeIcons.drawable(if (value) "collapse" else "fullscreen"))
@@ -287,9 +289,10 @@ class NativePlayerView(
 
     private fun setLocked(value: Boolean) {
         locked = value
+        onLockChanged(locked)
         lock.setImageDrawable(NativeIcons.drawable(if (locked) "lock" else "unlock"))
         lock.contentDescription = if (locked) "解锁控件" else "锁定控件"
-        setControlsVisible(!locked)
+        setControlsVisible(true)
     }
 
     private fun setControlsVisible(visible: Boolean, animate: Boolean = true) {
@@ -308,13 +311,13 @@ class NativePlayerView(
         }
         slide(topBar, visible && !locked && fullscreen, y = -(dp(64) + safeInsets[1]).toFloat())
         slide(bottomBar, visible && !locked, y = (dp(64) + safeInsets[3]).toFloat())
-        slide(lock, fullscreen && (visible || locked), x = dp(64).toFloat())
+        slide(lock, fullscreen && visible, x = dp(64).toFloat())
         if (visible) scheduleHide()
     }
 
     private fun scheduleHide() {
         removeCallbacks(hideControls)
-        if (!locked && !playbackUiSuspended) postDelayed(hideControls, 5000L)
+        if (!playbackUiSuspended) postDelayed(hideControls, 5000L)
     }
 
     fun update(values: Map<*, *>) {
@@ -489,7 +492,8 @@ class NativePlayerView(
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                setControlsVisible(bottomBar.visibility != VISIBLE)
+                val controlsVisible = if (locked) lock.visibility == VISIBLE else bottomBar.visibility == VISIBLE
+                setControlsVisible(!controlsVisible)
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
@@ -551,7 +555,10 @@ class NativePlayerView(
         }
         // 按起点屏蔽整段触摸，移出区域也不接手；直接点击子控件仍正常响应。
         if (edgeGestureBlocked) return true
-        if (locked) return true
+        if (locked) {
+            detector.onTouchEvent(event)
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 gestureActive = true

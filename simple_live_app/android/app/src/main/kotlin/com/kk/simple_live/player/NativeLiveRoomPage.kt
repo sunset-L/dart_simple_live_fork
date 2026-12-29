@@ -28,10 +28,11 @@ import kotlin.math.sin
 
 /** 播放页仍是完整 Android View；视觉与交互遵循重构前的 Flutter 页面。 */
 class NativeLiveRoomPage(private val activity: Activity, private val player: ExoPlayer,
-    private val onAction: (String, Any?) -> Unit) : FrameLayout(activity) {
+    private val onAction: (String, Any?) -> Unit,
+    onLockChanged: (Boolean) -> Unit) : FrameLayout(activity) {
     private var data: Map<*, *> = emptyMap<Any, Any>()
     private var style = NativePlayerStyle(activity, data)
-    val video = NativePlayerView(activity, player, onAction)
+    val video = NativePlayerView(activity, player, onAction, onLockChanged)
     var fullscreen = false; private set
     private val header = LinearLayout(activity)
     private val title = TextView(activity)

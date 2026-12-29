@@ -246,7 +246,9 @@ class NativePlayerHost(
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
         }
         flutter = flutterView
-        val roomPage = NativeLiveRoomPage(activity, player, onAction)
+        val roomPage = NativeLiveRoomPage(activity, player, onAction) { locked ->
+            manager.setScreenOrientationLocked(locked)
+        }
         page = roomPage
         pageData = data
         roomPage.update(data)

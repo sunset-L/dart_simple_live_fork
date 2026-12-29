@@ -267,6 +267,7 @@ class NativePlayerManager private constructor() {
     private var deviceOrientation: Int = OrientationEventListener.ORIENTATION_UNKNOWN
     private var naturalLandscapeDisplay = false
     private var landscapeFullscreen = false
+    private var landscapeFullscreenBeforeOrientationLock: Boolean? = null
     private var pendingLandscapeOrientation: Int? = null
     private var pendingLandscapeChange: Runnable? = null
     private var orientationChangeAllowedAt = 0L
@@ -711,7 +712,10 @@ class NativePlayerManager private constructor() {
         return act.resources.configuration.orientation
     }
 
-    fun clearFullscreenOrientation() { stopLandscapeOrientationChanges() }
+    fun clearFullscreenOrientation() {
+        landscapeFullscreenBeforeOrientationLock = null
+        stopLandscapeOrientationChanges()
+    }
 
     private fun stopLandscapeOrientationChanges() {
         landscapeFullscreen = false
@@ -793,9 +797,29 @@ class NativePlayerManager private constructor() {
         return if (rotation == reverseRotation) reverse else normal
     }
 
+    fun setScreenOrientationLocked(locked: Boolean) {
+        val act = activity ?: return
+        if (locked) {
+            if (landscapeFullscreenBeforeOrientationLock != null) return
+            landscapeFullscreenBeforeOrientationLock = landscapeFullscreen
+            cancelPendingLandscapeChange()
+            landscapeFullscreen = false
+            act.requestedOrientation = orientationForWindow(
+                windowOrientation(act),
+                act.window.decorView.display?.rotation,
+            )
+            return
+        }
+        val resumeLandscapeFullscreen = landscapeFullscreenBeforeOrientationLock ?: return
+        landscapeFullscreenBeforeOrientationLock = null
+        landscapeFullscreen = resumeLandscapeFullscreen
+        orientationChangeAllowedAt = SystemClock.uptimeMillis() + 600L
+    }
+
     /** 原生页面的横向姿态稳定后翻向；退出/离房的方向恢复由 NativePlayerHost 单独负责。 */
     fun setScreenOrientation(mode: String?) {
         val act = activity ?: return
+        landscapeFullscreenBeforeOrientationLock = null
         cancelPendingLandscapeChange()
         landscapeFullscreen = mode == "landscape"
         orientationChangeAllowedAt = SystemClock.uptimeMillis() + 600L
